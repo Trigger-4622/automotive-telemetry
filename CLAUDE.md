@@ -351,12 +351,22 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   does that), but kept error-passive (TEC >= 128) its error flags are recessive
   and cannot destroy another module's frame. `twai_start()` clears the
   counters, so `twaiGoLive()` starts the controller with the TX pad off it and
-  gives the pad back only once TEC is 220 - every start goes through it: boot,
+  gives the pad back only once TEC is 184 (`TEC_PASSIVE`; 220 before
+  2026-11-28: nine transmit errors to bus-off, not four) - every start goes through it: boot,
   a mode switch, the bus-off restart (`error_frames_never` proves no start
   leaves a window). `diagBusLock()` tops TEC up (under `s_twaiReg`, never
   `s_twaiCtl`, which the guard task holds while it waits) before a request
-  whenever our own frames have wound it below 170. The receive-error guard
-  stands down while TEC >= 128.
+  whenever our own frames have wound it below 152. The receive-error guard
+  stands down while TEC >= 128. Bus-off storm breaker (`busoff_storm`): three
+  bus-offs in 30 s latch listen-only until Resume, and every bus-off pauses
+  requests 0.5, 2, then 5 s - but only while `guard` or `rx_guard` is on. With
+  both off (the car's settings) the master never stops or slows its requests
+  by itself, and switching both off ends a latch at once (`busoff_guards_off`;
+  the owner's rule above). The car's bus-offs of 2026-11-28 (245 in the two
+  recordings, nearly all with the engine running, none with it off; the
+  captured kinds a dominant start-of-frame read back recessive and form errors
+  in our own frames) are the transmit path's, not the firmware's - see the
+  open item on it.
 - **Safe bus settings** (portal Settings > Device, `/api/bus_defaults`,
   `MasterConfig::loadBusDefaults()`, which `loadDefaults()` starts from): the
   bus behaviour alone back to the defaults that transmit, receive and cannot
