@@ -1057,6 +1057,17 @@ static void otherHandle(IsoNode &n, const std::vector<uint8_t> &req, bool functi
     o.asked.push_back((uint64_t)n.reqId << 8 | req[0]);
     const uint64_t at = simrtos::nowUs() + ecu.replyLatencyUs;
     auto refuse = [&](uint8_t code) { nodeSend(n, {0x7F, req[0], code}, at); };
+    if (o.hidden7DE && &n == &s_vdcNode) {
+        if (req[0] == 0x3E || functional) return;            // never "are you there"
+        if (req[0] == 0xAA) { nodeSend(n, {0xEA, 0xB2, 0x04, 0xFF, 0x0B, 0x24, 0x88, 0x00, 0x07}, at); return; }
+        if (req[0] == 0x21 && req.size() == 2 && req[1] == 0x10) {
+            o.reads++;
+            nodeSend(n, {0x61, 0x10, (uint8_t)(o.doorDriver ? 1 : 0), 0x00, 0x5A}, at);
+            return;
+        }
+        refuse(0x12);
+        return;
+    }
     if (req[0] == 0x3E) { nodeSend(n, {0x7E, 0x00}, at); return; }
     if (functional) return;                      // the rest only to its own address
     const bool biu = &n == &s_biuNode, meter = &n == &s_meterNode,
@@ -1229,6 +1240,29 @@ static void otherHandle(IsoNode &n, const std::vector<uint8_t> &req, bool functi
         refuse(0x31);                                     // no such block
         return;
     }
+    if (o.acDids && biu && req[0] == 0x22 && req.size() == 3) {
+        static const struct { uint16_t did; uint8_t b[4]; } LISTS[] = {
+            {0x0000, {0x00, 0x01, 0x00, 0x00}}, {0x4100, {0xC0, 0x01, 0xFD, 0x01}}, {0x4120, {0xE4, 0x00, 0xD8, 0x01}},
+            {0x4140, {0x00, 0x01, 0xC0, 0x01}}, {0x4160, {0xDC, 0x01, 0x00, 0x01}}, {0x4180, {0x40, 0x00, 0x60, 0x01}},
+            {0x41A0, {0x00, 0x00, 0x00, 0x00}}};
+        const uint16_t did = (uint16_t)(req[1] << 8 | req[2]);
+        for (const auto &l : LISTS) {
+            if (l.did != did) continue;
+            nodeSend(n, {0x62, req[1], req[2], l.b[0], l.b[1], l.b[2], l.b[3]}, at);
+            return;
+        }
+        for (const auto &l : LISTS) {
+            if (l.did < 0x4100 || did <= l.did || did > l.did + 31) continue;
+            const int k = did - l.did - 1;
+            if (!(l.b[k / 8] & (0x80 >> (k % 8)))) break;
+            o.reads++;
+            if (did == 0x4101) nodeSend(n, {0x62, req[1], req[2], o.acBlower}, at);
+            else nodeSend(n, {0x62, req[1], req[2], (uint8_t)(did & 0xFF), 0x40}, at);
+            return;
+        }
+        refuse(0x31);
+        return;
+    }
     if (req[0] == 0x22 && req.size() == 3 && &n == &s_epsNode) {
         if (req[1] == 0xF1 && req[2] == 0x97) { nodeSend(n, {0x62, 0xF1, 0x97, 'E', 'P', 'S'}, at); return; }
         refuse(0x31);
@@ -1383,7 +1417,7 @@ esp_err_t twai_transmit(const twai_message_t *m, TickType_t) {
             nodeFrame(s_vdc7b0Node, *m, false);
         if (!m->extd && sim::others.bmLegacy && m->identifier == s_srsNode.reqId)
             nodeFrame(s_srsNode, *m, false);
-        if (!m->extd && sim::others.func700 && m->identifier == s_vdcNode.reqId)
+        if (!m->extd && (sim::others.func700 || sim::others.hidden7DE) && m->identifier == s_vdcNode.reqId)
             nodeFrame(s_vdcNode, *m, false);
         if (!m->extd && sim::others.func700 && m->identifier == 0x700) {
             nodeFrame(s_biuNode, *m, true);

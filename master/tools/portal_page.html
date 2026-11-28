@@ -211,10 +211,14 @@ details summary{cursor:pointer;color:var(--muted);font-size:13px;margin-top:10px
   <div class="wrap"><table><thead><tr><th>Code</th><th>Meaning</th><th>Computer</th><th>Kind</th><th></th></tr></thead><tbody id="dcTab"></tbody></table></div>
   <p class="say" id="dcSay" style="margin:8px 0 0"></p>
   <div id="carDtc" style="margin-top:8px"></div></div>
- <div class="card"><h2>Body Integrated Unit (BIU · BM Legacy &amp; CVT) <small id="biuSub"></small>
+ <div class="card"><h2>The computer at 0x750 (A/C unit) <small id="biuSub"></small>
    <button class="b p" id="biuBtn" style="margin-left:auto" onclick="biuProbe()">Connect &amp; read</button>
    <button class="b" id="biuRefBtn" onclick="biuRefresh()">Refresh</button></h2>
-  <p class="say" style="margin:0 0 8px">Direct ISO-TP communication with the 5th-gen Legacy BM BIU (<b>0x750 → 0x758</b>) and Lineartronic CVT gateway: live voltages, ambient &amp; CVTF temperatures, body switches, KOEO comfort customization (<b>3B 8A / 3B 8C</b>), bounded momentary output check (<b>30</b>), and interactive command console.</p>
+  <p class="say" style="margin:0 0 8px">Direct ISO-TP communication with <b>0x750 → 0x758</b>. On this car that computer names itself the
+   <b>air conditioner</b> (asked by a scan tool with 1A A0 it answered ｴｱｺﾝ, 2026-11-28), not the body computer: of the blocks
+   below only 21 30 answers, and it never changes. The block layouts, the comfort settings (<b>3B 8A / 3B 8C</b>) and the output
+   numbers (<b>30</b>) here came from other Subarus; this unit refuses them. Its live values are identifiers (22 41xx): use
+   <b>Find its identifiers</b> under The car's computers. The command console works with any computer.</p>
   <div class="bar" id="biuBarBox" hidden><i id="biuBar" style="width:0"></i></div>
   <p class="say" id="biuSay" style="margin:6px 0"></p>
   <div id="biuDec"></div>
@@ -292,10 +296,15 @@ details summary{cursor:pointer;color:var(--muted);font-size:13px;margin-top:10px
    speaks - the engine and the transmission, and the others (on this car the body computer, the ABS/VDC, the meter...). Standing,
    ignition on, <b>Find them</b> asks every address from 0x700 to 0x7F7 "are you there" (3E) - not the ones the car's modules send on -
    and every 29-bit computer at once, takes each answer from wherever it comes, then asks each computer who it is (OBD-II, SSM,
-   KWP2000, UDS). <b>Find its data</b> asks a computer for every data block it has (21 01 to 21 FE). Only reads: nothing in a
-   computer changes. Half a minute or so each, with the OBD-II requests going ahead.</p>
+   KWP2000, UDS). <b>Find its data</b> asks a computer for every data block it has (21 01 to 21 FE), <b>Find its identifiers</b>
+   for the lists of identifiers it reads out (22 xx00, then each one listed). A computer that does not answer "are you there"
+   can be added by its two IDs. Only reads: nothing in a computer changes. Half a minute or so each, with the OBD-II requests
+   going ahead.</p>
   <div class="bar" id="ccBarBox" hidden><i id="ccBar" style="width:0"></i></div>
   <div id="ccList"></div>
+  <div class="row" style="margin-top:8px"><input id="ccAddTx" placeholder="request ID, e.g. 0x7DE" style="flex:1;min-width:120px">
+   <input id="ccAddRx" placeholder="reply ID, e.g. 0x764" style="flex:1;min-width:120px">
+   <button class="b" onclick="compAdd()">Add this computer</button></div>
   <p class="say" id="ccSay" style="margin:8px 0 0"></p>
   <div class="grp" style="margin-top:16px">Read into the frame table</div>
   <div id="ccRead"></div></div>
@@ -373,11 +382,13 @@ const $=q=>document.querySelector(q);
 const hex=(n,w)=>'0x'+Number(n).toString(16).toUpperCase().padStart(w,'0');
 /* The computers' answers are in the frame table as extended IDs of their own
    (Computers.h): COMP | address << 12 | block << 4 | which eight bytes - the
-   address an 11-bit request ID, or 0x800 | the target of a 29-bit one. */
-const COMP=0x1E000000,isPseudo=id=>id>=COMP&&id<0x1F000000;
+   address an 11-bit request ID, or 0x800 | the target of a 29-bit one - and an
+   identifier's (22 hhll) COMP_DID | the request ID's low byte << 16 | hhll. */
+const COMP=0x1E000000,COMP_DID=0x1F000000,isPseudo=id=>id>=COMP&&id<=0x1FFFFFFF,isDidRow=id=>id>=COMP_DID&&id<=0x1FFFFFFF;
 const h2=n=>Number(n).toString(16).toUpperCase().padStart(2,'0');
 const compAddr=a=>a>0x7FF&&a<0x1000?'29-bit '+h2(a&0xFF):a>0xFFF?hex(a,8):hex(a,3);
-const canName=id=>isPseudo(id)?`${compAddr(id>>12&0xFFF)} 21 ${h2(id>>4&0xFF)} · ${(id&0xF)*8}-${(id&0xF)*8+7}`:hex(id,3);
+const canName=id=>isDidRow(id)?`${hex(0x700|id>>16&0xFF,3)} 22 ${h2(id>>8&0xFF)}${h2(id&0xFF)}`:
+ isPseudo(id)?`${compAddr(id>>12&0xFFF)} 21 ${h2(id>>4&0xFF)} · ${(id&0xF)*8}-${(id&0xF)*8+7}`:hex(id,3);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const nm=id=>META[id]?META[id][0]:hex(id,4);
 const un=id=>META[id]?META[id][1]:'';
@@ -1813,17 +1824,19 @@ async function pollCompOnce(){
  try{CC=await req('/api/computers',null,5000)}catch(e){return}
  renderComp();
  if(CC.phase)setTimeout(pollComp,1000)}
-const isRead=(tx,rx,l)=>(C.reads||[]).some(r=>(r.tx===tx&&r.lid===l)||(r.rx===rx&&r.lid===l));
+const isRead=(tx,rx,l,did)=>(C.reads||[]).some(r=>(r.tx===tx||r.rx===rx)&&(did?(r.did||0)===did:!r.did&&r.lid===l));
+const h4=n=>h2(n>>8&0xFF)+h2(n&0xFF);
+const rdName=r=>r.did?`22 ${h4(r.did)}`:`21 ${h2(r.lid)}`;
 function renderComp(){
  const d=CC;if(!d)return;
- const found=d.found||[],PH=['','asking','asking every 29-bit computer','asking who they are','searching','verifying','reading its outputs'];
- $('#ccSub').textContent=d.phase?`${PH[d.phase]||''} ${d.phase===4?'21 '+h2(d.at):d.phase===6?'30 '+h2(d.at):hex(d.at,3)}…`:found.length?`${found.length} found`:'';
+ const found=d.found||[],PH=['','asking','asking every 29-bit computer','asking who they are','searching','verifying','reading its outputs','asking its identifiers'];
+ $('#ccSub').textContent=d.phase?`${PH[d.phase]||''} ${d.phase===4?'21 '+h2(d.at):d.phase===6?'30 '+h2(d.at):d.phase===7?'22 '+h4(d.at):hex(d.at,3)}…`:found.length?`${found.length} found`:'';
  $('#ccBarBox').hidden=!d.phase;$('#ccBar').style.width=(d.pct||0)+'%';$('#ccBtn').disabled=!!d.phase;
  $('#ccList').innerHTML=found.length?found.map((f,i)=>{
   const s=d.searching===i&&d.phase===4?`<span class="muted">searching its data blocks… ${d.pct} %</span>`:
    f.search===3?'<span class="muted">no data blocks to search: it has no service 21</span>':
    f.search===2?(f.lids.length?f.lids.map(([l,n])=>`<span style="white-space:nowrap;margin-right:10px">21 ${h2(l)} · ${n} B `+
-    (isRead(f.tx,f.rx,l)?'<span class="ok">read</span>':`<button class="b s p" onclick="compRead(${f.tx},${f.rx},${l})">Read</button>`)+'</span>').join(''):
+    (isRead(f.tx,f.rx,l)?'<span class="ok">read</span>':`<button class="b s p" onclick="compRead(${f.tx},${f.rx},${l},0)">Read</button>`)+'</span>').join(''):
     '<span class="muted">no block answered</span>'):
    `<button class="b s" onclick="compSearch(${i})"${d.phase?' disabled':''}>Find its data</button>`;
   const o=d.searching===i&&d.phase===6?`<span class="muted">reading the state of its outputs… ${d.pct} %</span>`:
@@ -1832,8 +1845,16 @@ function renderComp(){
    f.outputs===2?((f.outs||[]).length?(f.outs||[]).map(([id,c,st])=>`<span style="white-space:nowrap;margin-right:10px">output 30 ${h2(id)}: `+
     (c?`<span class="warn">${esc(nrcSay(c))}</span>`:`state ${st.length?hexj(st):'–'}`)+'</span>').join(''):'<span class="muted">no outputs</span>'):
    `<button class="b s" title="Asks each output its state (30 id 01) - switches nothing" onclick="compOutputs(${i})"${d.phase?' disabled':''}>Find its outputs</button>`;
-  return`<div class="lr"><div class="lt"><span class="mono"><b>${compAddr(f.tx)}</b> → ${compAddr(f.rx)}</span></div>
+  const dd=d.searching===i&&d.phase===7?`<span class="muted">asking for its identifiers… ${d.pct} %</span>`:
+   f.dids===3?'<span class="muted">no identifiers to read: it has no service 22</span>':
+   f.dids===4?'<span class="muted">service 22 there, but no list of its identifiers (22 xx00)</span>':
+   f.dids===2?((f.dl||[]).length?(f.dl||[]).map(([id,n,c])=>`<span style="white-space:nowrap;margin-right:10px">22 ${h4(id)} · `+
+    (n?`${n} B `+(isRead(f.tx,f.rx,0,id)?'<span class="ok">read</span>':f.tx>0x7FF||f.tx<0x700?'':`<button class="b s p" onclick="compRead(${f.tx},${f.rx},0,${id})">Read</button>`):
+     `<span class="muted">${c?'refused '+h2(c):'no answer'}</span>`)+'</span>').join(''):'<span class="muted">no identifiers listed</span>'):
+   `<button class="b s" title="Asks for its lists of identifiers (22 xx00) and reads each once" onclick="compDids(${i})"${d.phase?' disabled':''}>Find its identifiers</button>`;
+  return`<div class="lr"><div class="lt"><span class="mono"><b>${compAddr(f.tx)}</b> → ${compAddr(f.rx)}</span>${f.added?' <span class="muted">added by hand</span>':''}</div>
    <div style="white-space:normal">${compWho(f)}</div><div class="ls" style="justify-content:flex-start;flex-wrap:wrap">${s}</div>
+   <div class="ls" style="justify-content:flex-start;flex-wrap:wrap">${dd}</div>
    <div class="ls" style="justify-content:flex-start;flex-wrap:wrap">${o}</div></div>`}).join(''):
   `<p class="say" style="margin:0">${d.phase?'Asking…':d.scanned?'Nothing answered.':'Not looked yet.'}</p>`;
  $('#ccSay').innerHTML=(d.note?`<span class="warn">Stopped: ${esc(d.note)}</span>. `:'')+
@@ -1841,14 +1862,15 @@ function renderComp(){
   (d.scanned&&found.length<=2?'Fewer than expected? A computer may answer only on another bus (the body computer is the gateway to it): '+
    'record the bus while a scan tool reads it (Bus tab, Raw recording, master\'s requests off) and the tool\'s requests are in the file. ':'');
  const rs=d.reads||[];
- $('#ccRead').innerHTML=(C.reads||[]).length?(C.reads||[]).map((r,i)=>{const s=rs[i]&&rs[i].tx===r.tx&&rs[i].lid===r.lid?rs[i]:null;
-  return`<div class="lr"><div class="lt"><span><span class="mono"><b>${compAddr(r.tx)}</b> → ${compAddr(r.rx)} <b>21 ${h2(r.lid)}</b></span> every ${r.ms} ms</span>
+ $('#ccRead').innerHTML=(C.reads||[]).length?(C.reads||[]).map((r,i)=>{const s=rs[i]&&rs[i].tx===r.tx&&rs[i].lid===r.lid&&(rs[i].did||0)===(r.did||0)?rs[i]:null;
+  return`<div class="lr"><div class="lt"><span><span class="mono"><b>${compAddr(r.tx)}</b> → ${compAddr(r.rx)} <b>${rdName(r)}</b></span> every ${r.ms} ms</span>
    <button class="x" title="Stop reading it" onclick="compUnread(${i})">✕</button></div>
    <div class="ls"><span>${s?`${s.reads} answers (${s.len} bytes), ${s.fails} failed · ${s.age==null?'no answer yet':s.age<2000?'last just now':'last '+ago(Math.round(s.age/1000))}`+
    (s.note?` · <span class="warn">${esc(s.note)}</span>`:''):'not read yet'}</span></div></div>`}).join('')+
-  '<p class="say" style="margin:8px 0 0">In the Bus tab\'s frame table as rows of their own (e.g. <b>0x750 21 50 · 0-7</b>): '+
+  '<p class="say" style="margin:8px 0 0">In the Bus tab\'s frame table as rows of their own (e.g. <b>0x750 21 50 · 0-7</b>, '+
+  'or <b>0x750 22 4101</b> - an identifier\'s first eight bytes): '+
   'teach by doing finds a door or a switch there as on any frame, and <b>Map</b> names a bit or a byte.</p>':
-  '<p class="say" style="margin:0">None. <b>Read</b> a block a computer\'s search found.</p>'}
+  '<p class="say" style="margin:0">None. <b>Read</b> a block or an identifier a computer\'s search found.</p>'}
 async function compScan(){
  try{const r=await fetch('/api/computers/scan',{method:'POST'}),j=await r.json();toast(r.ok?'Asking every address…':j.error||'Failed')}
  catch(e){toast('Failed')}
@@ -1860,17 +1882,28 @@ async function compOutputs(i){
  try{const r=await fetch('/api/computers/outputs?i='+i,{method:'POST'}),j=await r.json();toast(r.ok?'Asking each output its state…':j.error||'Failed')}
  catch(e){toast('Failed')}
  setTimeout(pollComp,500)}
+async function compDids(i){
+ try{const r=await fetch('/api/computers/dids?i='+i,{method:'POST'}),j=await r.json();toast(r.ok?'Asking for its identifiers…':j.error||'Failed')}
+ catch(e){toast('Failed')}
+ setTimeout(pollComp,500)}
+async function compAdd(){
+ const tx=parseInt($('#ccAddTx').value),rx=parseInt($('#ccAddRx').value);
+ if(!(tx>0)||!(rx>0)){toast('Two IDs, e.g. 0x7DE and 0x764');return}
+ try{const r=await fetch(`/api/computers/add?tx=${tx}&rx=${rx}`,{method:'POST'}),j=await r.json();toast(r.ok?'Asking it who it is…':j.error||'Failed')}
+ catch(e){toast('Failed')}
+ setTimeout(pollComp,500)}
 async function compSearch(i){
  try{const r=await fetch('/api/computers/search?i='+i,{method:'POST'}),j=await r.json();toast(r.ok?'Asking for its blocks…':j.error||'Failed')}
  catch(e){toast('Failed')}
  setTimeout(pollComp,500)}
-async function compRead(tx,rx,lid){
+async function compRead(tx,rx,lid,did){
  if(!LOADED){toast('Not loaded yet');return}
  const rd=C.reads||[];
- const dup=rd.find(r=>(r.tx===tx&&r.lid===lid)||(r.rx===rx&&(r.lid===lid||r.tx!==tx)));
+ const same=r=>(r.lid||0)===(did?0:lid)&&(r.did||0)===(did||0);
+ const dup=rd.find(r=>(r.tx===tx&&same(r))||(r.rx===rx&&(same(r)||r.tx!==tx)));
  if(dup){toast(`Already reading ${compAddr(rx)} via ${compAddr(dup.tx)} — remove it first`);return}
- if(rd.length>=16){toast('16 blocks at most');return}
- C.reads=rd.concat([{tx,rx,lid,ms:500}]);setDirty(true);await save();renderComp()}
+ if(rd.length>=16){toast('16 reads at most');return}
+ C.reads=rd.concat([did?{tx,rx,lid:0,did,ms:1000}:{tx,rx,lid,ms:500}]);setDirty(true);await save();renderComp()}
 async function compUnread(i){C.reads=(C.reads||[]).filter((_,k)=>k!==i);setDirty(true);await save();renderComp()}
 const kb=b=>b<1024?b+' B':b<1048576?(b/1024).toFixed(0)+' KB':(b/1048576).toFixed(2)+' MB';
 const dur=s=>{s=Math.round(s);return s<60?s+' s':Math.floor(s/60)+' min '+String(s%60).padStart(2,'0')+' s'};

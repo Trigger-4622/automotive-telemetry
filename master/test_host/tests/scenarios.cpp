@@ -5351,6 +5351,149 @@ static void scCompReader() {
     commonChecks();
 }
 
+/**
+ * "Find its identifiers" on the A/C unit as the car's answered a scan tool
+ * (2026-11-28 21:07): the lists "22 4100" to "22 41A0" give 30 identifiers
+ * (4101 4102 4110-4116 4118 4121-4123 4126 4131 4132 4134 4135 4150-4152 4161
+ * 4162 4164-4166 4170 4182 4192 4193), "22 0000" one more that the unit then
+ * refuses; each read once for its length. Only service 22 is sent; a computer
+ * without it is left after its refusal.
+ */
+static void scCompDids() {
+    sim::others.enabled = true;
+    sim::others.acDids = true;
+    sim::speedOverride = [](double) { return 0.0; };
+    boot();
+    runUntil(15);
+    char why[96] = "";
+    compRequestScan(why, sizeof why);
+    compIdle(120);
+    const int ac = foundIndex(0x750), eps = foundIndex(0x18DA30F1);
+    const double t0 = tNow();
+    check(ac >= 0 && compRequestDids((size_t)ac, why, sizeof why), "the identifier search starts", why);
+    compIdle(200);
+    CompFound f;
+    compFoundAt(ac, f);
+    static const uint16_t WANT[] = {0x4101, 0x4102, 0x4110, 0x4111, 0x4112, 0x4113, 0x4114, 0x4115, 0x4116, 0x4118,
+                                    0x4121, 0x4122, 0x4123, 0x4126, 0x4131, 0x4132, 0x4134, 0x4135, 0x4150, 0x4151,
+                                    0x4152, 0x4161, 0x4162, 0x4164, 0x4165, 0x4166, 0x4170, 0x4182, 0x4192, 0x4193};
+    size_t matched = 0, readable = 0;
+    bool refused10 = false;
+    std::string list;
+    for (uint8_t k = 0; k < f.nDids; k++) {
+        list += fmt("%s%04X(%u)", k ? " " : "", f.did[k], f.didLen[k]);
+        for (uint16_t w : WANT) if (f.did[k] == w && f.didLen[k] > 0) matched++;
+        if (f.didLen[k]) readable++;
+        if (f.did[k] == 0x0010) refused10 = f.didLen[k] == 0 && f.didCode[k] == 0x31;
+    }
+    check(f.dids == DIDS_DONE && matched == 30 && readable == 30 && f.nDids == 31,
+          "the car's 30 identifiers, each with its length", fmt("%s in %.0f s", list.c_str(), tNow() - t0));
+    check(refused10, "the one listed at 22 0000 and refused when read is kept as refused");
+    std::vector<uint8_t> svc = scanServices(t0);
+    bool only22 = !svc.empty();
+    for (uint8_t b : svc) only22 &= b == 0x22;
+    check(only22, "only 22 sent", fmt("%zu requests", svc.size()));
+    const double t1 = tNow();
+    check(eps >= 0 && compRequestDids((size_t)eps, why, sizeof why), "the 29-bit one's search starts", why);
+    compIdle(120);
+    compFoundAt(eps, f);
+    check(f.dids == DIDS_NO_LIST && f.nDids == 0, "it reads 22 F197 but lists nothing",
+          fmt("state %u, %zu requests", f.dids, scanServices(t1).size()));
+    sim::speedOverride = [](double) { return 40.0; };
+    runUntil(tNow() + 3);
+    check(!compRequestDids((size_t)ac, why, sizeof why) && std::strstr(why, "moving"), "refused while moving", why);
+    commonChecks();
+}
+
+/**
+ * An identifier in the reads table ({"did": 16641} = 22 4101): its answer is
+ * the frame-table row "0x750 22 4101" (COMP_DID_BASE | 0x50 << 16 | 0x4101),
+ * a value mapped there follows the unit, the row is kept through a save, and
+ * an identifier row for a 29-bit computer is dropped on load (its row needs a
+ * 0x7xx request ID).
+ */
+static void scCompDidRead() {
+    sim::others.enabled = true;
+    sim::others.acDids = true;
+    sim::others.acBlower = 3;
+    const uint32_t row = compPseudoDid(0x750, 0x4101);
+    storedConfig(fmt(R"({"reads":[{"tx":1872,"rx":1880,"did":16641,"ms":500},)"
+                     R"({"tx":417997041,"rx":417919280,"did":61847,"ms":500}],)"
+                     R"("signals":[{"can_id":%u,"ext":true,"start":0,"len":8,"metric":%u,"mode":%d}]})",
+                     (unsigned)row, (unsigned)METRIC_ID_CUSTOM_1, (int)SIG_ON).c_str());
+    boot();
+    runUntil(20);
+    float v = -1; uint32_t age = 0; uint8_t src = 0;
+    bool have = metricLookup(METRIC_ID_CUSTOM_1, v, age, src);
+    check(have && v == 3 && age < 2000, "the blower, from 22 4101", fmt("%.0f, %u ms old", v, (unsigned)age));
+    sim::others.acBlower = 7;
+    runUntil(tNow() + 2);
+    have = metricLookup(METRIC_ID_CUSTOM_1, v, age, src);
+    check(have && v == 7, "turned up", fmt("%.0f", v));
+    CompReadView r0;
+    have = compReadAt(0, r0);
+    check(have && r0.did == 0x4101 && r0.reads > 30 && r0.len == 1 && !compReadAt(1, r0),
+          "read every 500 ms; the 29-bit identifier row dropped", fmt("%u reads", (unsigned)r0.reads));
+    uint8_t order[128];
+    const size_t n = masterCensusOrder(order, sizeof order);
+    bool inTable = false;
+    for (size_t i = 0; i < n; i++) {
+        CensusView c;
+        if (masterCensusRow(order[i], c) && c.extd && c.id == row) inTable = true;
+    }
+    check(inTable, "in the frame table as its own row", fmt("0x%08X", (unsigned)row));
+    JsonDocument doc;
+    Cfg.lock();
+    Cfg.toJson(doc);
+    Cfg.unlock();
+    std::string saved;
+    serializeJson(doc["reads"], saved);
+    check(saved.find("\"did\":16641") != std::string::npos, "kept in the saved settings", saved);
+    commonChecks();
+}
+
+/**
+ * A computer the scan cannot find - 0x7DE -> 0x764 never answers "3E", as the
+ * car's answered only a scan tool's "AA" - added by its IDs: asked who it is
+ * (SSM: EA B2 04 FF 0B 24 88 00 07, as on the car), its block 21 10 found and
+ * read with the driver's door; kept through the next scan. Refused for an ID
+ * that is not one computer's (0x7DF, 0x7E8), a mixed 11/29-bit pair, while
+ * moving.
+ */
+static void scCompAdd() {
+    sim::others.enabled = true;
+    sim::others.hidden7DE = true;
+    sim::speedOverride = [](double) { return 0.0; };
+    boot();
+    runUntil(15);
+    char why[96] = "";
+    compRequestScan(why, sizeof why);
+    compIdle(120);
+    check(foundIndex(0x7DE) < 0, "the scan does not find it");
+    check(!compAdd(0x7DF, 0x764, why, sizeof why) && !compAdd(0x7E8, 0x764, why, sizeof why) &&
+          !compAdd(0x7DE, 0x18DAF130, why, sizeof why), "every computer at once, an answer ID, a mixed pair: refused", why);
+    check(compAdd(0x7DE, 0x764, why, sizeof why), "added by hand", why);
+    compIdle(60);
+    const int i = foundIndex(0x7DE);
+    CompFound f;
+    const bool ok = i >= 0 && compFoundAt(i, f);
+    check(ok && f.added && f.rx == 0x764 && f.ans[ASK_SSM].how == HOW_ANSWERED && f.ans[ASK_SSM].len == 9 &&
+          f.ans[ASK_SSM].d[1] == 0xB2, "asked who it is: its SSM IDs",
+          ok ? fmt("%02X %02X %02X", f.ans[ASK_SSM].d[0], f.ans[ASK_SSM].d[1], f.ans[ASK_SSM].d[2]) : "");
+    check(compRequestSearch((size_t)i, why, sizeof why), "its data searched", why);
+    compIdle(200);
+    compFoundAt(i, f);
+    check(f.search == SEARCH_DONE && f.nLids == 1 && f.lid[0] == 0x10 && f.lidLen[0] == 3, "block 21 10 found",
+          fmt("%u blocks", f.nLids));
+    compRequestScan(why, sizeof why);
+    compIdle(120);
+    check(foundIndex(0x7DE) >= 0, "kept through the next scan");
+    sim::speedOverride = [](double) { return 40.0; };
+    runUntil(tNow() + 3);
+    check(!compAdd(0x7DE, 0x764, why, sizeof why) && std::strstr(why, "moving"), "refused while moving", why);
+    commonChecks();
+}
+
 /** No reads (the default) and no scan: none of them is asked anything. */
 static void scCompOff() {
     sim::others.enabled = true;
@@ -6031,6 +6174,7 @@ static const Scenario SCENARIOS[] = {
     {"comp_learn", scCompLearn, 0},
     {"ssm_power_steer", scSsmPowerSteer, 0},
     {"comp_outputs", scCompOutputs, 0},
+    {"comp_dids", scCompDids, 0}, {"comp_did_read", scCompDidRead, 0}, {"comp_add", scCompAdd, 0},
     {"ssm_nrc12_batch1", scSsmNrc12Batch1, 0}, {"comp_scan_dedup", scCompScanDedup, 0},
     {"learn_guards_and_arb", scLearnGuardsAndArb, 0},
     {"auto_disable_unsupported", scAutoDisableUnsupported, 0},

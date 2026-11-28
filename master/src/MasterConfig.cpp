@@ -626,6 +626,7 @@ void MasterConfig::toJson(JsonDocument &doc) const {
     for (const RtRead &r : reads) {
         JsonObject o = ra.add<JsonObject>();
         o["tx"] = r.tx; o["rx"] = r.rx; o["lid"] = r.lid; o["ms"] = r.ms;
+        if (r.did) o["did"] = r.did;
     }
     JsonArray rm = doc["ssm_removed"].to<JsonArray>();
     for (uint32_t a : ssmRemoved) rm.add(a);
@@ -851,13 +852,16 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
             r.tx  = e["tx"]  | 0u;
             r.rx  = e["rx"]  | 0u;
             r.lid = (uint8_t)jint(e["lid"], 0, 0, 0xFF);
+            r.did = (uint16_t)jint(e["did"], 0, 0, 0xFFFF);
             r.ms  = (uint16_t)jint(e["ms"], 500, 100, 60000);
+            if (r.did) r.lid = 0;
             if (!r.tx || !r.rx || r.tx == r.rx || r.tx > 0x1FFFFFFF || r.rx > 0x1FFFFFFF ||
                 (r.tx > 0x7FF) != (r.rx > 0x7FF)) continue;
+            if (r.did && (r.tx < 0x700 || r.tx > 0x7FF)) continue;   // its frame-table row needs 0x7xx
             bool dup = false;
             for (RtRead &o : reads) {
-                if ((o.tx == r.tx && o.lid == r.lid) ||
-                    (o.rx == r.rx && (o.lid == r.lid || o.tx != r.tx))) {
+                const bool same = o.lid == r.lid && o.did == r.did;
+                if ((o.tx == r.tx && same) || (o.rx == r.rx && (same || o.tx != r.tx))) {
                     // Prefer physical addressing (tx == rx - 8, e.g. 0x750 -> 0x758)
                     // over functional broadcast (e.g. 0x700 -> 0x758) on collision.
                     if (o.rx == r.rx && o.tx != o.rx - 8 && r.tx == r.rx - 8) o = r;

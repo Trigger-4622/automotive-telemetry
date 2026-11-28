@@ -415,9 +415,14 @@ public:
      *  for trouble codes alongside ECM and TCM (false = only on "Scan all ECUs"). */
     bool     dtcAllEcus  = false;
     /** Data blocks of the car's computers read into the frame table
-     *  (Computers.h): "21 <lid>" to tx, answered on rx, every ms. Empty =
+     *  (Computers.h): "21 <lid>" (or "22 <did>") to tx, answered on rx, every ms. Empty =
      *  none read. IDs above 0x7FF are 29-bit. At most MAX_READS. */
-    struct RtRead { uint32_t tx = 0, rx = 0; uint8_t lid = 0; uint16_t ms = 500; };
+    struct RtRead {
+        uint32_t tx = 0, rx = 0;
+        uint8_t  lid = 0;
+        uint16_t did = 0;    /**< Not 0: "22 did" (an identifier, 11-bit computers only), not "21 lid". */
+        uint16_t ms = 500;
+    };
     static constexpr size_t MAX_READS = 16;
     std::vector<RtRead> reads;
     uint32_t oilEveryKm  = 7500;   /**< Oil change interval [km].           */
