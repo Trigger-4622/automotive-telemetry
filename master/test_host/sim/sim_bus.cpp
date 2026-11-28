@@ -1065,6 +1065,7 @@ static void otherHandle(IsoNode &n, const std::vector<uint8_t> &req, bool functi
             nodeSend(n, {0x61, 0x10, (uint8_t)(o.doorDriver ? 1 : 0), 0x00, 0x5A}, at);
             return;
         }
+        if (req[0] == 0x22 && o.quiet7DE) return;
         refuse(0x12);
         return;
     }

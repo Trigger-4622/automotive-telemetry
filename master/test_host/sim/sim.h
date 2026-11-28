@@ -347,6 +347,7 @@ struct OthersSim {
      *  find it): SSM "AA" as the car's did, block 21 10 with the doors
      *  (driver bit 0), every other request refused with 0x12. */
     bool     hidden7DE = false;
+    bool     quiet7DE = false;   ///< ...and silent to 22 as well (only a hand-added one is asked).
     std::vector<std::pair<uint8_t, uint8_t>> ioAsked;   ///< (id, control parameter) of each 0x30
     /** Every single-frame request they were sent: request ID << 8 | service. */
     std::vector<uint64_t> asked;

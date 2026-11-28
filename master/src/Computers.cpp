@@ -36,8 +36,9 @@ static const uint8_t ASK_REQ[ASK_N][3] = {
     { 0x1A, 0x80, 0 },          // KWP2000: its identification
     { 0x22, 0xF1, 0x97 },       // UDS: system name
     { 0x22, 0xF1, 0x87 },       // UDS: part number
+    { 0x1A, 0xA0, 0 },          // its name, as a scan tool asked the car's A/C unit
 };
-static const uint8_t ASK_LEN[ASK_N] = { 2, 1, 2, 3, 3 };
+static const uint8_t ASK_LEN[ASK_N] = { 2, 1, 2, 3, 3, 2 };
 
 static portMUX_TYPE  s_mux = portMUX_INITIALIZER_UNLOCKED;   /**< s_found, s_st, s_rs. */
 static QueueHandle_t s_q = nullptr;
@@ -104,6 +105,8 @@ static uint16_t s_didHi = 0;                     /**< The list being asked: "22 
 static uint8_t  s_didLo = 0, s_didStage = 0, s_didAt = 0;
 static bool     s_didAny = false;                /**< Any answer to service 22 at all.          */
 static volatile bool s_addWanted = false;
+static volatile bool s_learning = false;          /**< "Learn everything" under way.   */
+static uint8_t  s_learnAt = 0, s_learnStage = 0;
 static volatile uint32_t s_addTx = 0, s_addRx = 0;
 static bool busyPhase() {
     return s_scanWanted || s_searchWanted >= 0 || s_outputsWanted >= 0 || s_didsWanted >= 0 || s_addWanted ||
@@ -145,6 +148,17 @@ bool compRequestDids(size_t i, char *why, size_t cap) {
     return true;
 }
 
+bool compRequestLearn(char *why, size_t cap) {
+    const char *b = blocked();
+    if (*b) { snprintf(why, cap, "%s", b); return false; }
+    if (busyPhase() || s_learning) { snprintf(why, cap, "a scan or search is running"); return false; }
+    s_learnAt = 0;
+    s_learnStage = 0;
+    s_learning = true;
+    s_scanWanted = true;
+    return true;
+}
+
 bool compAdd(uint32_t tx, uint32_t rx, char *why, size_t cap) {
     const char *b = blocked();
     if (*b) { snprintf(why, cap, "%s", b); return false; }
@@ -173,6 +187,7 @@ bool compAdd(uint32_t tx, uint32_t rx, char *why, size_t cap) {
 }
 
 static void stop(const char *note) {
+    s_learning = false;
     portENTER_CRITICAL(&s_mux);
     if (s_phase == PH_SEARCH && s_st.searching >= 0 && s_found[s_st.searching].search == SEARCH_RUNNING)
         s_found[s_st.searching].search = SEARCH_NONE;
@@ -268,6 +283,7 @@ static void findStep() {
     heard7xx(heard);
     static const uint8_t TP[2]  = { 0x3E, 0x00 };
     static const uint8_t OBD[2] = { 0x01, 0x00 };
+    static const uint8_t HELLO[3] = { 0x22, 0xF1, 0x00 };
     IsoHit hits[4];
     size_t n;
     char why[48];
@@ -297,6 +313,13 @@ static void findStep() {
                 const IsoResult r2 = isoProbe(id, OBD, sizeof OBD, PROBE_MS, hits, 4, n, why, sizeof why);
                 if (busy(r2)) return;
                 svc = 0x01;
+            }
+            // Silent to "3E": the scan tool's own hello (2026-11-28, to every
+            // address it tried) - a refusal says it is there just as well.
+            if (n == 0) {
+                const IsoResult r3 = isoProbe(id, HELLO, sizeof HELLO, PROBE_MS, hits, 4, n, why, sizeof why);
+                if (busy(r3)) return;
+                svc = 0x22;
             }
             const bool multi = n > 1;
             for (size_t h = 0; h < n; h++) addFound(id, hits[h], svc, multi);
@@ -335,12 +358,14 @@ static void verifyStep() {
     for (uint8_t k = 0; k < STEP_ASKS && s_verifyAt < s_foundN; k++) {
         if (s_foundSvc[s_verifyAt] == SVC_ADDED) { s_verifyAt++; continue; }   // added by hand: kept as it is
         const uint32_t tx = s_found[s_verifyAt].tx, rx = s_found[s_verifyAt].rx;
-        const uint8_t req[2] = { s_foundSvc[s_verifyAt] ? s_foundSvc[s_verifyAt] : (uint8_t)0x3E, 0x00 };
+        const uint8_t svc = s_foundSvc[s_verifyAt] ? s_foundSvc[s_verifyAt] : (uint8_t)0x3E;
+        const uint8_t req[3] = { svc, (uint8_t)(svc == 0x22 ? 0xF1 : 0x00), 0x00 };
         portENTER_CRITICAL(&s_mux);
         s_st.at  = tx;
         s_st.pct = (uint8_t)(68 + s_verifyAt * 7 / (s_foundN ? s_foundN : 1));
         portEXIT_CRITICAL(&s_mux);
-        const IsoResult r = isoExchange(tx, rx, tx, req, 2, rsp, sizeof rsp, got, PROBE_MS, why, sizeof why);
+        const IsoResult r = isoExchange(tx, rx, tx, req, svc == 0x22 ? 3 : 2, rsp, sizeof rsp, got, PROBE_MS, why,
+                                        sizeof why);
         if (busy(r)) return;
         if (r == ISO_OK || r == ISO_NRC) {
             s_verifyAt++;
@@ -614,13 +639,11 @@ static void blockFrames(uint32_t tx, uint8_t lid, const uint8_t *p, size_t n) {
 }
 
 static void readStep() {
-    MasterConfig::RtRead rows[MasterConfig::MAX_READS];
-    size_t nr = 0;
-    Cfg.lock();
-    for (const auto &r : Cfg.reads) if (nr < MasterConfig::MAX_READS) rows[nr++] = r;
-    Cfg.unlock();
-    if (!nr) return;
     if (!s_rs) {
+        Cfg.lock();
+        const bool any = !Cfg.reads.empty();
+        Cfg.unlock();
+        if (!any) return;
         ReadState *rs = new (std::nothrow) ReadState[MasterConfig::MAX_READS];
         if (!rs) return;
         memset(rs, 0, sizeof(ReadState) * MasterConfig::MAX_READS);
@@ -628,25 +651,31 @@ static void readStep() {
         s_rs = rs;
         portEXIT_CRITICAL(&s_mux);
     }
+    // The row most overdue, picked a row at a time (no copy of the table on
+    // the codes task's stack: 48 rows).
     const uint32_t now = millis();
     int pick = -1;
     uint32_t most = 0;
+    MasterConfig::RtRead r;
+    Cfg.lock();
+    const size_t nr = Cfg.reads.size() < MasterConfig::MAX_READS ? Cfg.reads.size() : MasterConfig::MAX_READS;
     for (size_t i = 0; i < nr; i++) {
+        const MasterConfig::RtRead &row = Cfg.reads[i];
         ReadState &s = s_rs[i];
-        if (s.tx != rows[i].tx || s.lid != rows[i].lid || s.did != rows[i].did) {   // the table changed under it
+        if (s.tx != row.tx || s.lid != row.lid || s.did != row.did) {   // the table changed under it
             portENTER_CRITICAL(&s_mux);
             memset(&s, 0, sizeof s);
-            s.tx = rows[i].tx;
-            s.lid = rows[i].lid;
-            s.did = rows[i].did;
+            s.tx = row.tx;
+            s.lid = row.lid;
+            s.did = row.did;
             portEXIT_CRITICAL(&s_mux);
         }
-        const uint32_t every = s.failRun >= FAILS_SLOW ? SLOW_MS : rows[i].ms;
+        const uint32_t every = s.failRun >= FAILS_SLOW ? SLOW_MS : row.ms;
         const uint32_t late = s.lastMs ? now - s.lastMs : UINT32_MAX;
-        if (late >= every && (pick < 0 || late - every > most)) { pick = (int)i; most = late - every; }
+        if (late >= every && (pick < 0 || late - every > most)) { pick = (int)i; most = late - every; r = row; }
     }
+    Cfg.unlock();
     if (pick < 0) return;
-    const MasterConfig::RtRead &r = rows[pick];
     // "21 lid" (a block), or "22 hh ll" (an identifier).
     const uint8_t req[3] = { (uint8_t)(r.did ? 0x22 : 0x21), r.did ? (uint8_t)(r.did >> 8) : r.lid, (uint8_t)r.did };
     const size_t head = r.did ? 3 : 2;
@@ -684,7 +713,30 @@ static void readStep() {
     }
 }
 
+/** "Learn everything": once the scan is over, each computer in turn - its
+ *  blocks, then its identifiers - but the emissions computers, which the
+ *  OBD-II and SSM pollers already ask (and a TCM that set P1718 once). */
+static void learnNext() {
+    if (!s_learning || s_phase != PH_IDLE || s_scanWanted || s_searchWanted >= 0 || s_didsWanted >= 0 ||
+        s_outputsWanted >= 0 || s_addWanted)
+        return;
+    while (s_learnAt < s_foundN) {
+        const CompFound &f = s_found[s_learnAt];
+        const bool emissions = f.ans[ASK_OBD].how == HOW_ANSWERED || (f.tx >= 0x7E0 && f.tx <= 0x7E7);
+        if (emissions || s_learnStage >= 2) { s_learnAt++; s_learnStage = 0; continue; }
+        if (s_learnStage++ == 0) s_searchWanted = s_learnAt;
+        else s_didsWanted = s_learnAt;
+        return;
+    }
+    s_learning = false;
+    portENTER_CRITICAL(&s_mux);
+    s_st.learned = true;
+    portEXIT_CRITICAL(&s_mux);
+    log_i("computers: learned what %u computer(s) have", (unsigned)s_foundN);
+}
+
 void compStep() {
+    learnNext();
     if (s_scanWanted || s_searchWanted >= 0 || s_outputsWanted >= 0 || s_didsWanted >= 0 || s_addWanted) {
         if (!s_found) {
             CompFound *f = new (std::nothrow) CompFound[COMP_MAX];
@@ -733,7 +785,9 @@ void compStep() {
             for (uint8_t i = kept; i < COMP_MAX; i++) s_foundSvc[i] = 0;
             s_next = FIRST11;
             s_phase = PH_FIND11;
+            const bool learned = s_st.learned;
             s_st = CompStatus();
+            s_st.learned = learned && !s_learning;
             s_st.phase = PH_FIND11;
             portEXIT_CRITICAL(&s_mux);
             log_i("computers: asking 0x%03X-0x%03X and every 29-bit one", (unsigned)FIRST11, (unsigned)LAST11);
@@ -821,6 +875,7 @@ void compGetStatus(CompStatus &out) {
     else if (s_outputsWanted >= 0) { out.phase = PH_OUTPUTS; out.searching = (int8_t)s_outputsWanted; }
     else if (s_didsWanted >= 0) { out.phase = PH_DIDS; out.searching = (int8_t)s_didsWanted; }
     else if (s_addWanted) out.phase = PH_ASK;
+    out.learning = s_learning;
     portEXIT_CRITICAL(&s_mux);
 }
 

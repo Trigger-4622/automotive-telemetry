@@ -619,7 +619,17 @@ when it does not (`lamp_hazard_switch`).
   0x18DAF1xx are computers at 0x18DAxxF1 - `isoExchange()` takes IDs above
   0x7FF as 29-bit), then each one asked who it is: "01 00" (OBD-II), "AA"
   (SSM IDs), "1A 80" (KWP2000 identification), "22 F1 97" and "22 F1 87"
-  (UDS name, part number). "Find its identifiers" (`/api/computers/dids?i=`,
+  (UDS name, part number), "1A A0" (its name, as the scan tool asked the A/C
+  unit; the page shows JIS X 0201 katakana). A computer silent to "3E" is
+  asked the scan tool's own hello "22 F1 00" (a refusal counts:
+  `comp_tool_hello`, the car's 0x7DE). "Learn everything"
+  (`/api/computers/learn`, `comp_learn_all`): the scan, then every computer
+  but the emissions ones (answered "01 00", or 0x7E0-0x7E7: the pollers cover
+  them, and the TCM once set P1718) searched for blocks (21) and identifiers
+  (22) in turn; the page then reads all it found (blocks every 1 s,
+  identifiers every 2 s; the reads table holds 48, MAX_READS, the reader one
+  request each 100 ms, picking a row at a time - no copy on the codes task's
+  stack). "Find its identifiers" (`/api/computers/dids?i=`,
   `comp_dids`): "22 hh00" for every hh, each four-byte answer a list of
   hh01-hh20 whose last bit says "ask hh20" (OBD-II's PID 00 scheme), then each
   identifier listed read once for its length - only 22 is sent. "Add this
@@ -671,9 +681,15 @@ when it does not (`lamp_hazard_switch`).
 - **What the car's computers said to a scan tool** (raw recording
   2026-11-28 21:07, the master listening only, KOEO): 0x750 -> 0x758 names
   itself the air conditioner ("1A A0": ｴｱｺﾝ in half-width katakana), not the
-  body computer - so the BIU card (Biu.cpp: blocks 0x30-0x61, 3B 8A/8C, 30 id
-  07) talks to the A/C unit, which answers only 21 30 (static) and refuses
-  the rest with 0x12; its live data is identifiers: "22 4100" to "22 41A0"
+  body computer - the old BIU card's built-in blocks (0x30-0x61), settings
+  writes (3B 8A/8C) and output names were another car's: the unit answers
+  only 21 30 (static) and refused the rest with 0x12. That card is now "Talk
+  to one computer" (Biu.cpp, `biu_bm_legacy`): a computer the scan found or
+  typed IDs, who it is and 21 01-FE, Refresh with the changed bytes, the
+  output test (30 id 07 value, KOEO, given back) for an output it listed or
+  one typed, the console; no address, block, output or write built in (and
+  its extended session is never 10 02/10 85, the programming ones). The A/C
+  unit's live data is identifiers: "22 4100" to "22 41A0"
   list 4101 4102 4110-4116 4118 4121-4123 4126 4131 4132 4134 4135 4150-4152
   4161 4162 4164-4166 4170 4182 4192 4193 (the tool read only the lists);
   "19 02" gave 96 02 / 96 08. 0x7DE -> 0x764 answers SSM "AA" (EA B2 04 FF 0B

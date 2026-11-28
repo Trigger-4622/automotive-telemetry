@@ -211,69 +211,49 @@ details summary{cursor:pointer;color:var(--muted);font-size:13px;margin-top:10px
   <div class="wrap"><table><thead><tr><th>Code</th><th>Meaning</th><th>Computer</th><th>Kind</th><th></th></tr></thead><tbody id="dcTab"></tbody></table></div>
   <p class="say" id="dcSay" style="margin:8px 0 0"></p>
   <div id="carDtc" style="margin-top:8px"></div></div>
- <div class="card"><h2>The computer at 0x750 (A/C unit) <small id="biuSub"></small>
-   <button class="b p" id="biuBtn" style="margin-left:auto" onclick="biuProbe()">Connect &amp; read</button>
-   <button class="b" id="biuRefBtn" onclick="biuRefresh()">Refresh</button></h2>
-  <p class="say" style="margin:0 0 8px">Direct ISO-TP communication with <b>0x750 → 0x758</b>. On this car that computer names itself the
-   <b>air conditioner</b> (asked by a scan tool with 1A A0 it answered ｴｱｺﾝ, 2026-11-28), not the body computer: of the blocks
-   below only 21 30 answers, and it never changes. The block layouts, the comfort settings (<b>3B 8A / 3B 8C</b>) and the output
-   numbers (<b>30</b>) here came from other Subarus; this unit refuses them. Its live values are identifiers (22 41xx): use
-   <b>Find its identifiers</b> under The car's computers. The command console works with any computer.</p>
+ <div class="card"><h2>Talk to one computer <small id="biuSub"></small></h2>
+  <p class="say" style="margin:0 0 8px">Pick a computer <b>Find them</b> found (or added), or type its two IDs. <b>Read its blocks</b>
+   asks it who it is and for every data block it has (21 01 to 21 FE); <b>Refresh</b> reads them again with the changed bytes
+   marked. Nothing here knows a computer, a block or an output in advance: what it offers is what the computer answered.
+   On this car 0x750 → 0x758 is the air conditioner (it calls itself ｴｱｺﾝ).</p>
+  <div class="row" style="gap:6px;margin-bottom:6px">
+   <select id="biuTarget" onchange="biuPickTarget()" style="flex:1;min-width:180px"></select>
+   <input id="biuTx" class="mono" placeholder="request ID" style="width:90px" title="request ID">
+   <input id="biuRx" class="mono" placeholder="reply ID" style="width:90px" title="reply ID">
+   <button class="b p" id="biuBtn" onclick="biuProbe()">Read its blocks</button>
+   <button class="b" id="biuRefBtn" onclick="biuRefresh()">Refresh</button></div>
   <div class="bar" id="biuBarBox" hidden><i id="biuBar" style="width:0"></i></div>
   <p class="say" id="biuSay" style="margin:6px 0"></p>
-  <div id="biuDec"></div>
-  <div id="biuCust"></div>
-  <div class="grp" style="margin-top:14px">Momentary output test (KOEO · auto-releases)</div>
+  <div id="biuBlocks"></div>
+  <div class="grp" style="margin-top:14px">Output test (engine off, ignition on, standing · gives itself back)</div>
+  <p class="say" style="margin:0 0 6px">The outputs on offer are the ones this computer listed itself (<b>Find its outputs</b>
+   above); any other can be typed. Sends 30 &lt;id&gt; 07 &lt;value&gt;, then 30 &lt;id&gt; 00 when the time is up.</p>
   <div class="row" style="gap:6px;align-items:center">
-   <select id="biuOutId" style="min-width:170px">
-    <option value="0x01">0x01 · Door lock actuator</option>
-    <option value="0x02">0x02 · Hazard / horn chirp</option>
-    <option value="0x10">0x10 · Rear defogger relay</option>
-    <option value="0x11">0x11 · Wiper deicer relay</option>
-    <option value="0x20">0x20 · Room lamp output</option>
-   </select>
-   <select id="biuOutVal"><option value="0x01">ON (0x01)</option><option value="0x00">OFF (0x00)</option></select>
+   <select id="biuOutPick" onchange="if(this.value)$('#biuOutId').value=this.value" style="min-width:150px"></select>
+   <input id="biuOutId" class="mono" placeholder="output, e.g. 0x10" style="width:110px">
+   <input id="biuOutVal" class="mono" value="0x01" style="width:70px" title="value">
    <select id="biuOutMs"><option value="1500">1.5 s</option><option value="2500" selected>2.5 s</option><option value="4000">4.0 s</option></select>
    <button class="b" onclick="biuActuate()">Test output</button>
    <button class="b d" id="biuStopBtn" hidden onclick="post('/api/biu/stop','Stopped',pollBiu)">Stop now</button>
   </div>
   <p class="say" id="biuWriteSay" style="margin:6px 0 0"></p>
-  <div class="grp" style="margin-top:14px">BIU data blocks (changed bytes highlighted)</div>
-  <div id="biuBlocks"></div>
-  <div class="grp" style="margin-top:14px">Send &amp; receive ISO-TP command</div>
+  <div class="grp" style="margin-top:14px">Send a request</div>
   <div class="row" style="gap:6px;margin-bottom:6px">
-   <select id="biuTarget" onchange="biuPickTarget()">
-    <option value="0x750,0x758">BIU (0x750 → 0x758)</option>
-    <option value="0x7E1,0x7E9">CVT / TCM (0x7E1 → 0x7E9)</option>
-    <option value="0x7B0,0x7B8">ABS / VDC (0x7B0 → 0x7B8)</option>
-    <option value="0x746,0x74E">EPS (0x746 → 0x74E)</option>
-    <option value="0x7C0,0x7C8">Cluster (0x7C0 → 0x7C8)</option>
-    <option value="0x7C4,0x7CC">Climate A/C (0x7C4 → 0x7CC)</option>
-    <option value="0x7E0,0x7E8">Engine ECM (0x7E0 → 0x7E8)</option>
-   </select>
    <select id="biuPreset" onchange="biuPickPreset()" style="flex:1;min-width:180px">
-    <option value="">Quick command preset…</option>
-    <option value="0x750,0x758,3E 00">BIU · 3E 00 TesterPresent</option>
-    <option value="0x750,0x758,1A 80">BIU · 1A 80 KWP Part ID</option>
-    <option value="0x750,0x758,21 30">BIU · 21 30 BM Status Block</option>
-    <option value="0x750,0x758,21 40">BIU · 21 40 Voltages &amp; Ambient Temp</option>
-    <option value="0x750,0x758,21 41">BIU · 21 41 Gateway &amp; CVT Selector</option>
-    <option value="0x750,0x758,21 50">BIU · 21 50 Switches &amp; Lamps</option>
-    <option value="0x750,0x758,21 51">BIU · 21 51 Lighting Switches</option>
-    <option value="0x750,0x758,21 52">BIU · 21 52 Room Lamp &amp; Temp Offset</option>
-    <option value="0x750,0x758,21 53">BIU · 21 53 Car Comfort Options</option>
-    <option value="0x750,0x758,18 00 FF 00">BIU · 18 00 FF 00 Read KWP DTCs</option>
-    <option value="0x7E1,0x7E9,22 10 17">CVT · 22 10 17 Lineartronic CVTF Temp</option>
-    <option value="0x7E1,0x7E9,22 F1 87">CVT · 22 F1 87 TCM Part Number</option>
-    <option value="0x7E1,0x7E9,19 02 FF">CVT · 19 02 FF Read UDS DTCs</option>
-    <option value="0x7B0,0x7B8,19 02 FF">VDC · 19 02 FF Read UDS DTCs</option>
-    <option value="0x7B0,0x7B8,1A 80">VDC · 1A 80 KWP Part ID</option>
+    <option value="">A question to ask…</option>
+    <option value="3E 00">3E 00 · are you there</option>
+    <option value="22 F1 00">22 F1 00 · the scan tool's hello</option>
+    <option value="1A 80">1A 80 · identification (KWP2000)</option>
+    <option value="1A A0">1A A0 · its name (as the tool asked)</option>
+    <option value="22 F1 87">22 F1 87 · part number (UDS)</option>
+    <option value="22 F1 97">22 F1 97 · system name (UDS)</option>
+    <option value="AA">AA · Subaru SSM IDs</option>
+    <option value="18 00 FF 00">18 00 FF 00 · its trouble codes (KWP2000)</option>
+    <option value="19 02 FF">19 02 FF · its trouble codes (UDS)</option>
    </select>
   </div>
   <div class="row" style="gap:6px">
-   <input id="biuTx" class="mono" value="0x750" style="width:76px" title="TX CAN ID">
-   <input id="biuRx" class="mono" value="0x758" style="width:76px" title="RX CAN ID">
-   <input id="biuHex" class="mono" value="21 30" placeholder="Hex bytes, e.g. 21 30" style="flex:1;min-width:140px">
+   <input id="biuHex" class="mono" placeholder="Hex bytes, e.g. 21 30" style="flex:1;min-width:140px">
    <button class="b p" onclick="biuSend()">Send</button>
   </div>
   <div id="biuCmdRes" style="margin-top:8px"></div></div>
@@ -291,12 +271,15 @@ details summary{cursor:pointer;color:var(--muted);font-size:13px;margin-top:10px
    <div id="lgIds" class="row" style="margin-top:8px"></div>
    <div class="row" style="margin-top:8px"><select id="lgAdd" style="flex:1;min-width:180px"></select><button class="b" onclick="logAdd()">Add</button></div></div></div>
  <div class="card"><h2>The car's computers <small id="ccSub"></small>
-   <button class="b" id="ccBtn" style="margin-left:auto" onclick="compScan()">Find them</button></h2>
+   <button class="b p" id="ccLearnBtn" style="margin-left:auto" onclick="compLearn()" title="Find them, then ask each one for its blocks and identifiers, then read all it has">Learn everything</button>
+   <button class="b" id="ccBtn" onclick="compScan()">Find them</button></h2>
   <p class="say" style="margin:0 0 8px">Every computer on this bus that answers a diagnostic request, wherever it is and whatever it
    speaks - the engine and the transmission, and the others (on this car the body computer, the ABS/VDC, the meter...). Standing,
    ignition on, <b>Find them</b> asks every address from 0x700 to 0x7F7 "are you there" (3E) - not the ones the car's modules send on -
    and every 29-bit computer at once, takes each answer from wherever it comes, then asks each computer who it is (OBD-II, SSM,
-   KWP2000, UDS). <b>Find its data</b> asks a computer for every data block it has (21 01 to 21 FE), <b>Find its identifiers</b>
+   KWP2000, UDS); a computer silent to "are you there" is asked the scan tool's own hello (22 F1 00). <b>Learn everything</b>
+   does it all: finds them, asks each one (but the engine and gearbox computers, which the OBD-II and SSM requests cover)
+   for every block and identifier it has, and reads them all into the frame table. <b>Find its data</b> asks a computer for every data block it has (21 01 to 21 FE), <b>Find its identifiers</b>
    for the lists of identifiers it reads out (22 xx00, then each one listed). A computer that does not answer "are you there"
    can be added by its two IDs. Only reads: nothing in a computer changes. Half a minute or so each, with the OBD-II requests
    going ahead.</p>
@@ -1606,7 +1589,7 @@ const KIND=['stored','pending','permanent'],
  MOD=['Engine','CVT / TCM','Body (BIU)','ABS / VDC','Steering (EPS)','Airbag (SRS)','Cluster','Climate (A/C)','Other'],
  PROTO=['','OBD-II','UDS','KWP2000'],
  LIST_SAY=['not asked yet','answered','no reply','refused'];
-let CODES=null,LOGS=null,BIU=null,BIU_CFG_SIG='';
+let CODES=null,LOGS=null,BIU=null;
 const ago=s=>s<90?`${s} s ago`:s<5400?`${Math.round(s/60)} min ago`:`${Math.round(s/3600)} h ago`;
 function pollCodes(){return solo('codes',pollCodesOnce)}
 async function pollCodesOnce(){
@@ -1663,23 +1646,6 @@ async function serviceReset(){
   if(r.ok)await load(true);pollCodes()}catch(e){toast('Failed')}}
 
 /* ───────────── 5th-Gen BM Legacy BIU & CVT Gateway (Car tab) ───────────── */
-const BIU_SW=[
- [0,'Door FL'],[1,'Door FR'],[2,'Door RR'],[3,'Door RL'],[4,'Trunk/Boot'],[5,'Handbrake'],
- [6,'Belt Driver'],[7,'Belt Pass'],[8,'Brake Stop'],[9,'Park Sw'],[10,'Shift-Lock'],
- [11,'Defog Sw'],[12,'Defog Relay'],[13,'Wiper Deicer'],[14,'Wiper'],[15,'Washer'],
- [18,'Lights'],[19,'High Beam'],[20,'Fog Front'],[21,'Fog Rear'],[16,'Hazard'],[17,'Room Lamp'],
- [22,'CVT Paddle +'],[23,'CVT Paddle −'],[24,'SPORT'],[25,'CVTF Temp Lamp'],[26,'ECO'],[27,'VDC Off']];
-const BIU_OPTS=[
- [0,0,'Rear defogger','15 min','Continuous'],
- [0,1,'Wiper deicer','15 min','Continuous'],
- [0,2,'Security alarm','OFF','ON'],
- [0,5,'Key lockout prev.','OFF','ON'],
- [1,0,'Answer-back chirp','OFF','ON'],
- [1,1,'Hazard flash ans.','OFF','ON'],
- [1,2,'Auto-locking','OFF','ON'],
- [1,3,'Select unlock','All doors','Driver first'],
- [1,5,'Door open warn','OFF','ON'],
- [1,7,'Seatbelt chime','OFF','ON']];
 function pollBiu(){return solo('biu',pollBiuOnce)}
 async function pollBiuOnce(){
  if(TAB!=='car'||TEACH||UPD)return;
@@ -1689,73 +1655,37 @@ async function pollBiuOnce(){
 function hexDiff(arr,prev){
  return(arr||[]).map((b,i)=>{const chg=prev&&prev.length>i&&prev[i]!==b;
   return`<span class="${chg?'warn':'mono'}" style="${chg?'font-weight:700;text-decoration:underline':''}">${h2(b)}</span>`}).join(' ')}
+/* The computers to talk to: what Find found (and what was added), nothing built in. */
+function biuTargets(){
+ const sel=$('#biuTarget');if(!sel)return;
+ const f=(CC&&CC.found)||[],key=JSON.stringify(f.map(x=>[x.tx,x.rx]));
+ if(sel.dataset.k===key)return;sel.dataset.k=key;
+ const cur=sel.value;
+ sel.innerHTML='<option value="">'+(f.length?'A computer found…':'Find the computers first (above), or type IDs')+'</option>'+
+  f.map(x=>`<option value="${x.tx},${x.rx}">${compAddr(x.tx)} → ${compAddr(x.rx)}${(x.ask||[]).some(a=>a[0]===1)?' · '+esc(compWho(x)).slice(0,40):''}</option>`).join('');
+ if(cur)sel.value=cur}
+function biuOutputs(){
+ const sel=$('#biuOutPick');if(!sel)return;
+ const tx=BIU&&BIU.tx,f=((CC&&CC.found)||[]).find(x=>x.tx===tx),outs=f?(f.outs||[]):[];
+ sel.innerHTML='<option value="">'+(outs.length?'An output it listed…':'No outputs listed yet')+'</option>'+
+  outs.map(([id,c,st])=>`<option value="0x${h2(id)}">30 ${h2(id)}${c?' · refused '+h2(c):st.length?' · state '+hexj(st):''}</option>`).join('')}
 function renderBiu(){
  const d=BIU;if(!d)return;
+ biuTargets();biuOutputs();
  const act=d.act||{};
- $('#biuSub').textContent=d.busy?`working… ${d.pct||0}%`:d.conn?`${d.part?d.part+' · ':''}${d.age!=null?ago(d.age):'connected'}`:'not connected yet';
+ $('#biuSub').textContent=d.busy?`working… ${d.pct||0}%`:d.conn?`${compAddr(d.tx)}${d.part?' · '+d.part:''} · ${d.age!=null?ago(d.age):'connected'}`:'';
  $('#biuBarBox').hidden=!d.busy;$('#biuBar').style.width=(d.pct||0)+'%';
- $('#biuBtn').disabled=!!d.busy;$('#biuRefBtn').disabled=!!d.busy;
+ $('#biuBtn').disabled=!!d.busy;$('#biuRefBtn').disabled=!!d.busy||!d.conn;
  $('#biuStopBtn').hidden=!act.active;
- $('#biuSay').innerHTML=d.note?esc(d.note):'Press <b>Connect &amp; read</b> with ignition ON to identify the BM BIU (0x750), read its live blocks and query Lineartronic CVTF temperature.';
- $('#biuWriteSay').innerHTML=act.active?`<span class="warn"><b>Output 0x${h2(act.id)} active</b> (${Math.ceil((act.left_ms||0)/100)/10} s left before auto-release)…</span>`:
+ $('#biuSay').innerHTML=d.note?esc(d.note):'';
+ $('#biuWriteSay').innerHTML=act.active?`<span class="warn"><b>Output 0x${h2(act.id)} active</b> (${Math.ceil((act.left_ms||0)/100)/10} s left before it is given back)…</span>`:
   (d.write_note?esc(d.write_note):'');
-
- const dc=d.dec||{},tiles=[];
- const tile=(n,v,u)=>`<div class="val"><div class="n">${esc(n)}</div><div class="x">${esc(v)}<u>${esc(u||'')}</u></div></div>`;
- if(dc.cvt_ok)tiles.push(tile('CVTF Temp (0x7E1)',dc.cvt_c,'°C'));
- if(dc.have40){
-  tiles.push(tile('BIU Batt',dc.batt.toFixed(1),'V'),tile('IGN / ACC',`${dc.ign.toFixed(1)} / ${dc.acc.toFixed(1)}`,'V'),
-   tile('Ambient Temp',dc.amb.toFixed(1),'°C'),tile('Illum Duty',dc.illum.toFixed(0),'%'),
-   tile('Fuel Sender',dc.fuel_ohm.toFixed(1),'Ω'),tile('Reg. Keys',dc.keys,''));
- }
- if(dc.have41){
-  tiles.push(tile('Gateway Wheel',dc.wheel.toFixed(1),'km/h'),tile('Gateway Coolant',dc.clt,'°C'),
-   tile('Blower Fan',dc.blower,'step'),tile('Fuel Flow',dc.fuel_cc.toFixed(2),'cc/s'),
-   tile('CVT Stage',dc.cvt_stage||'—',''));
- }
- if(dc.have54)tiles.push(tile('BIU Mode',dc.factory?'Factory':'Market',''));
- let swHtml='';
- if(dc.have50||dc.have51){
-  swHtml='<div class="grp" style="margin-top:12px">Body &amp; CVT switches (21 50 / 21 51)</div><div class="row" style="gap:5px">'+
-   BIU_SW.map(([b,lbl])=>{const on=((dc.sw>>>b)&1)!==0;
-    return`<span class="pill ${on?(b===25?'crit':'ok'):''}" style="${on?'':'opacity:.55'}">${esc(lbl)}: <b>${on?'ON':'off'}</b></span>`}).join('')+'</div>';
- }
- $('#biuDec').innerHTML=(tiles.length?`<div class="vals" style="margin-top:8px">${tiles.join('')}</div>`:'')+swHtml;
-
- const cfgSig=JSON.stringify([dc.have52,dc.room_delay,dc.autolock_s,dc.temp_half,dc.have53,dc.opt]);
- if(cfgSig!==BIU_CFG_SIG){
-  BIU_CFG_SIG=cfgSig;
-  let ch='';
-  if(dc.have52){
-   const rd=dc.room_delay||0,al=Math.round((dc.autolock_s||0)/10),th=dc.temp_half||0;
-   ch+=`<div class="grp" style="margin-top:14px">BIU Time &amp; Ambient Offset (21 52 → 3B 8A · KOEO)</div>
-    <div class="row" style="gap:8px;align-items:center">
-     <label class="muted">Room lamp delay <select id="biuCfgRoom">
-      ${['Normal','OFF','Short','Long'].map((t,i)=>`<option value="${i}"${i===rd?' selected':''}>${t}</option>`).join('')}</select></label>
-     <label class="muted">Auto-lock <select id="biuCfgLock">
-      ${[0,1,2,3,4,5,6].map(i=>`<option value="${i}"${i===al?' selected':''}>${i*10} s</option>`).join('')}</select></label>
-     <label class="muted">Temp offset <select id="biuCfgTemp">
-      ${[-4,-3,-2,-1,0,1,2,3].map(h=>`<option value="${h}"${h===th?' selected':''}>${(h*0.5>=0?'+':'')+(h*0.5).toFixed(1)} °C</option>`).join('')}</select></label>
-     <button class="b p" onclick="biuWriteTimeTemp()">Write 3B 8A</button></div>`;
-  }
-  if(dc.have53&&(dc.opt||[]).length>=2){
-   const ob=dc.opt;
-   const eq=ob.length>=4?` · Vehicle coding: <b>${(ob[3]&0x10)?'AT / Lineartronic CVT':'MT'}</b>, <b>${(ob[3]&0x20)?'Wagon (BR)':'B4 Sedan (BM)'}</b>`:'';
-   ch+=`<div class="grp" style="margin-top:14px">BIU Comfort Options (21 53 → 3B 8C · KOEO)${eq}</div>
-    <div class="row" style="gap:6px">${BIU_OPTS.map(([by,bt,nm0,offT,onT])=>{
-     const on=((ob[by]>>>bt)&1)!==0;
-     return`<button class="b s ${on?'p':''}" title="Toggle ${esc(nm0)} (KOEO)" onclick="biuToggleOpt(${by},${bt},${on?0:1},'${esc(nm0)}')">${esc(nm0)}: <b>${esc(on?onT:offT)}</b></button>`}).join('')}</div>`;
-  }
-  $('#biuCust').innerHTML=ch;
- }
-
  const blks=d.blocks||[];
  $('#biuBlocks').innerHTML=blks.length?blks.map(b=>`<div class="lr" style="padding:6px 0"><div class="lt">
   <span class="mono"><b>21 ${h2(b.lid)}</b> <span class="muted">(${b.data.length} B · #${b.reads})</span></span>
-  <button class="b s" onclick="compRead(${d.tx},${d.rx},${b.lid})">Add to frame table</button></div>
+  ${isRead(d.tx,d.rx,b.lid)?'<span class="ok">read into the frame table</span>':`<button class="b s" onclick="compRead(${d.tx},${d.rx},${b.lid},0)">Add to frame table</button>`}</div>
   <div class="mono" style="white-space:normal;word-break:break-all;margin-top:3px">${hexDiff(b.data,b.prev)}</div></div>`).join(''):
-  '<p class="say" style="margin:0">No BIU blocks read yet.</p>';
-
+  d.conn?'<p class="say" style="margin:0">It answered no data block.</p>':'';
  const cm=d.cmd||{};
  if(cm.busy)$('#biuCmdRes').innerHTML='<p class="say" style="margin:0">Sending…</p>';
  else if(cm.done){
@@ -1767,34 +1697,28 @@ function renderBiu(){
   </div>`;
  }
 }
+const biuIds=()=>[parseInt($('#biuTx').value),parseInt($('#biuRx').value)];
 async function biuProbe(){
- try{const r=await fetch('/api/biu/probe',{method:'POST'}),j=await r.json();toast(r.ok?'Connecting to BIU…':j.error||'Failed')}
+ const [tx,rx]=biuIds();
+ if(!(tx>0)||!(rx>0)){toast('Pick a computer, or type its two IDs');return}
+ try{const r=await fetch(`/api/biu/probe?tx=${tx}&rx=${rx}`,{method:'POST'}),j=await r.json();toast(r.ok?'Asking it…':j.error||'Failed')}
  catch(e){toast('Failed')}
  setTimeout(pollBiu,400)}
 async function biuRefresh(){
- try{const r=await fetch('/api/biu/refresh',{method:'POST'}),j=await r.json();toast(r.ok?'Refreshing BIU…':j.error||'Failed')}
+ try{const r=await fetch('/api/biu/refresh',{method:'POST'}),j=await r.json();toast(r.ok?'Reading its blocks…':j.error||'Failed')}
  catch(e){toast('Failed')}
  setTimeout(pollBiu,400)}
-async function biuWriteTimeTemp(){
- const rm=document.getElementById('biuCfgRoom'),lk=document.getElementById('biuCfgLock'),tp=document.getElementById('biuCfgTemp');
- if(!rm||!lk||!tp)return;
- if(!confirm('Write room-lamp delay, auto-lock timer and ambient temp offset to the BIU (3B 8A)?\n\nRequires car stationary with engine OFF, ignition ON (KOEO).'))return;
- try{const r=await fetch(`/api/biu/custom?kind=1&a=${rm.value}&b=${lk.value}&c=${tp.value}`,{method:'POST'}),j=await r.json();
-  toast(r.ok?'Writing 3B 8A…':j.error||'Refused');setTimeout(pollBiu,600)}catch(e){toast('Failed')}}
-async function biuToggleOpt(by,bt,val,label){
- if(!confirm(`Change BIU option "${label}" via 3B 8C?\n\nRequires car stationary with engine OFF, ignition ON (KOEO).`))return;
- try{const r=await fetch(`/api/biu/custom?kind=2&a=${by}&b=${bt}&c=${val}`,{method:'POST'}),j=await r.json();
-  toast(r.ok?'Writing 3B 8C…':j.error||'Refused');setTimeout(pollBiu,600)}catch(e){toast('Failed')}}
 async function biuActuate(){
- const id=$('#biuOutId').value,val=$('#biuOutVal').value,ms=$('#biuOutMs').value;
- if(!confirm(`Momentarily test BIU output ${id} = ${val} for ${(ms/1000).toFixed(1)} s?\n\nRequires KOEO (engine OFF, ignition ON, stationary). Control returns to the BIU automatically.`))return;
+ const id=$('#biuOutId').value.trim(),val=$('#biuOutVal').value.trim(),ms=$('#biuOutMs').value;
+ if(!(parseInt(id)>0)){toast('Which output?');return}
+ if(!confirm(`Set output ${id} of ${compAddr(BIU&&BIU.tx||0)} to ${val} for ${(ms/1000).toFixed(1)} s?\n\nEngine off, ignition on, standing. It is given back by itself.`))return;
  try{const r=await fetch(`/api/biu/actuate?id=${encodeURIComponent(id)}&val=${encodeURIComponent(val)}&ms=${ms}`,{method:'POST'}),j=await r.json();
   toast(r.ok?'Testing output…':j.error||'Refused');setTimeout(pollBiu,350)}catch(e){toast('Failed')}}
 function biuPickTarget(){
- const p=$('#biuTarget').value.split(',');if(p.length===2){$('#biuTx').value=p[0];$('#biuRx').value=p[1]}}
+ const p=$('#biuTarget').value.split(',');if(p.length===2){$('#biuTx').value=compAddrIn(+p[0]);$('#biuRx').value=compAddrIn(+p[1])}}
+const compAddrIn=n=>'0x'+n.toString(16).toUpperCase();
 function biuPickPreset(){
- const v=$('#biuPreset').value;if(!v)return;
- const [tx,rx,hx]=v.split(',');$('#biuTx').value=tx;$('#biuRx').value=rx;$('#biuHex').value=hx;$('#biuPreset').value=''}
+ const v=$('#biuPreset').value;if(!v)return;$('#biuHex').value=v;$('#biuPreset').value=''}
 async function biuSend(){
  const tx=$('#biuTx').value.trim(),rx=$('#biuRx').value.trim(),hx=$('#biuHex').value.trim();
  if(!hx){toast('Enter hex bytes first');return}
@@ -1804,9 +1728,11 @@ async function biuSend(){
 /* ───────────── the car's computers (Car tab) ───────────── */
 /* Who a computer said it is, every way it was asked (Computers.h CompAsk);
    nothing here knows any computer in advance. */
-const ASKS=['OBD-II','SSM','KWP2000','UDS name','UDS part no.'];
+const ASKS=['OBD-II','SSM','KWP2000','UDS name','UDS part no.','its name (1A A0)'];
 const hexj=a=>(a||[]).map(h2).join('');
-const txt=a=>(a||[]).map(c=>c>=32&&c<127?String.fromCharCode(c):' ').join('').replace(/\s+/g,' ').trim();
+/* ASCII, and JIS X 0201 half-width katakana (0xA1-0xDF), as the car's A/C
+   unit gives its name (B4 B1 BA DD: ｴｱｺﾝ). */
+const txt=a=>(a||[]).map(c=>c>=32&&c<127?String.fromCharCode(c):c>=0xA1&&c<=0xDF?String.fromCharCode(0xFF61+c-0xA1):' ').join('').replace(/\s+/g,' ').trim();
 function compWho(f){
  const a=f.ask||[],ok=q=>a[q]&&a[q][0]===1,d=q=>a[q]?a[q][2]:[],out=[];
  if(ok(0))out.push('<b>OBD-II</b> (an emissions computer)');
@@ -1814,6 +1740,7 @@ function compWho(f){
  if(ok(2))out.push(`<b>KWP2000</b> "${esc(txt(d(2).slice(2)))}"`);
  if(ok(3))out.push(`<b>UDS</b> "${esc(txt(d(3).slice(3)))}"`);
  if(ok(4))out.push(`part no. "${esc(txt(d(4).slice(3)))}"`);
+ if(ok(5)&&txt(d(5).slice(2)))out.push(`name "${esc(txt(d(5).slice(2)))}"`);
  if(!out.length){const no=a.map((x,q)=>x&&x[0]===2?ASKS[q]:null).filter(Boolean);
   out.push(a.some(x=>x&&x[0])?'answers "are you there" only'+(no.length?` (refuses ${no.join(', ')})`:''):'not asked yet')}
  return out.join(' · ')}
@@ -1829,6 +1756,9 @@ const h4=n=>h2(n>>8&0xFF)+h2(n&0xFF);
 const rdName=r=>r.did?`22 ${h4(r.did)}`:`21 ${h2(r.lid)}`;
 function renderComp(){
  const d=CC;if(!d)return;
+ biuTargets();if(BIU)biuOutputs();
+ if(CC_LEARN&&!d.learning&&!d.phase){CC_LEARN=false;if(d.learned)compReadAll()}
+ $('#ccLearnBtn').disabled=!!d.phase||!!d.learning;
  const found=d.found||[],PH=['','asking','asking every 29-bit computer','asking who they are','searching','verifying','reading its outputs','asking its identifiers'];
  $('#ccSub').textContent=d.phase?`${PH[d.phase]||''} ${d.phase===4?'21 '+h2(d.at):d.phase===6?'30 '+h2(d.at):d.phase===7?'22 '+h4(d.at):hex(d.at,3)}…`:found.length?`${found.length} found`:'';
  $('#ccBarBox').hidden=!d.phase;$('#ccBar').style.width=(d.pct||0)+'%';$('#ccBtn').disabled=!!d.phase;
@@ -1870,7 +1800,25 @@ function renderComp(){
   '<p class="say" style="margin:8px 0 0">In the Bus tab\'s frame table as rows of their own (e.g. <b>0x750 21 50 · 0-7</b>, '+
   'or <b>0x750 22 4101</b> - an identifier\'s first eight bytes): '+
   'teach by doing finds a door or a switch there as on any frame, and <b>Map</b> names a bit or a byte.</p>':
-  '<p class="say" style="margin:0">None. <b>Read</b> a block or an identifier a computer\'s search found.</p>'}
+  '<p class="say" style="margin:0">None. <b>Read</b> a block or an identifier a computer\'s search found.</p>';
+ $('#ccRead').innerHTML+='<div class="row" style="margin-top:8px"><button class="b s" onclick="compReadAll()">Read everything found</button></div>'}
+async function compLearn(){
+ try{const r=await fetch('/api/computers/learn',{method:'POST'}),j=await r.json();toast(r.ok?'Learning what every computer has…':j.error||'Failed');
+  if(r.ok)CC_LEARN=true}
+ catch(e){toast('Failed')}
+ setTimeout(pollComp,500)}
+let CC_LEARN=false;
+/* Every block and identifier the searches found and not yet read: into the
+   reads table (blocks every 1 s, identifiers every 2 s; 48 at most). */
+async function compReadAll(){
+ if(!LOADED||!CC)return;
+ const rd=(C.reads||[]).slice();let n=0;
+ for(const f of CC.found||[]){
+  for(const [l] of f.lids||[]){if(rd.length>=48)break;if(isRead(f.tx,f.rx,l)||rd.some(r=>r.rx===f.rx&&r.tx!==f.tx))continue;rd.push({tx:f.tx,rx:f.rx,lid:l,ms:1000});n++}
+  if(f.tx<0x700||f.tx>0x7FF)continue;
+  for(const [id,len] of f.dl||[]){if(rd.length>=48)break;if(!len||isRead(f.tx,f.rx,0,id)||rd.some(r=>r.rx===f.rx&&r.tx!==f.tx))continue;rd.push({tx:f.tx,rx:f.rx,lid:0,did:id,ms:2000});n++}}
+ if(!n){toast('Nothing new to read');return}
+ C.reads=rd;setDirty(true);await save();renderComp();toast(`Reading ${n} more into the frame table`)}
 async function compScan(){
  try{const r=await fetch('/api/computers/scan',{method:'POST'}),j=await r.json();toast(r.ok?'Asking every address…':j.error||'Failed')}
  catch(e){toast('Failed')}
@@ -1902,7 +1850,7 @@ async function compRead(tx,rx,lid,did){
  const same=r=>(r.lid||0)===(did?0:lid)&&(r.did||0)===(did||0);
  const dup=rd.find(r=>(r.tx===tx&&same(r))||(r.rx===rx&&(same(r)||r.tx!==tx)));
  if(dup){toast(`Already reading ${compAddr(rx)} via ${compAddr(dup.tx)} — remove it first`);return}
- if(rd.length>=16){toast('16 reads at most');return}
+ if(rd.length>=48){toast('48 reads at most');return}
  C.reads=rd.concat([did?{tx,rx,lid:0,did,ms:1000}:{tx,rx,lid,ms:500}]);setDirty(true);await save();renderComp()}
 async function compUnread(i){C.reads=(C.reads||[]).filter((_,k)=>k!==i);setDirty(true);await save();renderComp()}
 const kb=b=>b<1024?b+' B':b<1048576?(b/1024).toFixed(0)+' KB':(b/1048576).toFixed(2)+' MB';

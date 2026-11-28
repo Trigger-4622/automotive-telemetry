@@ -19,7 +19,10 @@
  *  3. Each computer found is asked who it is, every way a computer of this
  *     age might answer: OBD-II "01 00" (an emissions computer), Subaru's SSM
  *     "AA" (its system and ROM IDs), KWP2000 "1A 80" (its identification) and
- *     UDS "22 F1 97" / "22 F1 87" (system name, part number).
+ *     UDS "22 F1 97" / "22 F1 87" (system name, part number), and "1A A0"
+ *     (the name, as the scan tool asked the car's A/C unit).
+ *  A computer silent to "3E" is asked the scan tool's own hello, "22 F1 00",
+ *  before the next ID: any answer, a refusal too, says it is there.
  * Search (a computer's "Find its data"): "21 01" to "21 FE" (KWP2000
  * ReadDataByLocalIdentifier), every block that answers kept with its length.
  * A computer that refuses service 21 outright is left after the first.
@@ -78,7 +81,7 @@ static constexpr size_t COMP_MAX_OUTS = 24;   /**< Outputs an output search keep
 static constexpr size_t COMP_MAX_DIDS = 40;   /**< Identifiers a search keeps.      */
 
 /** The ways a computer is asked who it is. */
-enum CompAsk : uint8_t { ASK_OBD, ASK_SSM, ASK_KWP, ASK_UDS_NAME, ASK_UDS_PART, ASK_N };
+enum CompAsk : uint8_t { ASK_OBD, ASK_SSM, ASK_KWP, ASK_UDS_NAME, ASK_UDS_PART, ASK_KWP_NAME, ASK_N };
 /** How one of them went. */
 enum CompHow : uint8_t { HOW_NOT_ASKED, HOW_ANSWERED, HOW_REFUSED, HOW_SILENT };
 
@@ -141,6 +144,8 @@ struct CompStatus {
     uint8_t  found = 0;
     uint16_t skipped = 0;         /**< IDs not asked: other modules send on them. */
     char     note[64] = "";       /**< Why the last one stopped, if it did.      */
+    bool     learning = false;    /**< "Learn everything" is running.            */
+    bool     learned = false;     /**< ...and has finished since boot.           */
 };
 
 /** @brief One row of the reads table, as it goes. */
@@ -174,6 +179,11 @@ bool compRequestDids(size_t i, char *why, size_t cap);
  *  29-bit), then ask it who it is. Not to an ID another module sends on, nor
  *  0x7DF or 0x7E8-0x7EF. @return false (and why). */
 bool compAdd(uint32_t tx, uint32_t rx, char *why, size_t cap);
+/** @brief "Learn everything": find the computers, then ask each one that is
+ *  not an emissions computer (it answered OBD-II "01 00", or 0x7E0-0x7E7) for
+ *  every data block (21) and every identifier it lists (22) - one after the
+ *  other, nothing known in advance. @return false (and why). */
+bool compRequestLearn(char *why, size_t cap);
 void compGetStatus(CompStatus &out);
 /** @brief Computer @p i of the last scan. */
 bool compFoundAt(size_t i, CompFound &out);

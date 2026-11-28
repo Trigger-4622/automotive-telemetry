@@ -423,7 +423,7 @@ public:
         uint16_t did = 0;    /**< Not 0: "22 did" (an identifier, 11-bit computers only), not "21 lid". */
         uint16_t ms = 500;
     };
-    static constexpr size_t MAX_READS = 16;
+    static constexpr size_t MAX_READS = 48;
     std::vector<RtRead> reads;
     uint32_t oilEveryKm  = 7500;   /**< Oil change interval [km].           */
     /** Odometer at the last oil change [km]; -1 = not set: no reminder. */
