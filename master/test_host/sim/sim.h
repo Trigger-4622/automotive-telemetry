@@ -338,6 +338,16 @@ struct OthersSim {
     bool     battRamp = false;
     int      actuated = 0;
     bool     defogOn = false;
+    /** 0x750 answers identifiers as the car's A/C unit answered a scan tool
+     *  (2026-11-28 21:07): "22 0000" 00 01 00 00, the lists 22 4100-41A0 (30
+     *  identifiers), each listed one read; 4101 is @ref acBlower. */
+    bool     acDids = false;
+    uint8_t  acBlower = 0;
+    /** A computer at 0x7DE -> 0x764 that never answers "3E" (the scan cannot
+     *  find it): SSM "AA" as the car's did, block 21 10 with the doors
+     *  (driver bit 0), every other request refused with 0x12. */
+    bool     hidden7DE = false;
+    bool     quiet7DE = false;   ///< ...and silent to 22 as well (only a hand-added one is asked).
     std::vector<std::pair<uint8_t, uint8_t>> ioAsked;   ///< (id, control parameter) of each 0x30
     /** Every single-frame request they were sent: request ID << 8 | service. */
     std::vector<uint64_t> asked;

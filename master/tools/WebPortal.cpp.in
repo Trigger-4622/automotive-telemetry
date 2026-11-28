@@ -701,6 +701,8 @@ void WebPortal::setupRoutes() {
         d["searching"] = st.searching;
         d["skipped"]   = st.skipped;
         d["note"]      = st.note;
+        d["learning"]  = st.learning;
+        d["learned"]   = st.learned;
         JsonArray fa = d["found"].to<JsonArray>();
         CompFound f;                           // ~350 B of the loop task's 12 KB, not static RAM
         for (size_t i = 0; compFoundAt(i, f); i++) {
@@ -728,6 +730,15 @@ void WebPortal::setupRoutes() {
                 JsonArray sb = e.add<JsonArray>();
                 for (uint8_t b = 0; b < f.outLen[k] && b < 4; b++) sb.add(f.outState[k][b]);
             }
+            if (f.added) o["added"] = true;
+            o["dids"] = f.dids;
+            JsonArray da = o["dl"].to<JsonArray>();
+            for (uint8_t k = 0; k < f.nDids; k++) {
+                JsonArray e = da.add<JsonArray>();
+                e.add(f.did[k]);
+                e.add(f.didLen[k]);
+                e.add(f.didCode[k]);
+            }
             JsonArray la = o["lids"].to<JsonArray>();
             for (uint8_t k = 0; k < f.nLids; k++) {
                 JsonArray l = la.add<JsonArray>();
@@ -741,6 +752,7 @@ void WebPortal::setupRoutes() {
             JsonObject o = ra.add<JsonObject>();
             o["tx"] = r.tx;
             o["lid"] = r.lid;
+            if (r.did) o["did"] = r.did;
             o["reads"] = r.reads;
             o["fails"] = r.fails;
             o["len"] = r.len;
@@ -764,6 +776,30 @@ void WebPortal::setupRoutes() {
         d["error"] = *why ? why : "which computer?";
         sendJson(d, 409);
     });
+    s_server.on("/api/computers/learn", HTTP_POST, []() {
+        char why[96] = "";
+        if (compRequestLearn(why, sizeof why)) { sendOk(); return; }
+        JsonDocument d;
+        d["error"] = why;
+        sendJson(d, 409);
+    });
+    s_server.on("/api/computers/dids", HTTP_POST, []() {
+        char why[96] = "";
+        const long i = s_server.hasArg("i") ? s_server.arg("i").toInt() : -1;
+        if (i >= 0 && compRequestDids((size_t)i, why, sizeof why)) { sendOk(); return; }
+        JsonDocument d;
+        d["error"] = *why ? why : "which computer?";
+        sendJson(d, 409);
+    });
+    s_server.on("/api/computers/add", HTTP_POST, []() {
+        char why[96] = "";
+        const uint32_t tx = (uint32_t)strtoul(s_server.arg("tx").c_str(), nullptr, 0);
+        const uint32_t rx = (uint32_t)strtoul(s_server.arg("rx").c_str(), nullptr, 0);
+        if (compAdd(tx, rx, why, sizeof why)) { sendOk(); return; }
+        JsonDocument d;
+        d["error"] = why;
+        sendJson(d, 409);
+    });
     s_server.on("/api/computers/search", HTTP_POST, []() {
         char why[96] = "";
         const long i = s_server.hasArg("i") ? s_server.arg("i").toInt() : -1;
@@ -774,9 +810,8 @@ void WebPortal::setupRoutes() {
     });
 
     /*
-     * 5th-Gen Subaru BM Legacy Body Integrated Unit (BIU, 0x750 -> 0x758),
-     * Lineartronic CVT gateway readout, KOEO customization, bounded output
-     * actuation, and interactive ISO-TP command console (Biu.h).
+     * Talking to one computer (Biu.h): its data blocks, a bounded output test
+     * and the command console - no address, block or output built in.
      */
     s_server.on("/api/biu", HTTP_GET, []() {
         BiuStatus *bs = (BiuStatus *)malloc(sizeof(BiuStatus));
@@ -797,51 +832,6 @@ void WebPortal::setupRoutes() {
         ao["id"]      = bs->actId;
         ao["val"]     = bs->actVal;
         ao["left_ms"] = bs->actLeftMs;
-
-        const BiuDecoded &dc = bs->dec;
-        JsonObject o = d["dec"].to<JsonObject>();
-        o["have40"] = dc.have40;
-        if (dc.have40) {
-            o["batt"]     = dc.ctrlBattV;
-            o["backup"]   = dc.backupBattV;
-            o["ign"]      = dc.ignV;
-            o["acc"]      = dc.accV;
-            o["illum"]    = dc.illumPct;
-            o["amb"]      = dc.ambientC;
-            o["fuel_ohm"] = dc.fuelOhm;
-            o["keys"]     = dc.regKeys;
-        }
-        o["have41"] = dc.have41;
-        if (dc.have41) {
-            o["wheel"]     = dc.wheelKmh;
-            o["fcode"]     = dc.vdcFcode;
-            o["blower"]    = dc.blowerStep;
-            o["fuel_cc"]   = dc.fuelCcPerS;
-            o["clt"]       = dc.coolantC;
-            o["cvt_stage"] = dc.cvtStage;
-            o["shift"]     = dc.shiftPos;
-        }
-        o["have50"] = dc.have50;
-        o["have51"] = dc.have51;
-        o["sw"]     = dc.swBits;
-        o["have52"] = dc.have52;
-        if (dc.have52) {
-            o["room_delay"] = dc.roomLampDelay;
-            o["autolock_s"] = dc.autoLockSec;
-            o["temp_half"]  = dc.tempOffsetHalfC;
-        }
-        o["have53"] = dc.have53;
-        if (dc.have53) {
-            JsonArray oa = o["opt"].to<JsonArray>();
-            for (uint8_t i = 0; i < dc.optLen; i++) oa.add(dc.optBytes[i]);
-        }
-        o["have54"]  = dc.have54;
-        o["factory"] = dc.factoryMode;
-        o["cvt_ok"]  = dc.cvtTempOk;
-        if (dc.cvtTempOk) {
-            o["cvt_c"]    = dc.cvtTempC;
-            o["cvt_part"] = (const char *)dc.cvtPart;
-        }
 
         JsonArray ba = d["blocks"].to<JsonArray>();
         for (uint8_t i = 0; i < bs->nBlocks; i++) {
@@ -878,21 +868,14 @@ void WebPortal::setupRoutes() {
     });
     s_server.on("/api/biu/probe", HTTP_POST, []() {
         char why[96] = "";
-        if (biuRequestProbe(why, sizeof why)) { sendOk(); return; }
+        const uint32_t tx = (uint32_t)strtoul(s_server.arg("tx").c_str(), nullptr, 0);
+        const uint32_t rx = (uint32_t)strtoul(s_server.arg("rx").c_str(), nullptr, 0);
+        if (biuRequestProbe(tx, rx, why, sizeof why)) { sendOk(); return; }
         JsonDocument d; d["error"] = (const char *)why; sendJson(d, 409);
     });
     s_server.on("/api/biu/refresh", HTTP_POST, []() {
         char why[96] = "";
         if (biuRequestRefresh(why, sizeof why)) { sendOk(); return; }
-        JsonDocument d; d["error"] = (const char *)why; sendJson(d, 409);
-    });
-    s_server.on("/api/biu/custom", HTTP_POST, []() {
-        char why[96] = "";
-        const int kind = (int)s_server.arg("kind").toInt();
-        const int a    = (int)s_server.arg("a").toInt();
-        const int b    = (int)s_server.arg("b").toInt();
-        const int c    = (int)s_server.arg("c").toInt();
-        if (biuRequestCustomWrite((BiuCustomKind)kind, a, b, c, why, sizeof why)) { sendOk(); return; }
         JsonDocument d; d["error"] = (const char *)why; sendJson(d, 409);
     });
     s_server.on("/api/biu/actuate", HTTP_POST, []() {

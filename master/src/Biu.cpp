@@ -1,8 +1,7 @@
 /**
  * @file Biu.cpp
- * @brief 5th-Gen Subaru Legacy (BM/BR, CVT) Body Integrated Unit communication,
- *        live gateway/switch decoding, KOEO customization, bounded output
- *        actuation, and interactive ISO-TP command console - see Biu.h.
+ * @brief Talking to one computer: its blocks, a bounded output test and a
+ *        command console - see Biu.h. No address, block or output is built in.
  */
 #include "Biu.h"
 #include "Computers.h"
@@ -15,14 +14,6 @@
 #include <new>
 #include <string.h>
 
-/** Subaru BM/BR + SSM-III BIU local identifiers probed by "Connect & read". */
-static const uint8_t BIU_PROBE_LIDS[] = {
-    0x30, 0x31, 0x32, 0x33, 0x34, 0x35,             // BM/BR generation body/gateway blocks
-    0x40, 0x41,                                     // BIU analog voltages & HS/LS-CAN gateway
-    0x50, 0x51, 0x52, 0x53, 0x54,                   // Switches, lighting, time/temp, options, mode
-    0x60, 0x61                                      // VDC/ABS condition & destination/touch status
-};
-static constexpr size_t BIU_PROBE_N = sizeof(BIU_PROBE_LIDS) / sizeof(BIU_PROBE_LIDS[0]);
 static constexpr uint32_t BIU_REPLY_MS = 180;
 static constexpr uint8_t  BIU_STEP_MAX = 3;
 
@@ -30,7 +21,6 @@ enum BiuJob : uint8_t {
     JOB_NONE = 0,
     JOB_PROBE,
     JOB_REFRESH,
-    JOB_CUSTOM,
     JOB_ACTUATE,
     JOB_SEND,
 };
@@ -41,10 +31,6 @@ struct BiuRuntime {
     uint8_t   job = JOB_NONE;
     uint8_t   step = 0;
 
-    /* Pending customization write */
-    BiuCustomKind cfgKind = BIU_CFG_TIME_TEMP;
-    int       cfgA = 0, cfgB = 0, cfgC = 0;
-
     /* Pending / active output actuation */
     uint8_t   reqOutId = 0, reqOutVal = 0;
     uint16_t  reqOutMs = 2000;
@@ -52,7 +38,8 @@ struct BiuRuntime {
     bool      extSession = false;
 
     /* Pending raw command */
-    uint32_t  cmdTx = BIU_DEFAULT_TX, cmdRx = BIU_DEFAULT_RX;
+    uint32_t  cmdTx = 0, cmdRx = 0;
+    uint8_t   silent = 0;               /**< Blocks unanswered in a row from the first. */
     uint8_t   cmdReq[16] = {};
     uint8_t   cmdReqLen = 0;
     uint32_t  lastKey = 0;              /**< tx<<16 | sid<<8 | sub of last reply, for byte diff. */
@@ -197,7 +184,7 @@ static void extractAscii(const uint8_t *p, size_t n, char *out, size_t cap) {
     out[w] = '\0';
 }
 
-/** Update stored BIU block and recompute decoded engineering telemetry. */
+/** Keep a block as it came, and what it was before (for the changed bytes). */
 static void storeBlock(BiuRuntime &rt, uint8_t lid, const uint8_t *payload, size_t len) {
     const uint8_t clipped = (uint8_t)(len > BIU_BLOCK_CAP ? BIU_BLOCK_CAP : len);
     portENTER_CRITICAL(&s_mux);
@@ -221,103 +208,16 @@ static void storeBlock(BiuRuntime &rt, uint8_t lid, const uint8_t *payload, size
         blk.reads++;
     }
 
-    BiuDecoded &d = rt.st.dec;
-    if (lid == 0x40 && len >= 8) {
-        d.have40      = true;
-        d.ctrlBattV   = payload[0] * 0.0843f;
-        d.backupBattV = payload[1] * 0.0843f;
-        d.ignV        = payload[2] * 0.0843f;
-        d.accV        = payload[3] * 0.0843f;
-        d.illumPct    = payload[5] * 0.4f;
-        d.ambientC    = payload[7] * 0.5f - 40.0f;
-        if (len >= 10) d.fuelOhm = payload[9] * 0.4f;
-        if (len >= 12) d.regKeys = payload[11];
-    } else if (lid == 0x41 && len >= 10) {
-        d.have41     = true;
-        d.wheelKmh   = (float)((uint16_t)payload[0] | ((uint16_t)payload[1] << 8)) * 0.05625f;
-        d.vdcFcode   = (uint16_t)payload[2] | ((uint16_t)payload[3] << 8);
-        d.blowerStep = payload[4];
-        d.fuelCcPerS = (float)((uint16_t)payload[7] | ((uint16_t)payload[8] << 8)) * 0.001f;
-        d.coolantC   = (int16_t)payload[9] - 40;
-        if (len >= 12) d.cvtStage = payload[11];
-        if (len >= 13) d.shiftPos = payload[12];
-    } else if (lid == 0x50 && len >= 5) {
-        d.have50 = true;
-        uint32_t sw = d.swBits & ((1u << 18) | (1u << 19) | (1u << 20) | (1u << 21)); // keep 0x51 lamp bits if set
-        auto setSw = [&](uint8_t bit, bool on) {
-            if (on) sw |= (1u << bit); else sw &= ~(1u << bit);
-        };
-        setSw(8,  (payload[0] & 0x01) != 0); // stop light sw
-        setSw(20, (payload[0] & 0x04) != 0); // front fog sw
-        setSw(21, (payload[0] & 0x08) != 0); // rear fog sw
-        setSw(18, (payload[0] & 0x10) != 0); // light sw
-        setSw(0,  (payload[1] & 0x01) != 0); // door FL (driver)
-        setSw(1,  (payload[1] & 0x02) != 0); // door FR (passenger)
-        setSw(2,  (payload[1] & 0x04) != 0); // door RR
-        setSw(3,  (payload[1] & 0x08) != 0); // door RL
-        setSw(4,  (payload[1] & 0x10) != 0); // boot / rear gate
-        setSw(22, (payload[1] & 0x20) != 0); // CVT paddle / manual up
-        setSw(23, (payload[1] & 0x40) != 0); // CVT paddle / manual down
-        setSw(9,  (payload[1] & 0x80) != 0); // P position switch
-        setSw(14, (payload[2] & 0x01) != 0); // wiper sw
-        setSw(15, (payload[2] & 0x04) != 0); // washer sw
-        setSw(13, (payload[2] & 0x10) != 0); // wiper deicer sw
-        setSw(11, (payload[2] & 0x20) != 0); // rear defogger sw
-        setSw(6,  (payload[3] & 0x10) != 0); // driver seatbelt unfastened
-        setSw(7,  (payload[3] & 0x20) != 0); // passenger seatbelt unfastened
-        setSw(5,  (payload[4] & 0x01) != 0); // parking brake
-        if (len >= 6) {
-            setSw(12, (payload[5] & 0x01) != 0); // rear defogger relay out
-            setSw(10, (payload[5] & 0x20) != 0); // shift-lock solenoid
-            setSw(16, (payload[5] & 0x80) != 0); // hazard output
-        }
-        if (len >= 7) {
-            setSw(17, (payload[6] & 0x10) != 0); // room lamp output
-        }
-        if (len >= 8) {
-            setSw(24, (payload[7] & 0x04) != 0); // SPORT lamp
-            setSw(25, (payload[7] & 0x10) != 0); // CVTF / ATF temp lamp
-            setSw(26, (payload[7] & 0x40) != 0); // ECO lamp
-            setSw(27, (payload[7] & 0x80) != 0); // VDC OFF switch/lamp
-        }
-        d.swBits = sw;
-    } else if (lid == 0x51 && len >= 2) {
-        d.have51 = true;
-        if (payload[0] & 0x03) d.swBits |= (1u << 18);  // tail / headlamp
-        if (payload[0] & 0x0C) d.swBits |= (1u << 19);  // high beam / pass
-        else                   d.swBits &= ~(1u << 19);
-        if (payload[1] & 0x04) d.swBits |= (1u << 20);  // front fog out
-    } else if (lid == 0x52 && len >= 2) {
-        d.have52        = true;
-        d.roomLampDelay = payload[0] & 0x03;
-        d.autoLockSec   = (uint8_t)((payload[1] & 0x07) * 10);
-        if (len >= 3) {
-            const int rawOff = payload[2] & 0x07;
-            d.tempOffsetHalfC = (int8_t)((rawOff & 4) ? (rawOff - 8) : rawOff);
-        }
-    } else if (lid == 0x53 && len >= 2) {
-        d.have53 = true;
-        d.optLen = (uint8_t)(len > 5 ? 5 : len);
-        memcpy(d.optBytes, payload, d.optLen);
-    } else if (lid == 0x54 && len >= 1) {
-        d.have54      = true;
-        d.factoryMode = (payload[0] & 0x01) != 0;
-    }
     rt.lastOkMs = millis() ? millis() : 1;
     rt.st.connected = true;
     portEXIT_CRITICAL(&s_mux);
 
-    // Publish ambient temperature when BIU 21 40 reports a plausible value (-40..+80 C)
-    // using SRC_SSM so broadcast CAN or OBD-II 0x46 still takes precedence when present.
-    if (lid == 0x40 && len >= 8) {
-        const float amb = payload[7] * 0.5f - 40.0f;
-        if (amb >= -39.5f && amb <= 80.0f) publishMetric(METRIC_ID_AMBIENT_TEMP, amb, SRC_SSM);
-    }
 }
 
-/** Negotiate an extended diagnostic session on @p tx/@p rx (UDS 10 03 -> KWP 10 C0 -> 10 85). */
+/** Negotiate an extended diagnostic session (UDS 10 03, then KWP2000 10 C0).
+ *  Never 10 02 / 10 85: those are the programming sessions. */
 static bool enterExtendedSession(BiuRuntime &rt) {
-    static const uint8_t MODES[] = { 0x03, 0xC0, 0x85 };
+    static const uint8_t MODES[] = { 0x03, 0xC0 };
     uint8_t rsp[16];
     size_t got = 0;
     char why[40];
@@ -362,7 +262,7 @@ static void releaseOutputNow(BiuRuntime &rt, const char *reason) {
     portENTER_CRITICAL(&s_mux);
     rt.st.actActive = false;
     rt.st.actLeftMs = 0;
-    snprintf(rt.st.writeNote, sizeof rt.st.writeNote, "Output 0x%02X returned to BIU (%s)", id, reason);
+    snprintf(rt.st.writeNote, sizeof rt.st.writeNote, "Output 0x%02X given back (%s)", id, reason);
     portEXIT_CRITICAL(&s_mux);
     log_i("biu: output 0x%02X released (%s)", id, reason);
 }
@@ -380,106 +280,79 @@ static void finishJob(BiuRuntime &rt, const char *note) {
 }
 
 static void probeStep(BiuRuntime &rt) {
-    // Match verified reply address from Computers if the user scanned earlier.
-    if (rt.step == 0) {
-        CompFound f;
-        for (size_t i = 0; compFoundAt(i, f); i++)
-            if (f.tx == BIU_DEFAULT_TX) { rt.st.tx = f.tx; rt.st.rx = f.rx; break; }
-        if (idHeardOnBus(rt.st.tx)) {
-            finishJob(rt, "0x750 is broadcast on this bus - refusing to transmit");
-            return;
-        }
+    if (rt.step == 0 && idHeardOnBus(rt.st.tx)) {
+        finishJob(rt, "another module sends on that ID - refusing to transmit there");
+        return;
     }
-
     uint8_t rsp[64];
     size_t got = 0;
     char why[48] = "";
 
     for (uint8_t k = 0; k < BIU_STEP_MAX; k++) {
-        // Step 0: TesterPresent + KWP/UDS Identification
+        // Step 0: is it there ("3E 00", or the scan tool's "22 F1 00"), and who is it.
         if (rt.step == 0) {
             const uint8_t tp[2] = { 0x3E, 0x00 };
             IsoResult r = isoExchange(rt.st.tx, rt.st.rx, rt.st.tx, tp, 2, rsp, sizeof rsp, got, BIU_REPLY_MS, why, sizeof why);
             if (r == ISO_BUSY) return;
             if (r == ISO_NO_REPLY) {
+                const uint8_t hello[3] = { 0x22, 0xF1, 0x00 };
+                r = isoExchange(rt.st.tx, rt.st.rx, rt.st.tx, hello, 3, rsp, sizeof rsp, got, BIU_REPLY_MS, why, sizeof why);
+                if (r == ISO_BUSY) return;
+            }
+            if (r == ISO_NO_REPLY) {
                 portENTER_CRITICAL(&s_mux);
                 rt.st.connected = false;
                 portEXIT_CRITICAL(&s_mux);
                 char msg[96];
-                snprintf(msg, sizeof msg, "No reply from BIU on 0x%03X -> 0x%03X (%s)",
+                snprintf(msg, sizeof msg, "No reply from 0x%03X -> 0x%03X (%s)",
                          (unsigned)rt.st.tx, (unsigned)rt.st.rx, *why ? why : "check ignition");
                 finishJob(rt, msg);
                 return;
             }
-            const uint8_t idKwp[2] = { 0x1A, 0x80 };
-            r = isoExchange(rt.st.tx, rt.st.rx, rt.st.tx, idKwp, 2, rsp, sizeof rsp, got, BIU_REPLY_MS, why, sizeof why);
-            if (r == ISO_BUSY) return;
             char part[28] = "";
-            if (r == ISO_OK && got > 2 && rsp[0] == 0x5A) {
-                extractAscii(rsp + 2, got - 2, part, sizeof part);
-            } else {
-                const uint8_t idUds[3] = { 0x22, 0xF1, 0x87 };
-                r = isoExchange(rt.st.tx, rt.st.rx, rt.st.tx, idUds, 3, rsp, sizeof rsp, got, BIU_REPLY_MS, why, sizeof why);
-                if (r == ISO_OK && got > 3 && rsp[0] == 0x62) extractAscii(rsp + 3, got - 3, part, sizeof part);
+            static const uint8_t WHO[3][3] = { { 0x1A, 0x80, 0 }, { 0x1A, 0xA0, 0 }, { 0x22, 0xF1, 0x87 } };
+            static const uint8_t WHO_LEN[3] = { 2, 2, 3 };
+            for (uint8_t q = 0; q < 3 && !part[0]; q++) {
+                r = isoExchange(rt.st.tx, rt.st.rx, rt.st.tx, WHO[q], WHO_LEN[q], rsp, sizeof rsp, got, BIU_REPLY_MS, why, sizeof why);
+                if (r == ISO_BUSY) return;
+                const size_t head = WHO_LEN[q];
+                if (r == ISO_OK && got > head && rsp[0] == (uint8_t)(WHO[q][0] + 0x40)) extractAscii(rsp + head, got - head, part, sizeof part);
             }
             portENTER_CRITICAL(&s_mux);
             rt.st.connected = true;
             rt.lastOkMs = millis() ? millis() : 1;
-            if (part[0]) strlcpy(rt.st.partId, part, sizeof rt.st.partId);
+            strlcpy(rt.st.partId, part, sizeof rt.st.partId);
             rt.st.nBlocks = 0;
-            rt.st.pct = 12;
+            rt.st.pct = 2;
             portEXIT_CRITICAL(&s_mux);
+            rt.silent = 0;
             rt.step = 1;
             continue;
         }
 
-        // Steps 1 .. BIU_PROBE_N: probe BIU 21 <lid> blocks
-        if (rt.step <= BIU_PROBE_N) {
-            const uint8_t lid = BIU_PROBE_LIDS[rt.step - 1];
+        // Steps 1-254: "21 <step>", every block that answers kept.
+        if (rt.step <= 0xFE) {
+            const uint8_t lid = rt.step;
             const uint8_t req[2] = { 0x21, lid };
             const IsoResult r = isoExchange(rt.st.tx, rt.st.rx, rt.st.tx, req, 2,
                                             rsp, sizeof rsp, got, BIU_REPLY_MS, why, sizeof why);
             if (r == ISO_BUSY) return;
+            const bool none = (r == ISO_NRC && got >= 3 && rsp[2] == 0x11) ||
+                              (r == ISO_NO_REPLY && ++rt.silent >= 3 && lid <= 3 && rt.st.nBlocks == 0);
             if (r == ISO_OK && got >= 2 && rsp[0] == 0x61 && rsp[1] == lid)
                 storeBlock(rt, lid, rsp + 2, got - 2);
-            rt.step++;
+            rt.step = none ? 0xFF : (uint8_t)(rt.step + 1);
             portENTER_CRITICAL(&s_mux);
-            rt.st.pct = (uint8_t)(12 + (rt.step - 1) * 78 / BIU_PROBE_N);
+            rt.st.pct = (uint8_t)(2 + lid * 97 / 0xFE);
             portEXIT_CRITICAL(&s_mux);
-            continue;
-        }
-
-        // Final step: query Lineartronic CVT TCM (0x7E1 -> 0x7E9) UDS 22 10 17 CVTF temp
-        if (!idHeardOnBus(0x7E1)) {
-            const uint8_t cvtReq[3] = { 0x22, 0x10, 0x17 };
-            const IsoResult r = isoExchange(0x7E1, 0x7E9, 0x7E1, cvtReq, 3,
-                                            rsp, sizeof rsp, got, 120, why, sizeof why);
-            if (r == ISO_BUSY) return;
-            if (r == ISO_OK && got >= 4 && rsp[0] == 0x62 && rsp[1] == 0x10 && rsp[2] == 0x17) {
-                const int16_t tf = (int16_t)rsp[3] - 50;
-                portENTER_CRITICAL(&s_mux);
-                rt.st.dec.cvtTempOk = true;
-                rt.st.dec.cvtTempC  = tf;
-                portEXIT_CRITICAL(&s_mux);
-                if (tf >= -40 && tf <= 180) publishMetric(METRIC_ID_ATF_TEMP, (float)tf, SRC_SSM);
-                const uint8_t tcmPart[3] = { 0x22, 0xF1, 0x87 };
-                if (isoExchange(0x7E1, 0x7E9, 0x7E1, tcmPart, 3, rsp, sizeof rsp, got, 120, why, sizeof why) == ISO_OK &&
-                    got > 3 && rsp[0] == 0x62) {
-                    char tp[20] = "";
-                    extractAscii(rsp + 3, got - 3, tp, sizeof tp);
-                    portENTER_CRITICAL(&s_mux);
-                    if (tp[0]) strlcpy(rt.st.dec.cvtPart, tp, sizeof rt.st.dec.cvtPart);
-                    portEXIT_CRITICAL(&s_mux);
-                }
-            }
+            if (!none) continue;
         }
 
         char doneMsg[96];
-        snprintf(doneMsg, sizeof doneMsg, "BIU connected (%u block%s%s)",
-                 (unsigned)rt.st.nBlocks, rt.st.nBlocks == 1 ? "" : "s",
-                 rt.st.dec.cvtTempOk ? ", Lineartronic CVT live" : "");
+        snprintf(doneMsg, sizeof doneMsg, "Connected: %u data block%s (21 01-FE)", (unsigned)rt.st.nBlocks,
+                 rt.st.nBlocks == 1 ? "" : "s");
         finishJob(rt, doneMsg);
-        log_i("biu: %s [%s]", doneMsg, rt.st.partId[0] ? rt.st.partId : "no ID");
+        log_i("biu: 0x%X %s [%s]", (unsigned)rt.st.tx, doneMsg, rt.st.partId[0] ? rt.st.partId : "no ID");
         return;
     }
 }
@@ -503,116 +376,10 @@ static void refreshStep(BiuRuntime &rt) {
         portEXIT_CRITICAL(&s_mux);
     }
     if (rt.step >= rt.st.nBlocks) {
-        if (rt.st.dec.cvtTempOk && !idHeardOnBus(0x7E1)) {
-            const uint8_t cvtReq[3] = { 0x22, 0x10, 0x17 };
-            if (isoExchange(0x7E1, 0x7E9, 0x7E1, cvtReq, 3, rsp, sizeof rsp, got, 120, why, sizeof why) == ISO_OK &&
-                got >= 4 && rsp[0] == 0x62) {
-                const int16_t tf = (int16_t)rsp[3] - 50;
-                portENTER_CRITICAL(&s_mux);
-                rt.st.dec.cvtTempC = tf;
-                portEXIT_CRITICAL(&s_mux);
-                if (tf >= -40 && tf <= 180) publishMetric(METRIC_ID_ATF_TEMP, (float)tf, SRC_SSM);
-            }
-        }
         char msg[96];
-        snprintf(msg, sizeof msg, "Refreshed %u BIU block%s", (unsigned)rt.st.nBlocks, rt.st.nBlocks == 1 ? "" : "s");
+        snprintf(msg, sizeof msg, "Refreshed %u block%s", (unsigned)rt.st.nBlocks, rt.st.nBlocks == 1 ? "" : "s");
         finishJob(rt, msg);
     }
-}
-
-static void customWriteStep(BiuRuntime &rt) {
-    const char *blk = koeoBlocked();
-    if (*blk) {
-        portENTER_CRITICAL(&s_mux);
-        snprintf(rt.st.writeNote, sizeof rt.st.writeNote, "Refused: %s", blk);
-        portEXIT_CRITICAL(&s_mux);
-        finishJob(rt, nullptr);
-        return;
-    }
-
-    const uint8_t readLid  = rt.cfgKind == BIU_CFG_TIME_TEMP ? 0x52 : 0x53;
-    const uint8_t writeLid = rt.cfgKind == BIU_CFG_TIME_TEMP ? 0x8A : 0x8C;
-    uint8_t rsp[32];
-    size_t got = 0;
-    char why[48] = "";
-
-    // 1. Fresh read of current BIU customization bytes (read-modify-write).
-    const uint8_t rreq[2] = { 0x21, readLid };
-    IsoResult r = isoExchange(rt.st.tx, rt.st.rx, rt.st.tx, rreq, 2, rsp, sizeof rsp, got, BIU_REPLY_MS, why, sizeof why);
-    if (r == ISO_BUSY) return;
-    if (r != ISO_OK || got < 4 || rsp[0] != 0x61 || rsp[1] != readLid) {
-        portENTER_CRITICAL(&s_mux);
-        snprintf(rt.st.writeNote, sizeof rt.st.writeNote, "Cannot read current 21 %02X before writing (%s)",
-                 readLid, r == ISO_NRC && got >= 3 ? biuNrcText(rsp[2]) : (*why ? why : "no reply"));
-        portEXIT_CRITICAL(&s_mux);
-        finishJob(rt, nullptr);
-        return;
-    }
-    const size_t dlen = got - 2;
-    if (dlen > 8) {
-        portENTER_CRITICAL(&s_mux);
-        snprintf(rt.st.writeNote, sizeof rt.st.writeNote, "Unexpected 21 %02X length (%u B)", readLid, (unsigned)dlen);
-        portEXIT_CRITICAL(&s_mux);
-        finishJob(rt, nullptr);
-        return;
-    }
-
-    uint8_t wreq[10] = { 0x3B, writeLid };
-    memcpy(wreq + 2, rsp + 2, dlen);
-    if (rt.cfgKind == BIU_CFG_TIME_TEMP) {
-        wreq[2] = (uint8_t)((wreq[2] & ~0x03u) | (rt.cfgA & 0x03));
-        wreq[3] = (uint8_t)((wreq[3] & ~0x07u) | (rt.cfgB & 0x07));
-        if (dlen >= 3) {
-            const uint8_t rawOff = (uint8_t)(rt.cfgC < 0 ? (rt.cfgC + 8) & 0x07 : rt.cfgC & 0x03);
-            wreq[4] = (uint8_t)((wreq[4] & ~0x07u) | rawOff);
-        }
-    } else {
-        const int byteIdx = rt.cfgA, bitIdx = rt.cfgB;
-        if (byteIdx < 0 || byteIdx > 1 || (size_t)byteIdx >= dlen || bitIdx < 0 || bitIdx > 7) {
-            portENTER_CRITICAL(&s_mux);
-            strlcpy(rt.st.writeNote, "Refused: only comfort option bytes 0-1 may be edited", sizeof rt.st.writeNote);
-            portEXIT_CRITICAL(&s_mux);
-            finishJob(rt, nullptr);
-            return;
-        }
-        if (rt.cfgC) wreq[2 + byteIdx] |= (uint8_t)(1u << bitIdx);
-        else         wreq[2 + byteIdx] &= (uint8_t)~(1u << bitIdx);
-    }
-
-    // 2. Write via 3B <writeLid>; negotiate extended diagnostic session if required.
-    r = isoExchange(rt.st.tx, rt.st.rx, rt.st.tx, wreq, 2 + dlen, rsp, sizeof rsp, got, BIU_REPLY_MS, why, sizeof why);
-    if (r == ISO_NRC && got >= 3 && (rsp[2] == 0x7F || rsp[2] == 0x80 || rsp[2] == 0x22)) {
-        if (enterExtendedSession(rt))
-            r = isoExchange(rt.st.tx, rt.st.rx, rt.st.tx, wreq, 2 + dlen, rsp, sizeof rsp, got, BIU_REPLY_MS, why, sizeof why);
-    }
-    if (r != ISO_OK || got < 2 || rsp[0] != 0x7B || rsp[1] != writeLid) {
-        const uint8_t nrc = (r == ISO_NRC && got >= 3) ? rsp[2] : 0;
-        leaveExtendedSession(rt);
-        portENTER_CRITICAL(&s_mux);
-        snprintf(rt.st.writeNote, sizeof rt.st.writeNote, "Write 3B %02X failed: %s",
-                 writeLid, nrc ? biuNrcText(nrc) : (*why ? why : "no reply"));
-        portEXIT_CRITICAL(&s_mux);
-        finishJob(rt, nullptr);
-        return;
-    }
-
-    // 3. Re-read 21 <readLid> to confirm & update UI state, then close session.
-    uint8_t vrsp[32];
-    size_t vgot = 0;
-    bool verified = false;
-    if (isoExchange(rt.st.tx, rt.st.rx, rt.st.tx, rreq, 2, vrsp, sizeof vrsp, vgot, BIU_REPLY_MS, why, sizeof why) == ISO_OK &&
-        vgot == 2 + dlen && vrsp[0] == 0x61) {
-        storeBlock(rt, readLid, vrsp + 2, dlen);
-        verified = memcmp(vrsp + 2, wreq + 2, dlen) == 0;
-    }
-    leaveExtendedSession(rt);
-
-    portENTER_CRITICAL(&s_mux);
-    snprintf(rt.st.writeNote, sizeof rt.st.writeNote, "Saved 3B %02X (%s)",
-             writeLid, verified ? "verified by re-read" : "accepted by BIU");
-    portEXIT_CRITICAL(&s_mux);
-    log_i("biu: wrote 3B %02X (%s)", writeLid, verified ? "verified" : "ok");
-    finishJob(rt, nullptr);
 }
 
 static void actuateStep(BiuRuntime &rt) {
@@ -682,7 +449,7 @@ static void sendCmdStep(BiuRuntime &rt) {
     const uint16_t lat = (uint16_t)(millis() - t0);
     const uint32_t key = (rt.cmdTx << 16) | ((uint32_t)rt.cmdReq[0] << 8) | (rt.cmdReqLen > 1 ? rt.cmdReq[1] : 0);
 
-    // Also feed standard BIU block reads into the decoded BIU snapshot automatically!
+    // A block of the computer this card reads: shown with its blocks.
     if (r == ISO_OK && rt.cmdTx == rt.st.tx && rt.cmdReqLen == 2 && rt.cmdReq[0] == 0x21 &&
         got >= 2 && rsp[0] == 0x61 && rsp[1] == rt.cmdReq[1]) {
         storeBlock(rt, rt.cmdReq[1], rsp + 2, got - 2);
@@ -755,32 +522,39 @@ void biuStep() {
 
     if (rt.job == JOB_NONE) return;
     const char *b = readBlocked();
-    if (*b && rt.job != JOB_CUSTOM && rt.job != JOB_ACTUATE && rt.job != JOB_SEND) {
+    if (*b && rt.job != JOB_ACTUATE && rt.job != JOB_SEND) {
         finishJob(rt, b);
         return;
     }
     switch (rt.job) {
         case JOB_PROBE:   probeStep(rt);       break;
         case JOB_REFRESH: refreshStep(rt);     break;
-        case JOB_CUSTOM:  customWriteStep(rt); break;
         case JOB_ACTUATE: actuateStep(rt);     break;
         case JOB_SEND:    sendCmdStep(rt);     break;
         default:          finishJob(rt, nullptr); break;
     }
 }
 
-bool biuRequestProbe(char *why, size_t cap) {
+bool biuRequestProbe(uint32_t tx, uint32_t rx, char *why, size_t cap) {
     const char *b = readBlocked();
     if (*b) { snprintf(why, cap, "%s", b); return false; }
+    if (!validDiagPair(tx, rx, why, cap)) return false;
     BiuRuntime *rt = ensureRt();
     if (!rt) { snprintf(why, cap, "out of memory"); return false; }
     portENTER_CRITICAL(&s_mux);
-    if (rt->job != JOB_NONE) { portEXIT_CRITICAL(&s_mux); snprintf(why, cap, "BIU is busy"); return false; }
+    if (rt->job != JOB_NONE || rt->st.actActive) {
+        portEXIT_CRITICAL(&s_mux);
+        snprintf(why, cap, rt->st.actActive ? "an output test is running" : "busy");
+        return false;
+    }
     rt->job = JOB_PROBE;
     rt->step = 0;
+    rt->st.tx = tx;
+    rt->st.rx = rx;
+    rt->st.nBlocks = 0;
     rt->st.busy = true;
     rt->st.pct = 0;
-    strlcpy(rt->st.note, "Connecting to BIU (0x750)…", sizeof rt->st.note);
+    snprintf(rt->st.note, sizeof rt->st.note, "Asking 0x%X…", (unsigned)tx);
     portEXIT_CRITICAL(&s_mux);
     return true;
 }
@@ -791,41 +565,11 @@ bool biuRequestRefresh(char *why, size_t cap) {
     BiuRuntime *rt = ensureRt();
     if (!rt) { snprintf(why, cap, "out of memory"); return false; }
     portENTER_CRITICAL(&s_mux);
-    if (rt->job != JOB_NONE) { portEXIT_CRITICAL(&s_mux); snprintf(why, cap, "BIU is busy"); return false; }
+    if (rt->job != JOB_NONE) { portEXIT_CRITICAL(&s_mux); snprintf(why, cap, "busy"); return false; }
     rt->job = rt->st.nBlocks ? JOB_REFRESH : JOB_PROBE;
     rt->step = 0;
     rt->st.busy = true;
     rt->st.pct = 0;
-    portEXIT_CRITICAL(&s_mux);
-    return true;
-}
-
-bool biuRequestCustomWrite(BiuCustomKind kind, int a, int b, int c, char *why, size_t cap) {
-    const char *blk = koeoBlocked();
-    if (*blk) { snprintf(why, cap, "%s", blk); return false; }
-    if (kind == BIU_CFG_TIME_TEMP) {
-        if (a < 0 || a > 3 || b < 0 || b > 6 || c < -4 || c > 3) {
-            snprintf(why, cap, "value out of range");
-            return false;
-        }
-    } else if (kind == BIU_CFG_OPTION_BIT) {
-        if (a < 0 || a > 1 || b < 0 || b > 7 || (c != 0 && c != 1)) {
-            snprintf(why, cap, "only comfort option bytes 0-1 bits 0-7 may be toggled");
-            return false;
-        }
-    } else {
-        snprintf(why, cap, "unknown customization target");
-        return false;
-    }
-    BiuRuntime *rt = ensureRt();
-    if (!rt) { snprintf(why, cap, "out of memory"); return false; }
-    portENTER_CRITICAL(&s_mux);
-    if (rt->job != JOB_NONE) { portEXIT_CRITICAL(&s_mux); snprintf(why, cap, "BIU is busy"); return false; }
-    rt->cfgKind = kind;
-    rt->cfgA = a; rt->cfgB = b; rt->cfgC = c;
-    rt->job = JOB_CUSTOM;
-    rt->step = 0;
-    rt->st.busy = true;
     portEXIT_CRITICAL(&s_mux);
     return true;
 }
@@ -836,9 +580,10 @@ bool biuRequestActuate(uint8_t outId, uint8_t state, uint16_t durationMs, char *
     if (outId == 0 || outId == 0xFF) { snprintf(why, cap, "invalid output ID"); return false; }
     BiuRuntime *rt = ensureRt();
     if (!rt) { snprintf(why, cap, "out of memory"); return false; }
+    if (!rt->st.connected || !rt->st.tx) { snprintf(why, cap, "read a computer's blocks first: it is the one tested"); return false; }
     const uint16_t clampedMs = durationMs < 500 ? 500 : (durationMs > 5000 ? 5000 : durationMs);
     portENTER_CRITICAL(&s_mux);
-    if (rt->job != JOB_NONE) { portEXIT_CRITICAL(&s_mux); snprintf(why, cap, "BIU is busy"); return false; }
+    if (rt->job != JOB_NONE) { portEXIT_CRITICAL(&s_mux); snprintf(why, cap, "busy"); return false; }
     rt->reqOutId  = outId;
     rt->reqOutVal = state;
     rt->reqOutMs  = clampedMs;
@@ -868,7 +613,7 @@ bool biuRequestSend(uint32_t tx, uint32_t rx, const uint8_t *req, size_t len, ch
     BiuRuntime *rt = ensureRt();
     if (!rt) { snprintf(why, cap, "out of memory"); return false; }
     portENTER_CRITICAL(&s_mux);
-    if (rt->job != JOB_NONE) { portEXIT_CRITICAL(&s_mux); snprintf(why, cap, "BIU is busy"); return false; }
+    if (rt->job != JOB_NONE) { portEXIT_CRITICAL(&s_mux); snprintf(why, cap, "busy"); return false; }
     rt->cmdTx = tx;
     rt->cmdRx = rx;
     rt->cmdReqLen = (uint8_t)len;

@@ -5351,6 +5351,208 @@ static void scCompReader() {
     commonChecks();
 }
 
+/**
+ * "Find its identifiers" on the A/C unit as the car's answered a scan tool
+ * (2026-11-28 21:07): the lists "22 4100" to "22 41A0" give 30 identifiers
+ * (4101 4102 4110-4116 4118 4121-4123 4126 4131 4132 4134 4135 4150-4152 4161
+ * 4162 4164-4166 4170 4182 4192 4193), "22 0000" one more that the unit then
+ * refuses; each read once for its length. Only service 22 is sent; a computer
+ * without it is left after its refusal.
+ */
+static void scCompDids() {
+    sim::others.enabled = true;
+    sim::others.acDids = true;
+    sim::speedOverride = [](double) { return 0.0; };
+    boot();
+    runUntil(15);
+    char why[96] = "";
+    compRequestScan(why, sizeof why);
+    compIdle(120);
+    const int ac = foundIndex(0x750), eps = foundIndex(0x18DA30F1);
+    const double t0 = tNow();
+    check(ac >= 0 && compRequestDids((size_t)ac, why, sizeof why), "the identifier search starts", why);
+    compIdle(200);
+    CompFound f;
+    compFoundAt(ac, f);
+    static const uint16_t WANT[] = {0x4101, 0x4102, 0x4110, 0x4111, 0x4112, 0x4113, 0x4114, 0x4115, 0x4116, 0x4118,
+                                    0x4121, 0x4122, 0x4123, 0x4126, 0x4131, 0x4132, 0x4134, 0x4135, 0x4150, 0x4151,
+                                    0x4152, 0x4161, 0x4162, 0x4164, 0x4165, 0x4166, 0x4170, 0x4182, 0x4192, 0x4193};
+    size_t matched = 0, readable = 0;
+    bool refused10 = false;
+    std::string list;
+    for (uint8_t k = 0; k < f.nDids; k++) {
+        list += fmt("%s%04X(%u)", k ? " " : "", f.did[k], f.didLen[k]);
+        for (uint16_t w : WANT) if (f.did[k] == w && f.didLen[k] > 0) matched++;
+        if (f.didLen[k]) readable++;
+        if (f.did[k] == 0x0010) refused10 = f.didLen[k] == 0 && f.didCode[k] == 0x31;
+    }
+    check(f.dids == DIDS_DONE && matched == 30 && readable == 30 && f.nDids == 31,
+          "the car's 30 identifiers, each with its length", fmt("%s in %.0f s", list.c_str(), tNow() - t0));
+    check(refused10, "the one listed at 22 0000 and refused when read is kept as refused");
+    std::vector<uint8_t> svc = scanServices(t0);
+    bool only22 = !svc.empty();
+    for (uint8_t b : svc) only22 &= b == 0x22;
+    check(only22, "only 22 sent", fmt("%zu requests", svc.size()));
+    const double t1 = tNow();
+    check(eps >= 0 && compRequestDids((size_t)eps, why, sizeof why), "the 29-bit one's search starts", why);
+    compIdle(120);
+    compFoundAt(eps, f);
+    check(f.dids == DIDS_NO_LIST && f.nDids == 0, "it reads 22 F197 but lists nothing",
+          fmt("state %u, %zu requests", f.dids, scanServices(t1).size()));
+    sim::speedOverride = [](double) { return 40.0; };
+    runUntil(tNow() + 3);
+    check(!compRequestDids((size_t)ac, why, sizeof why) && std::strstr(why, "moving"), "refused while moving", why);
+    commonChecks();
+}
+
+/**
+ * An identifier in the reads table ({"did": 16641} = 22 4101): its answer is
+ * the frame-table row "0x750 22 4101" (COMP_DID_BASE | 0x50 << 16 | 0x4101),
+ * a value mapped there follows the unit, the row is kept through a save, and
+ * an identifier row for a 29-bit computer is dropped on load (its row needs a
+ * 0x7xx request ID).
+ */
+static void scCompDidRead() {
+    sim::others.enabled = true;
+    sim::others.acDids = true;
+    sim::others.acBlower = 3;
+    const uint32_t row = compPseudoDid(0x750, 0x4101);
+    storedConfig(fmt(R"({"reads":[{"tx":1872,"rx":1880,"did":16641,"ms":500},)"
+                     R"({"tx":417997041,"rx":417919280,"did":61847,"ms":500}],)"
+                     R"("signals":[{"can_id":%u,"ext":true,"start":0,"len":8,"metric":%u,"mode":%d}]})",
+                     (unsigned)row, (unsigned)METRIC_ID_CUSTOM_1, (int)SIG_ON).c_str());
+    boot();
+    runUntil(20);
+    float v = -1; uint32_t age = 0; uint8_t src = 0;
+    bool have = metricLookup(METRIC_ID_CUSTOM_1, v, age, src);
+    check(have && v == 3 && age < 2000, "the blower, from 22 4101", fmt("%.0f, %u ms old", v, (unsigned)age));
+    sim::others.acBlower = 7;
+    runUntil(tNow() + 2);
+    have = metricLookup(METRIC_ID_CUSTOM_1, v, age, src);
+    check(have && v == 7, "turned up", fmt("%.0f", v));
+    CompReadView r0;
+    have = compReadAt(0, r0);
+    check(have && r0.did == 0x4101 && r0.reads > 30 && r0.len == 1 && !compReadAt(1, r0),
+          "read every 500 ms; the 29-bit identifier row dropped", fmt("%u reads", (unsigned)r0.reads));
+    uint8_t order[128];
+    const size_t n = masterCensusOrder(order, sizeof order);
+    bool inTable = false;
+    for (size_t i = 0; i < n; i++) {
+        CensusView c;
+        if (masterCensusRow(order[i], c) && c.extd && c.id == row) inTable = true;
+    }
+    check(inTable, "in the frame table as its own row", fmt("0x%08X", (unsigned)row));
+    JsonDocument doc;
+    Cfg.lock();
+    Cfg.toJson(doc);
+    Cfg.unlock();
+    std::string saved;
+    serializeJson(doc["reads"], saved);
+    check(saved.find("\"did\":16641") != std::string::npos, "kept in the saved settings", saved);
+    commonChecks();
+}
+
+/**
+ * A computer the scan cannot find - 0x7DE -> 0x764 never answers "3E", as the
+ * car's answered only a scan tool's "AA" - added by its IDs: asked who it is
+ * (SSM: EA B2 04 FF 0B 24 88 00 07, as on the car), its block 21 10 found and
+ * read with the driver's door; kept through the next scan. Refused for an ID
+ * that is not one computer's (0x7DF, 0x7E8), a mixed 11/29-bit pair, while
+ * moving.
+ */
+static void scCompAdd() {
+    sim::others.enabled = true;
+    sim::others.hidden7DE = true;
+    sim::others.quiet7DE = true;
+    sim::speedOverride = [](double) { return 0.0; };
+    boot();
+    runUntil(15);
+    char why[96] = "";
+    compRequestScan(why, sizeof why);
+    compIdle(120);
+    check(foundIndex(0x7DE) < 0, "the scan does not find it");
+    check(!compAdd(0x7DF, 0x764, why, sizeof why) && !compAdd(0x7E8, 0x764, why, sizeof why) &&
+          !compAdd(0x7DE, 0x18DAF130, why, sizeof why), "every computer at once, an answer ID, a mixed pair: refused", why);
+    check(compAdd(0x7DE, 0x764, why, sizeof why), "added by hand", why);
+    compIdle(60);
+    const int i = foundIndex(0x7DE);
+    CompFound f;
+    const bool ok = i >= 0 && compFoundAt(i, f);
+    check(ok && f.added && f.rx == 0x764 && f.ans[ASK_SSM].how == HOW_ANSWERED && f.ans[ASK_SSM].len == 9 &&
+          f.ans[ASK_SSM].d[1] == 0xB2, "asked who it is: its SSM IDs",
+          ok ? fmt("%02X %02X %02X", f.ans[ASK_SSM].d[0], f.ans[ASK_SSM].d[1], f.ans[ASK_SSM].d[2]) : "");
+    check(compRequestSearch((size_t)i, why, sizeof why), "its data searched", why);
+    compIdle(200);
+    compFoundAt(i, f);
+    check(f.search == SEARCH_DONE && f.nLids == 1 && f.lid[0] == 0x10 && f.lidLen[0] == 3, "block 21 10 found",
+          fmt("%u blocks", f.nLids));
+    compRequestScan(why, sizeof why);
+    compIdle(120);
+    check(foundIndex(0x7DE) >= 0, "kept through the next scan");
+    sim::speedOverride = [](double) { return 40.0; };
+    runUntil(tNow() + 3);
+    check(!compAdd(0x7DE, 0x764, why, sizeof why) && std::strstr(why, "moving"), "refused while moving", why);
+    commonChecks();
+}
+
+/**
+ * Find asks a computer silent to "3E" the scan tool's own hello, "22 F1 00":
+ * the car's 0x7DE -> 0x764 refused it with 0x12 (2026-11-28) - there all the
+ * same, found, and asked who it is (its SSM IDs).
+ */
+static void scCompToolHello() {
+    sim::others.enabled = true;
+    sim::others.hidden7DE = true;
+    sim::speedOverride = [](double) { return 0.0; };
+    boot();
+    runUntil(15);
+    char why[96] = "";
+    compRequestScan(why, sizeof why);
+    compIdle(150);
+    const int i = foundIndex(0x7DE);
+    CompFound f;
+    const bool ok = i >= 0 && compFoundAt(i, f);
+    check(ok && f.rx == 0x764 && !f.added, "0x7DE found by the tool's hello", ok ? fmt("0x%X", (unsigned)f.rx) : "");
+    check(ok && f.ans[ASK_SSM].how == HOW_ANSWERED && f.ans[ASK_SSM].d[1] == 0xB2, "and asked who it is");
+    commonChecks();
+}
+
+/**
+ * "Learn everything": the scan, then each computer but the engine one asked
+ * for its blocks (21) and its identifiers (22) in turn - the A/C unit's 30
+ * identifiers and block 50/51, the meter's block 01 - with nothing known in
+ * advance; the engine computer is not searched. Only reading services sent.
+ */
+static void scCompLearnAll() {
+    sim::others.enabled = true;
+    sim::others.acDids = true;
+    sim::speedOverride = [](double) { return 0.0; };
+    boot();
+    runUntil(15);
+    char why[96] = "";
+    const double t0 = tNow();
+    check(compRequestLearn(why, sizeof why), "Learn everything starts", why);
+    CompStatus st;
+    for (int k = 0; k < 4000; k++) {
+        runUntil(tNow() + 0.25);
+        compGetStatus(st);
+        if (!st.learning && st.phase == 0) break;
+    }
+    check(st.learned, "and finishes", fmt("in %.0f s", tNow() - t0));
+    CompFound fa, fm, fe;
+    const int ac = foundIndex(0x750), meter = foundIndex(0x7C0), ecm = foundIndex(0x7E0);
+    compFoundAt(ac, fa); compFoundAt(meter, fm); compFoundAt(ecm, fe);
+    check(fa.search == SEARCH_DONE && fa.nLids == 2 && fa.dids == DIDS_DONE && fa.nDids == 31,
+          "the A/C unit: its blocks and its identifiers", fmt("%u blocks, %u identifiers", fa.nLids, fa.nDids));
+    check(fm.search == SEARCH_DONE && fm.nLids == 1 && fm.lid[0] == 0x01, "the meter: its block 01");
+    check(fe.search == SEARCH_NONE && fe.dids == DIDS_NONE, "the engine computer left to the OBD-II and SSM requests");
+    std::vector<uint8_t> svc = scanServices(t0);
+    bool onlyReads = !svc.empty();
+    for (uint8_t b : svc) onlyReads &= b == 0x3E || b == 0x01 || b == 0xAA || b == 0x1A || b == 0x22 || b == 0x21;
+    check(onlyReads, "only reading services sent", fmt("%zu requests", svc.size()));
+    commonChecks();
+}
+
 /** No reads (the default) and no scan: none of them is asked anything. */
 static void scCompOff() {
     sim::others.enabled = true;
@@ -5809,22 +6011,17 @@ static void scMultiEcuDtc() {
 }
 
 /**
- * 5th-Gen Subaru BM Legacy BIU (0x750 -> 0x758) & Lineartronic CVT gateway:
- * block discovery & decoding, live diff refresh, ISO-TP command console with
- * safety blocks, KOEO-gated 3B 8A/8C customization read-modify-write with
- * automatic extended-session negotiation, and bounded 30 output actuation with
- * automatic timer release + engine-start abort!
+ * Talking to one computer, nothing built in: "Read its blocks" on the body
+ * computer the scan found (0x750 here) asks who it is and 21 01-FE, keeping
+ * every block that answers (30 40 41 50 51 52 53 54 in this simulator); Refresh
+ * marks the changed bytes; the console refuses reset and an ID another module
+ * sends on; the output test - only to the computer read, only in KOEO - is
+ * given back after its time and at once when the engine starts. No settings
+ * write (3B) is ever sent.
  */
 static void scBiuBmLegacy() {
     sim::others.enabled    = true;
     sim::others.bmLegacy   = true;
-    sim::others.ambientC   = 23.5;
-    sim::others.cvtStage   = 4;
-    sim::others.doorDriver = true;
-    sim::others.cvtPaddleUp = true;
-    sim::others.cvtfLamp   = true;
-    ecu.fewPids            = true;                   // Legacy BM: ambient sensor is on BIU, not OBD 0x46
-    ecu.cvtfTempC          = 73;
     sim::speedOverride     = [](double) { return 0.0; };
     sim::rpmOverride       = [](double) { return 850.0; };   // engine running initially
 
@@ -5833,7 +6030,7 @@ static void scBiuBmLegacy() {
     runUntil(3.0);
 
     auto waitBiuIdle = [&]() {
-        for (int i = 0; i < 80; i++) {
+        for (int i = 0; i < 400; i++) {
             runUntil(tNow() + 0.15);
             BiuStatus bs; biuGetStatus(bs);
             if (!bs.busy && !bs.cmd.busy) return bs;
@@ -5842,96 +6039,57 @@ static void scBiuBmLegacy() {
         return bs;
     };
 
-    // 1. Connect & read BIU + Lineartronic CVT gateway
     char why[96] = "";
-    check(biuRequestProbe(why, sizeof why), "BIU probe starts", why);
+    check(!biuRequestActuate(0x10, 0x01, 1500, why, sizeof why), "no output test before a computer is read", why);
+    check(biuRequestProbe(0x750, 0x758, why, sizeof why), "Read its blocks starts", why);
     BiuStatus bs = waitBiuIdle();
-    check(bs.connected && !std::strcmp(bs.partId, "88281AJ000 BIU") && bs.nBlocks == 8,
-          "BIU connected, KWP part ID and 8 BM/SSM blocks read",
-          fmt("part='%s' blocks=%u", bs.partId, bs.nBlocks));
-    check(bs.dec.have40 && std::fabs(bs.dec.ctrlBattV - 13.8f) < 0.15f &&
-          std::fabs(bs.dec.ambientC - 23.5f) < 0.1f,
-          "21 40 decoded battery voltage & ambient temp",
-          fmt("batt=%.2fV amb=%.1fC", bs.dec.ctrlBattV, bs.dec.ambientC));
-    check(bs.dec.have41 && bs.dec.cvtStage == 4 && bs.dec.blowerStep == 3,
-          "21 41 decoded gateway CVT stage & blower", fmt("stage=%u blower=%u", bs.dec.cvtStage, bs.dec.blowerStep));
-    check(bs.dec.have50 && (bs.dec.swBits & (1u << 0)) && (bs.dec.swBits & (1u << 22)) &&
-          (bs.dec.swBits & (1u << 25)), "21 50 decoded Door FL, CVT Paddle + and CVTF Temp Lamp");
-    check(bs.dec.cvtTempOk && bs.dec.cvtTempC == 73 && !std::strcmp(bs.dec.cvtPart, "31711AJ250 CVT"),
-          "Lineartronic CVT 0x7E1 UDS 22 10 17 CVTF temp (73 C) & part ID read",
-          fmt("%d C '%s'", (int)bs.dec.cvtTempC, bs.dec.cvtPart));
+    std::string lids;
+    for (uint8_t i = 0; i < bs.nBlocks; i++) lids += fmt("%s%02X", i ? " " : "", bs.blocks[i].lid);
+    check(bs.connected && !std::strcmp(bs.partId, "88281AJ000 BIU") && bs.nBlocks == 8 && bs.blocks[0].lid == 0x30,
+          "who it is, and every block that answers 21 01-FE", fmt("part='%s' blocks %s", bs.partId, lids.c_str()));
 
-    float amb = 0, atf = 0; uint32_t age = 0; uint8_t src = 0;
-    check(metricLookup(METRIC_ID_AMBIENT_TEMP, amb, age, src) && std::fabs(amb - 23.5f) < 0.1f &&
-          metricLookup(METRIC_ID_ATF_TEMP, atf, age, src) && std::fabs(atf - 73.0f) < 0.1f,
-          "BIU ambient temp and CVT fluid temp published to telemetry store");
-
-    // 2. Refresh tracks previous block bytes for live diff
     sim::others.biu30[2] = 0x99;
-    check(biuRequestRefresh(why, sizeof why), "BIU refresh starts", why);
+    check(biuRequestRefresh(why, sizeof why), "Refresh starts", why);
     bs = waitBiuIdle();
     check(bs.blocks[0].lid == 0x30 && bs.blocks[0].reads == 2 &&
-          bs.blocks[0].prev[2] == 0x04 && bs.blocks[0].data[2] == 0x99,
-          "21 30 refresh captured previous vs changed byte for diffing");
+          bs.blocks[0].prev[2] == 0x04 && bs.blocks[0].data[2] == 0x99, "the changed byte marked");
 
-    // 3. Interactive Command Console: safety blocks + live TX/RX
     const uint8_t badReset[2] = {0x11, 0x01};
     check(!biuRequestSend(0x750, 0x758, badReset, 2, why, sizeof why) && std::strstr(why, "blocked"),
-          "dangerous ECUReset (0x11) command blocked", why);
+          "ECUReset (0x11) refused", why);
     const uint8_t tpReq[2] = {0x3E, 0x00};
     check(!biuRequestSend(0x705, 0x70D, tpReq, 2, why, sizeof why) && std::strstr(why, "broadcasts"),
-          "command to broadcast CAN ID 0x705 blocked", why);
+          "an ID another module sends on refused", why);
+    check(!biuRequestProbe(0x705, 0x70D, why, sizeof why), "...for Read its blocks too", why);
     const uint8_t rd30[2] = {0x21, 0x30};
-    check(biuRequestSend(0x750, 0x758, rd30, 2, why, sizeof why), "21 30 command accepted", why);
+    check(biuRequestSend(0x750, 0x758, rd30, 2, why, sizeof why), "21 30 sent", why);
     bs = waitBiuIdle();
     check(bs.cmd.done && bs.cmd.ok && bs.cmd.rspLen == 10 && bs.cmd.rsp[0] == 0x61 && bs.cmd.rsp[4] == 0x99,
-          "command console captured full 61 30 positive reply");
+          "its answer shown");
 
-    // 4. KOEO Safety Gate: writes & output tests refused while engine is running (RPM = 850)!
-    check(!biuRequestCustomWrite(BIU_CFG_TIME_TEMP, 2, 2, -3, why, sizeof why) &&
-          std::strstr(why, "engine off"), "3B 8A customization refused while engine running", why);
-    check(!biuRequestActuate(0x10, 0x01, 1500, why, sizeof why) &&
-          std::strstr(why, "engine off"), "30 output actuation refused while engine running", why);
-    check(sim::others.biuWrites == 0 && sim::others.actuated == 0, "nothing written or switched with engine running");
+    check(!biuRequestActuate(0x10, 0x01, 1500, why, sizeof why) && std::strstr(why, "engine off"),
+          "no output test with the engine running", why);
+    check(sim::others.actuated == 0, "nothing switched with the engine running");
 
-    // 5. Switch to KOEO (RPM = 0, stationary): write 3B 8A & 3B 8C with auto session negotiation
     sim::rpmOverride = [](double) { return 0.0; };
     runUntil(tNow() + 0.5);
-    check(biuRequestCustomWrite(BIU_CFG_TIME_TEMP, 2, 2, -3, why, sizeof why),
-          "3B 8A customization accepted in KOEO", why);
-    bs = waitBiuIdle();
-    check(sim::others.biuWrites == 1 && !sim::others.biuExtSession &&
-          bs.dec.roomLampDelay == 2 && bs.dec.autoLockSec == 20 && bs.dec.tempOffsetHalfC == -3,
-          "3B 8A negotiated session 10 03, wrote Short/20s/-1.5C, verified via re-read, and closed session",
-          bs.writeNote);
-
-    check(biuRequestCustomWrite(BIU_CFG_OPTION_BIT, 1, 0, 0, why, sizeof why),
-          "3B 8C comfort option bit toggle accepted in KOEO", why);
-    bs = waitBiuIdle();
-    check(sim::others.biuWrites == 2 && (bs.dec.optBytes[1] & 0x01) == 0 &&
-          (bs.dec.optBytes[3] & 0x10) != 0,
-          "3B 8C cleared chirp bit while preserving AT/CVT vehicle coding bytes", bs.writeNote);
-
-    // 6. Bounded Output Actuation (1.5 s timer auto-release + engine-start immediate abort)
-    check(biuRequestActuate(0x10, 0x01, 1500, why, sizeof why), "output 0x10 test queued in KOEO", why);
+    check(biuRequestActuate(0x10, 0x01, 1500, why, sizeof why), "output 0x10 tested in KOEO", why);
     runUntil(tNow() + 0.4);
     biuGetStatus(bs);
-    check(bs.actActive && sim::others.outHolding && sim::others.lastOutId == 0x10,
-          "output 0x10 active on BIU");
+    check(bs.actActive && sim::others.outHolding && sim::others.lastOutId == 0x10, "output 0x10 set");
     runUntil(tNow() + 1.6);
     biuGetStatus(bs);
     check(!bs.actActive && !sim::others.outHolding && sim::others.outReleased == 1,
-          "output 0x10 automatically returned to BIU (30 10 00) after 1.5 s timer", bs.writeNote);
-
-    check(biuRequestActuate(0x02, 0x01, 4000, why, sizeof why), "output 0x02 4 s test queued", why);
+          "given back (30 10 00) after 1.5 s", bs.writeNote);
+    check(biuRequestActuate(0x02, 0x01, 4000, why, sizeof why), "output 0x02 for 4 s", why);
     runUntil(tNow() + 0.4);
-    check(sim::others.outHolding && sim::others.lastOutId == 0x02, "output 0x02 active");
-    sim::rpmOverride = [](double) { return 900.0; };   // driver starts engine mid-test!
+    check(sim::others.outHolding && sim::others.lastOutId == 0x02, "output 0x02 set");
+    sim::rpmOverride = [](double) { return 900.0; };
     runUntil(tNow() + 0.4);
     biuGetStatus(bs);
     check(!bs.actActive && !sim::others.outHolding && sim::others.outReleased == 2,
-          "starting engine immediately aborts active output test (30 02 00)", bs.writeNote);
-
+          "starting the engine gives it back at once", bs.writeNote);
+    check(sim::others.biuWrites == 0, "no settings write ever sent");
     commonChecks();
 }
 
@@ -6031,6 +6189,8 @@ static const Scenario SCENARIOS[] = {
     {"comp_learn", scCompLearn, 0},
     {"ssm_power_steer", scSsmPowerSteer, 0},
     {"comp_outputs", scCompOutputs, 0},
+    {"comp_dids", scCompDids, 0}, {"comp_did_read", scCompDidRead, 0}, {"comp_add", scCompAdd, 0},
+    {"comp_tool_hello", scCompToolHello, 0}, {"comp_learn_all", scCompLearnAll, 0},
     {"ssm_nrc12_batch1", scSsmNrc12Batch1, 0}, {"comp_scan_dedup", scCompScanDedup, 0},
     {"learn_guards_and_arb", scLearnGuardsAndArb, 0},
     {"auto_disable_unsupported", scAutoDisableUnsupported, 0},

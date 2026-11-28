@@ -619,7 +619,27 @@ when it does not (`lamp_hazard_switch`).
   0x18DAF1xx are computers at 0x18DAxxF1 - `isoExchange()` takes IDs above
   0x7FF as 29-bit), then each one asked who it is: "01 00" (OBD-II), "AA"
   (SSM IDs), "1A 80" (KWP2000 identification), "22 F1 97" and "22 F1 87"
-  (UDS name, part number). About 22 s on the simulator, with the OBD-II
+  (UDS name, part number), "1A A0" (its name, as the scan tool asked the A/C
+  unit; the page shows JIS X 0201 katakana). A computer silent to "3E" is
+  asked the scan tool's own hello "22 F1 00" (a refusal counts:
+  `comp_tool_hello`, the car's 0x7DE). "Learn everything"
+  (`/api/computers/learn`, `comp_learn_all`): the scan, then every computer
+  but the emissions ones (answered "01 00", or 0x7E0-0x7E7: the pollers cover
+  them, and the TCM once set P1718) searched for blocks (21) and identifiers
+  (22) in turn; the page then reads all it found (blocks every 1 s,
+  identifiers every 2 s; the reads table holds 48, MAX_READS, the reader one
+  request each 100 ms, picking a row at a time - no copy on the codes task's
+  stack). "Find its identifiers" (`/api/computers/dids?i=`,
+  `comp_dids`): "22 hh00" for every hh, each four-byte answer a list of
+  hh01-hh20 whose last bit says "ask hh20" (OBD-II's PID 00 scheme), then each
+  identifier listed read once for its length - only 22 is sent. "Add this
+  computer" (`/api/computers/add?tx=&rx=`, `comp_add`): one that never answers
+  "3E" (the car's 0x7DE -> 0x764), asked who it is and searchable like the
+  rest, kept through the next scan; refused for 0x7DF, 0x7E8-0x7EF, a mixed
+  11/29-bit pair, an ID another module sends on, while moving. A reads row
+  may be an identifier (`"did"`, 11-bit computers only - `comp_did_read`):
+  "22 hhll", its first eight bytes the frame-table row COMP_DID_BASE
+  0x1F000000 | request ID & 0xFF << 16 | hhll ("0x750 22 4101"). About 22 s on the simulator, with the OBD-II
   poller keeping its turns. Search (one computer): "21 01" to "21 FE", each
   block that answers kept with its length; a refusal 11 or silence to the
   first three ends it (`comp_search`). Reads (`reads`: [{tx, rx, lid, ms}],
@@ -658,6 +678,29 @@ when it does not (`lamp_hazard_switch`).
   come from a raw recording while a dealer tool runs the body computer's
   "Function check" (Subaru's name for its active tests; the factory manual
   lists them as images only, no bytes - searched 2026-11-28).
+- **What the car's computers said to a scan tool** (raw recording
+  2026-11-28 21:07, the master listening only, KOEO): 0x750 -> 0x758 names
+  itself the air conditioner ("1A A0": ｴｱｺﾝ in half-width katakana), not the
+  body computer - the old BIU card's built-in blocks (0x30-0x61), settings
+  writes (3B 8A/8C) and output names were another car's: the unit answers
+  only 21 30 (static) and refused the rest with 0x12. That card is now "Talk
+  to one computer" (Biu.cpp, `biu_bm_legacy`): a computer the scan found or
+  typed IDs, who it is and 21 01-FE, Refresh with the changed bytes, the
+  output test (30 id 07 value, KOEO, given back) for an output it listed or
+  one typed, the console; no address, block, output or write built in (and
+  its extended session is never 10 02/10 85, the programming ones). The A/C
+  unit's live data is identifiers: "22 4100" to "22 41A0"
+  list 4101 4102 4110-4116 4118 4121-4123 4126 4131 4132 4134 4135 4150-4152
+  4161 4162 4164-4166 4170 4182 4192 4193 (the tool read only the lists);
+  "19 02" gave 96 02 / 96 08. 0x7DE -> 0x764 answers SSM "AA" (EA B2 04 FF 0B
+  24 88 00 07) and KWP "18 00 FF 00" (one code, C1 10 status F4), refuses 22
+  with 0x12 and answers every 0x7DF request "not supported" - the likeliest
+  body computer, not proven. 0x745 -> 0x746 refuses 22 with 0x11. No other
+  address answered (763 787 7B0 752 753 755 756 777 780 782 783 7D0 7D5 7E3
+  7E6 7E7 733 742 743 747 7A2, nor 0x750 with a Toyota-style address byte).
+  The tool's live body values came over another line (nothing on this bus
+  after 216 s): most likely the K-line, OBD pin 7, which the master cannot
+  hear. ECM and TCM: no codes, MIL off; the TCM answers OBD-II on 0x7E9.
 - **Firmware update over Wi-Fi** (master only, `master/src/FwUpdate.*`;
   portal Settings > Device, `/api/update`): the upload goes into the spare
   app slot (app0/app1; a USB upload always writes app0 and resets otadata to
