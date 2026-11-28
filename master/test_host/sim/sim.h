@@ -36,6 +36,8 @@ struct EcuConfig {
      *  what the TCM model latches: P1718 in the TCM, P0700 in the ECM. */
     std::vector<uint16_t> ecmStored, ecmPending, tcmStored, tcmPending;
     bool     tcmPhysical     = true;   ///< TCM answers 0x7E1 (else only 0x7DF).
+    bool     tcmUdsOnly      = false;  ///< JDM CVT TCM: refuses OBD 03/04, speaks UDS 19 02 / 14 FF FF FF & 22 10 17.
+    int      cvtfTempC       = 68;     ///< Lineartronic CVTF temperature reported on 0x7E1 22 10 17 [C].
     bool     permanentCodes  = false;  ///< Service 0A supported (a 2009 car: no).
     bool     clearNeedsEngineOff = false;  ///< Service 04 refused (0x22) while it runs.
     bool     vehicleInfo     = true;   ///< Service 09 answered (false: NRC 0x11, as some ECUs).
@@ -310,21 +312,29 @@ extern int codesCleared;                       ///< Service 04 accepted.
  *  Anything else they are asked, they refuse (11). */
 struct OthersSim {
     bool     enabled = false;
+    bool     bmLegacy = false;           ///< Full 5th-gen BM Legacy BIU (21 30/40/41/50..54, 3B 8A/8C, 30, KWP 18/14) + 0x7B0 VDC + 0x780 SRS.
+    bool     biuNeedsSession = true;     ///< BIU requires extended session (10 03 / 10 C0) before 3B / 30 07 writes.
     bool     func700 = false;            ///< 0x700 functional broadcast answered by BIU (0x758) & VDC (0x764, phys 0x7DE).
     bool     injectStrayOn720 = false;   ///< Inject a one-shot stray 0x76E reply when 0x720 is probed.
     bool     doorDriver = false, doorPass = false, doorRL = false, doorRR = false;
     bool     boot = false, lightsSw = false, handbrake = false;
+    bool     cvtPaddleUp = false, cvtPaddleDown = false, cvtfLamp = false;
+    double   ambientC = 21.5;
+    uint8_t  cvtStage = 2;
+    uint8_t  biu30[8] = {0xA5, 0x10, 0x04, 0x00, 0x80, 0x01, 0x00, 0x55};
+    uint8_t  biu52[3] = {0x00, 0x03, 0x00};              ///< Room normal (0), auto-lock 30s (3), temp offset 0.0C (0).
+    uint8_t  biu53[5] = {0x24, 0x83, 0x03, 0x10, 0x00};  ///< Alarm+lockout, chirp+hazard+chime, AT/CVT + B4 Sedan.
+    bool     factoryMode = false;
+    bool     biuExtSession = false;
+    int      biuWrites = 0;
+    int      outReleased = 0;
+    uint8_t  lastOutId = 0, lastOutVal = 0;
+    bool     outHolding = false;
+    /** Multi-ECU trouble codes: (raw 16-bit code, status byte). */
+    std::vector<std::pair<uint16_t, uint8_t>> biuDtcs, vdcDtcs, srsDtcs, meterDtcs;
+    int      biuCleared = 0, vdcCleared = 0, srsCleared = 0, meterCleared = 0;
     int      reads = 0;                  ///< Data blocks answered.
-    /** The battery between 12.8 and 14.4 V, a level every 8 s as loads switch
-     *  (the learner wants a value that moves both ways and holds still): the
-     *  ECU reports it (SSM2 0x1C, PID 0x42) and so does the body computer, in
-     *  block 0x50 byte 8 (0.1 V a count) - a value the learner can find
-     *  in a computer's read block (comp_learn). */
     bool     battRamp = false;
-    /** Output control (KWP2000 0x30) as the body computer has it: outputs 0x01
-     *  (door locks), 0x02 (horn) and 0x10 (rear defogger) report their state to
-     *  "30 id 01"; every other id is "no such one" (31). Any other control
-     *  parameter would switch something: counted in `actuated`. */
     int      actuated = 0;
     bool     defogOn = false;
     std::vector<std::pair<uint8_t, uint8_t>> ioAsked;   ///< (id, control parameter) of each 0x30
@@ -335,6 +345,8 @@ extern OthersSim others;
 /** Speed of the car in km/h at time t (seconds since start), replacing the
  *  built-in drive; nullptr = the built-in drive. */
 extern double (*speedOverride)(double t);
+/** Engine speed in rpm at time t (nullptr = the built-in drive). */
+extern double (*rpmOverride)(double t);
 
 /** Seconds since the simulation began (the clock may not start at 0). */
 double elapsedS();

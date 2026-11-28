@@ -1,7 +1,7 @@
 /**
  * @file DtcText.h
  * @brief Trouble codes: the packed METRIC_ID_DTC_n value, the code as text
- *        ("P1718") and what it means.
+ *        ("P1718", "B0221", "C0071", "U1222") and what it means.
  *
  * Identical in the master and both screens (scripts/check_sync.py). The table
  * is `static`: include this from ONE source file per project, or each one that
@@ -17,23 +17,44 @@
 
 /** @brief Which list a code came from. */
 enum DtcKind : uint8_t {
-    DTC_STORED    = 0,   /**< Service 03: confirmed, may light the lamp.     */
-    DTC_PENDING   = 1,   /**< Service 07: seen this drive, not confirmed.     */
+    DTC_STORED    = 0,   /**< Confirmed / stored, may light a lamp.           */
+    DTC_PENDING   = 1,   /**< Seen this drive / temporary, not confirmed.     */
     DTC_PERMANENT = 2    /**< Service 0A: clears only once the car agrees.    */
 };
 
-/** @brief Which computer reported it. */
+/** @brief Which computer reported it (4-bit field in dtcPack, 0..15). */
 enum DtcModule : uint8_t {
-    DTC_ENGINE       = 0,   /**< ECM, 0x7E0 / 0x7E8.  */
-    DTC_TRANSMISSION = 1    /**< TCM, 0x7E1 / 0x7E9.  */
+    DTC_ENGINE       = 0,   /**< ECM, 0x7E0 / 0x7E8.                          */
+    DTC_TRANSMISSION = 1,   /**< CVT / TCM, 0x7E1 / 0x7E9.                    */
+    DTC_BIU          = 2,   /**< Body Integrated Unit, 0x750 / 0x758.         */
+    DTC_ABS_VDC      = 3,   /**< ABS / VDC stability unit, 0x7B0 / 0x7B8.     */
+    DTC_EPS          = 4,   /**< Electric Power Steering, 0x746 / 0x74E.      */
+    DTC_SRS          = 5,   /**< Airbag SRS, 0x780 / 0x788.                   */
+    DTC_METER        = 6,   /**< Combination Meter, 0x7C0 / 0x783.            */
+    DTC_AC           = 7,   /**< Auto A/C, 0x7C4 / 0x7CC.                     */
+    DTC_OTHER        = 8,   /**< Any other computer found on the bus.         */
+    DTC_MODULE_COUNT = 9
 };
 
-static const char *const DTC_KIND_NAME[]   = { "stored", "pending", "permanent" };
-static const char *const DTC_MODULE_NAME[] = { "engine", "transmission" };
+static const char *const DTC_KIND_NAME[] = { "stored", "pending", "permanent" };
+static const char *const DTC_MODULE_NAME[DTC_MODULE_COUNT] = {
+    "engine", "transmission", "body", "abs/vdc", "steering", "airbag", "cluster", "climate", "other"
+};
+/** @brief Short upper-case module badge for the screens' alert card ("" for engine). */
+static const char *const DTC_MODULE_TAG[DTC_MODULE_COUNT] = {
+    "", " TCM", " BIU", " VDC", " EPS", " SRS", " MTR", " A/C", " ECU"
+};
 
-/** @brief A DTC_n channel's value: raw | kind << 16 | module << 18. */
+static inline const char *dtcModuleName(uint8_t module) {
+    return DTC_MODULE_NAME[module < DTC_MODULE_COUNT ? module : DTC_OTHER];
+}
+static inline const char *dtcModuleTag(uint8_t module) {
+    return DTC_MODULE_TAG[module < DTC_MODULE_COUNT ? module : DTC_OTHER];
+}
+
+/** @brief A DTC_n channel's value: raw | kind << 16 | module << 18 (22 bits, exact in float). */
 static inline float dtcPack(uint16_t raw, uint8_t kind, uint8_t module) {
-    return (float)((uint32_t)raw | (uint32_t)(kind & 3) << 16 | (uint32_t)(module & 3) << 18);
+    return (float)((uint32_t)raw | (uint32_t)(kind & 3) << 16 | (uint32_t)(module & 0x0F) << 18);
 }
 
 /** @brief The parts of a DTC_n channel's value. */
@@ -41,10 +62,11 @@ static inline void dtcUnpack(float v, uint16_t &raw, uint8_t &kind, uint8_t &mod
     const uint32_t u = v > 0 ? (uint32_t)(v + 0.5f) : 0;
     raw    = (uint16_t)(u & 0xFFFF);
     kind   = (uint8_t)((u >> 16) & 3);
-    module = (uint8_t)((u >> 18) & 3);
+    module = (uint8_t)((u >> 18) & 0x0F);
+    if (module >= DTC_MODULE_COUNT) module = DTC_OTHER;
 }
 
-/** @brief The code as printed in a manual: 0x1718 -> "P1718", 0xC100 -> "U0100". */
+/** @brief The code as printed in a manual: 0x1718 -> "P1718", 0x8221 -> "B0221", 0xC100 -> "U0100". */
 static inline void dtcCode(uint16_t raw, char out[6]) {
     static const char LETTER[] = "PCBU";
     snprintf(out, 6, "%c%X%X%X%X", LETTER[raw >> 14], (unsigned)((raw >> 12) & 3),
@@ -53,8 +75,11 @@ static inline void dtcCode(uint16_t raw, char out[6]) {
 
 struct DtcName { uint16_t raw; const char *text; };
 
-/** Common codes, sorted by raw value (P, then U). SAE J2012 wording, shortened. */
+/** Common SAE J2012 & Subaru 5th-gen BM/BR (EJ + Lineartronic CVT, BIU, VDC, EPS)
+ *  codes, strictly sorted by raw value (P 0x0xxx..0x3xxx, C 0x4xxx..0x7xxx,
+ *  B 0x8xxx..0xBxxx, U 0xCxxx..0xFxxx). */
 static const DtcName DTC_NAMES[] = {
+    /* ── Powertrain & Subaru Lineartronic CVT / AT (Pxxxx) ──────────────── */
     {0x0010, "Intake cam actuator circuit B1"},   {0x0011, "Intake cam timing over-advanced B1"},
     {0x0012, "Intake cam timing over-retarded B1"},{0x0014, "Exhaust cam timing over-advanced B1"},
     {0x0016, "Crank/cam position correlation"},   {0x0020, "Intake cam actuator circuit B2"},
@@ -120,16 +145,27 @@ static const DtcName DTC_NAMES[] = {
     {0x0710, "ATF temp sensor circuit"},          {0x0711, "ATF temp sensor range/perf."},
     {0x0712, "ATF temp sensor circuit low"},      {0x0713, "ATF temp sensor circuit high"},
     {0x0715, "Turbine speed sensor circuit"},     {0x0720, "Output speed sensor circuit"},
-    {0x0725, "Engine speed input circuit"},       {0x0731, "Gear 1 incorrect ratio"},
-    {0x0732, "Gear 2 incorrect ratio"},           {0x0733, "Gear 3 incorrect ratio"},
-    {0x0734, "Gear 4 incorrect ratio"},           {0x0735, "Gear 5 incorrect ratio"},
-    {0x0740, "Torque converter clutch circuit"},  {0x0741, "Torque conv. clutch stuck off"},
-    {0x0743, "Torque conv. clutch electrical"},   {0x0748, "Pressure solenoid A electrical"},
+    {0x0725, "Engine speed input circuit"},       {0x0729, "Gear 6 / CVT ratio incorrect"},
+    {0x0731, "Gear 1 incorrect ratio"},           {0x0732, "Gear 2 incorrect ratio"},
+    {0x0733, "Gear 3 incorrect ratio"},           {0x0734, "Gear 4 incorrect ratio"},
+    {0x0735, "Gear 5 incorrect ratio"},           {0x0740, "Torque converter clutch circuit"},
+    {0x0741, "Torque conv. clutch stuck off"},    {0x0743, "Torque conv. clutch electrical"},
+    {0x0746, "Line press. solenoid perf./stuck"}, {0x0748, "Pressure solenoid A electrical"},
     {0x0750, "Shift solenoid A"},                 {0x0755, "Shift solenoid B"},
     {0x0760, "Shift solenoid C"},                 {0x0765, "Shift solenoid D"},
-    {0x0770, "Shift solenoid E"},                 {0x0817, "Starter disable circuit"},
+    {0x0770, "Shift solenoid E"},                 {0x0771, "Lock-up duty solenoid stuck off"},
+    {0x0776, "Secondary press. solenoid stuck"},  {0x0817, "Starter disable circuit"},
+    {0x0841, "CVT fluid press. sensor A perf."},  {0x0842, "CVT fluid press. sensor A low"},
+    {0x0843, "CVT fluid press. sensor A high"},   {0x0846, "CVT fluid press. sensor B perf."},
+    {0x0847, "CVT fluid press. sensor B low"},    {0x0848, "CVT fluid press. sensor B high"},
     {0x0851, "Park/neutral switch input low"},    {0x0852, "Park/neutral switch input high"},
-    {0x1718, "AT CAN communication circuit"},
+    {0x0868, "CVT secondary pressure low"},       {0x0890, "TCM power relay sense low"},
+    {0x0961, "Line press. solenoid A range"},     {0x0962, "Line press. solenoid A low"},
+    {0x0963, "Line press. solenoid A high"},      {0x0965, "Secondary press. solenoid range"},
+    {0x0966, "Secondary press. solenoid low"},    {0x0967, "Secondary press. solenoid high"},
+    {0x0970, "AWD transfer solenoid low"},        {0x0971, "AWD transfer solenoid high"},
+    {0x1700, "TPS circuit fault (AT/CVT)"},       {0x1718, "AT CAN communication circuit"},
+    {0x1840, "CVT oil press. rationality"},       {0x1845, "AWD transfer solenoid circuit"},
     {0x2004, "Intake runner stuck open B1"},      {0x2006, "Intake runner stuck closed B1"},
     {0x2088, "Cam actuator control low B1"},      {0x2089, "Cam actuator control high B1"},
     {0x2096, "Post-cat fuel trim too lean B1"},   {0x2097, "Post-cat fuel trim too rich B1"},
@@ -138,11 +174,40 @@ static const DtcName DTC_NAMES[] = {
     {0x2227, "Baro sensor range/performance"},    {0x2228, "Baro sensor circuit low"},
     {0x2229, "Baro sensor circuit high"},         {0x2401, "EVAP leak pump control low"},
     {0x2402, "EVAP leak pump control high"},      {0x2419, "EVAP switching valve low"},
-    {0x2420, "EVAP switching valve high"},
+    {0x2420, "EVAP switching valve high"},        {0x2757, "Lock-up solenoid perf./stuck"},
+    {0x2762, "Lock-up solenoid range/perf."},     {0x2763, "Lock-up solenoid circuit high"},
+    {0x2764, "Lock-up solenoid circuit low"},
+    /* ── Chassis: ABS / VDC & Electric Power Steering (Cxxxx) ───────────── */
+    {0x4021, "FR wheel speed sensor"},            {0x4022, "FL wheel speed sensor"},
+    {0x4023, "RR wheel speed sensor"},            {0x4024, "RL wheel speed sensor"},
+    {0x4042, "VDC power supply voltage"},         {0x4045, "TCM / brake control fault"},
+    {0x4054, "Stop light switch circuit"},        {0x4057, "ECM traction control fault"},
+    {0x4071, "Steering angle sensor"},            {0x4072, "Yaw rate sensor"},
+    {0x4073, "Lateral G sensor"},                 {0x4074, "Master cylinder press. sensor"},
+    {0x6511, "EPS torque sensor main/sub"},       {0x6521, "EPS motor circuit"},
+    {0x6531, "EPS control module fault"},         {0x6542, "EPS supply voltage low"},
+    /* ── Body: BIU, Keyless, HVAC & SRS (Bxxxx) ─────────────────────────── */
+    {0x8101, "BIU battery supply open"},          {0x8102, "BIU backup power fault"},
+    {0x8103, "BIU ignition input fault"},         {0x8104, "BIU ACC power input fault"},
+    {0x8201, "Low-speed CAN bus error"},          {0x8211, "Rear defogger relay circuit"},
+    {0x8221, "Wiper deicer / lighting circuit"},  {0x8301, "Key lock solenoid circuit"},
+    {0x8401, "Fuel level sensor open/short"},     {0x8500, "Keyless / immobilizer comm."},
+    {0x9101, "BIU body power circuit"},           {0x9102, "BIU backup battery circuit"},
+    {0x9401, "In-car temp sensor circuit"},       {0x9402, "Ambient temp sensor circuit"},
+    {0x9404, "Evaporator temp sensor circuit"},   {0x9411, "Sunload sensor circuit"},
+    {0x9500, "Smart entry antenna circuit"},
+    /* ── Network: High-speed & Low-speed CAN / BIU Gateway (Uxxxx) ──────── */
     {0xC001, "High speed CAN bus"},               {0xC073, "CAN bus A off"},
-    {0xC100, "Lost communication with ECM"},      {0xC101, "Lost communication with TCM"},
-    {0xC121, "Lost communication with ABS"},      {0xC140, "Lost communication with body"},
-    {0xC155, "Lost communication with cluster"},
+    {0xC074, "Low speed CAN bus off"},            {0xC100, "Lost communication with ECM"},
+    {0xC101, "Lost communication with TCM"},      {0xC121, "Lost communication with ABS"},
+    {0xC122, "Lost communication with VDC"},      {0xC126, "Lost comm. with steering sensor"},
+    {0xC128, "Lost comm. with parking brake"},    {0xC131, "Lost communication with EPS"},
+    {0xC140, "Lost communication with body"},     {0xC151, "Lost communication with airbag"},
+    {0xC155, "Lost communication with cluster"},  {0xC164, "Lost communication with A/C"},
+    {0xC401, "Invalid data from ECM"},            {0xC402, "Invalid data from TCM"},
+    {0xC416, "Invalid data from VDC"},            {0xD221, "BIU lost CAN from ECM"},
+    {0xD222, "BIU lost CAN from TCM/CVT"},        {0xD223, "BIU lost CAN from VDC"},
+    {0xD225, "BIU lost CAN from meter"},          {0xD226, "BIU lost CAN from A/C"},
 };
 
 /**

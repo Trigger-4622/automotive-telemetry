@@ -21,11 +21,34 @@
 #include "FwUpdate.h"
 #include "DriveLog.h"
 #include "RawRec.h"
+#include "Biu.h"
 #include "Computers.h"
 #include "Learner.h"
 #include "MasterConfig.h"
 #include "MasterTelemetry.h"
 #include "Ssm2.h"
+
+static size_t parseHexBytes(const char *s, uint8_t *out, size_t maxBytes) {
+    size_t n = 0;
+    while (*s && n < maxBytes) {
+        while (*s == ' ' || *s == ',' || *s == '-' || *s == ':' || *s == '\t') s++;
+        if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) s += 2;
+        if (!*s) break;
+        auto hexVal = [](char c) -> int {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+            if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+            return -1;
+        };
+        const int hi = hexVal(*s++);
+        if (hi < 0) return 0;
+        const int lo = hexVal(*s);
+        if (lo >= 0) { s++; out[n++] = (uint8_t)((hi << 4) | lo); }
+        else         { out[n++] = (uint8_t)hi; }
+    }
+    while (*s == ' ' || *s == '\t') s++;
+    return *s ? 0 : n;
+}
 
 WebPortal Portal;
 
@@ -265,15 +288,79 @@ details summary{cursor:pointer;color:var(--muted);font-size:13px;margin-top:10px
   <div class="row" id="rrBtns"></div></div>
 </section>
 
-<!-- Car: what the car says - trouble codes, oil change, drive logs, its computer -->
+<!-- Car: what the car says - trouble codes, BIU & CVT gateway, oil change, drive logs, its computers -->
 <section id="t-car" hidden>
  <div class="card"><h2>Trouble codes <small id="dcSub"></small>
-   <button class="b" style="margin-left:auto" onclick="post('/api/codes/read','Reading the codes',()=>setTimeout(pollCodes,2500))">Read now</button>
-   <button class="b d" onclick="codesClear()">Clear…</button></h2>
-  <p class="say" style="margin:0 0 8px">Stored, pending and permanent codes from the engine and the transmission computer (OBD-II
-   services 03, 07 and 0A), read when the car comes on and every minute after. The screens show them on the check-engine card.</p>
-  <div class="wrap"><table><thead><tr><th>Code</th><th>Meaning</th><th>Computer</th><th>Kind</th></tr></thead><tbody id="dcTab"></tbody></table></div>
-  <p class="say" id="dcSay" style="margin:8px 0 0"></p></div>
+   <button class="b" style="margin-left:auto" onclick="post('/api/codes/read','Reading codes…',()=>setTimeout(pollCodes,2000))">Read now</button>
+   <button class="b p" onclick="post('/api/codes/read?all=1','Scanning all ECUs…',()=>setTimeout(pollCodes,2500))">Scan all ECUs</button>
+   <button class="b d" onclick="codesClear(-1)">Clear all…</button></h2>
+  <p class="say" style="margin:0 0 8px">Reads OBD-II, UDS (ISO 14229 <b>19 02</b>) and Subaru KWP2000 (<b>18 00 FF 00</b>) trouble codes across Engine (0x7E0), Lineartronic CVT / TCM (0x7E1), Body BIU (0x750), ABS/VDC (0x7B0), EPS (0x746), Airbag SRS (0x780), Cluster (0x7C0) and Climate A/C (0x7C4). Active codes appear on both displays with their module badge.</p>
+  <div id="dcEcus" class="row" style="margin:0 0 10px;gap:6px"></div>
+  <div class="wrap"><table><thead><tr><th>Code</th><th>Meaning</th><th>Computer</th><th>Kind</th><th></th></tr></thead><tbody id="dcTab"></tbody></table></div>
+  <p class="say" id="dcSay" style="margin:8px 0 0"></p>
+  <div id="carDtc" style="margin-top:8px"></div></div>
+ <div class="card"><h2>Body Integrated Unit (BIU · BM Legacy &amp; CVT) <small id="biuSub"></small>
+   <button class="b p" id="biuBtn" style="margin-left:auto" onclick="biuProbe()">Connect &amp; read</button>
+   <button class="b" id="biuRefBtn" onclick="biuRefresh()">Refresh</button></h2>
+  <p class="say" style="margin:0 0 8px">Direct ISO-TP communication with the 5th-gen Legacy BM BIU (<b>0x750 → 0x758</b>) and Lineartronic CVT gateway: live voltages, ambient &amp; CVTF temperatures, body switches, KOEO comfort customization (<b>3B 8A / 3B 8C</b>), bounded momentary output check (<b>30</b>), and interactive command console.</p>
+  <div class="bar" id="biuBarBox" hidden><i id="biuBar" style="width:0"></i></div>
+  <p class="say" id="biuSay" style="margin:6px 0"></p>
+  <div id="biuDec"></div>
+  <div id="biuCust"></div>
+  <div class="grp" style="margin-top:14px">Momentary output test (KOEO · auto-releases)</div>
+  <div class="row" style="gap:6px;align-items:center">
+   <select id="biuOutId" style="min-width:170px">
+    <option value="0x01">0x01 · Door lock actuator</option>
+    <option value="0x02">0x02 · Hazard / horn chirp</option>
+    <option value="0x10">0x10 · Rear defogger relay</option>
+    <option value="0x11">0x11 · Wiper deicer relay</option>
+    <option value="0x20">0x20 · Room lamp output</option>
+   </select>
+   <select id="biuOutVal"><option value="0x01">ON (0x01)</option><option value="0x00">OFF (0x00)</option></select>
+   <select id="biuOutMs"><option value="1500">1.5 s</option><option value="2500" selected>2.5 s</option><option value="4000">4.0 s</option></select>
+   <button class="b" onclick="biuActuate()">Test output</button>
+   <button class="b d" id="biuStopBtn" hidden onclick="post('/api/biu/stop','Stopped',pollBiu)">Stop now</button>
+  </div>
+  <p class="say" id="biuWriteSay" style="margin:6px 0 0"></p>
+  <div class="grp" style="margin-top:14px">BIU data blocks (changed bytes highlighted)</div>
+  <div id="biuBlocks"></div>
+  <div class="grp" style="margin-top:14px">Send &amp; receive ISO-TP command</div>
+  <div class="row" style="gap:6px;margin-bottom:6px">
+   <select id="biuTarget" onchange="biuPickTarget()">
+    <option value="0x750,0x758">BIU (0x750 → 0x758)</option>
+    <option value="0x7E1,0x7E9">CVT / TCM (0x7E1 → 0x7E9)</option>
+    <option value="0x7B0,0x7B8">ABS / VDC (0x7B0 → 0x7B8)</option>
+    <option value="0x746,0x74E">EPS (0x746 → 0x74E)</option>
+    <option value="0x7C0,0x7C8">Cluster (0x7C0 → 0x7C8)</option>
+    <option value="0x7C4,0x7CC">Climate A/C (0x7C4 → 0x7CC)</option>
+    <option value="0x7E0,0x7E8">Engine ECM (0x7E0 → 0x7E8)</option>
+   </select>
+   <select id="biuPreset" onchange="biuPickPreset()" style="flex:1;min-width:180px">
+    <option value="">Quick command preset…</option>
+    <option value="0x750,0x758,3E 00">BIU · 3E 00 TesterPresent</option>
+    <option value="0x750,0x758,1A 80">BIU · 1A 80 KWP Part ID</option>
+    <option value="0x750,0x758,21 30">BIU · 21 30 BM Status Block</option>
+    <option value="0x750,0x758,21 40">BIU · 21 40 Voltages &amp; Ambient Temp</option>
+    <option value="0x750,0x758,21 41">BIU · 21 41 Gateway &amp; CVT Selector</option>
+    <option value="0x750,0x758,21 50">BIU · 21 50 Switches &amp; Lamps</option>
+    <option value="0x750,0x758,21 51">BIU · 21 51 Lighting Switches</option>
+    <option value="0x750,0x758,21 52">BIU · 21 52 Room Lamp &amp; Temp Offset</option>
+    <option value="0x750,0x758,21 53">BIU · 21 53 Car Comfort Options</option>
+    <option value="0x750,0x758,18 00 FF 00">BIU · 18 00 FF 00 Read KWP DTCs</option>
+    <option value="0x7E1,0x7E9,22 10 17">CVT · 22 10 17 Lineartronic CVTF Temp</option>
+    <option value="0x7E1,0x7E9,22 F1 87">CVT · 22 F1 87 TCM Part Number</option>
+    <option value="0x7E1,0x7E9,19 02 FF">CVT · 19 02 FF Read UDS DTCs</option>
+    <option value="0x7B0,0x7B8,19 02 FF">VDC · 19 02 FF Read UDS DTCs</option>
+    <option value="0x7B0,0x7B8,1A 80">VDC · 1A 80 KWP Part ID</option>
+   </select>
+  </div>
+  <div class="row" style="gap:6px">
+   <input id="biuTx" class="mono" value="0x750" style="width:76px" title="TX CAN ID">
+   <input id="biuRx" class="mono" value="0x758" style="width:76px" title="RX CAN ID">
+   <input id="biuHex" class="mono" value="21 30" placeholder="Hex bytes, e.g. 21 30" style="flex:1;min-width:140px">
+   <button class="b p" onclick="biuSend()">Send</button>
+  </div>
+  <div id="biuCmdRes" style="margin-top:8px"></div></div>
  <div class="card"><h2>Oil change <small id="svSub"></small></h2>
   <p class="say" id="svSay" style="margin:0 0 10px"></p>
   <div class="row"><button class="b" onclick="serviceReset()">Oil changed now</button></div>
@@ -420,7 +507,7 @@ function go(t){if(!TABS.includes(t))t='home';TAB=t;
  TABS.forEach(x=>$('#t-'+x).hidden=x!==t);
  try{history.replaceState(null,'','#'+t)}catch(e){}
  if(t==='home'&&L)renderHome();if(t==='sig'){renderSources();if(L)renderLearn()}
- if(t==='bus'){pollBus();pollEvlog();pollRaw()}if(t==='car'){pollCodes();pollLogs();pollComp()}
+ if(t==='bus'){pollBus();pollEvlog();pollRaw()}if(t==='car'){pollCodes();pollBiu();pollLogs();pollComp()}
  if(t==='set'){fwInfo();if(ADV_ON&&LOADED&&!JSON_ED)jsonShow()}}
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>go(b.dataset.t));
 
@@ -582,6 +669,8 @@ const SET_ADV=[
  ['Wi-Fi',[
   ['portal_on','Start this Wi-Fi at boot','bool',0,'off: only the BOOT button, held 3 s while the master runs, brings this page back']]]];
 const SET_CAR=[
+ ['Trouble codes',[
+  ['dtc_all_ecus','Scan all computers automatically','bool',0,'also read BIU, ABS/VDC, EPS, airbag, cluster and A/C at every scheduled code poll (Scan all ECUs always asks everyone once)']]],
  ['Oil change',[
   ['oil_every_km','Change the oil every','num',[500,100000],'km'],
   ['oil_at_km','Last changed at','num',[-1,9999999],'odometer reading, km · -1 = no reminder']]],
@@ -602,8 +691,9 @@ const fieldCard=([title,rows])=>`<div class="card"><h2>${esc(title)}</h2>${rows.
 function renderSettings(){
  $('#setMain').innerHTML=SET_MAIN.map(fieldCard).join('');
  $('#setAdv').innerHTML=SET_ADV.map(fieldCard).join('');
- $('#carOil').innerHTML=SET_CAR[0][1].map(fieldRow).join('');
- $('#carLog').innerHTML=SET_CAR[1][1].map(fieldRow).join('');
+ $('#carDtc').innerHTML=SET_CAR[0][1].map(fieldRow).join('');
+ $('#carOil').innerHTML=SET_CAR[1][1].map(fieldRow).join('');
+ $('#carLog').innerHTML=SET_CAR[2][1].map(fieldRow).join('');
  fillBound()}
 /* The Advanced section, open or closed as it was left on this phone. */
 let ADV_ON=false;
@@ -1588,23 +1678,37 @@ async function rawGet(){
  catch(e){toast('Download failed')}
  finally{clearTimeout(stall);UPD=false;pollRaw()}}
 
-/* ───────────── the Car tab: trouble codes, the engine computer, oil change, drive logs ───────────── */
-const KIND=['stored','pending','permanent'],MOD=['Engine','Transmission'],LIST_SAY=['not asked yet','answered','no reply','not kept'];
-let CODES=null,LOGS=null;
+/* ───────────── the Car tab: multi-ECU trouble codes, BIU & CVT, oil change, drive logs ───────────── */
+const KIND=['stored','pending','permanent'],
+ MOD=['Engine','CVT / TCM','Body (BIU)','ABS / VDC','Steering (EPS)','Airbag (SRS)','Cluster','Climate (A/C)','Other'],
+ PROTO=['','OBD-II','UDS','KWP2000'],
+ LIST_SAY=['not asked yet','answered','no reply','refused'];
+let CODES=null,LOGS=null,BIU=null,BIU_CFG_SIG='';
 const ago=s=>s<90?`${s} s ago`:s<5400?`${Math.round(s/60)} min ago`:`${Math.round(s/3600)} h ago`;
 function pollCodes(){return solo('codes',pollCodesOnce)}
 async function pollCodesOnce(){
  if(TAB!=='car'||TEACH||UPD)return;
  try{CODES=await req('/api/codes',null,5000)}catch(e){return}
  renderCodes()}
+function slotForMod(ecus,mod){const i=(ecus||[]).findIndex(e=>e.mod===mod);return i>=0?i:mod<2?mod:-1}
 function renderCodes(){
  const d=CODES;if(!d)return;
- $('#dcSub').textContent=d.busy?'reading…':d.read?`read ${ago(d.age)}`:'not read yet';
- $('#dcTab').innerHTML=d.codes.length?d.codes.map(c=>`<tr><td class="mono ${c.kind===0?'crit':'warn'}"><b>${esc(c.code)}</b></td>
-  <td style="white-space:normal">${esc(c.text)}</td><td>${MOD[c.mod]||'?'}</td><td>${KIND[c.kind]||'?'}</td></tr>`).join(''):
-  `<tr><td colspan="4" class="empty">${d.read?'No codes in either computer.':'Read a few seconds after the car comes on, or press Read now.'}</td></tr>`;
+ const ecus=d.ecus||[];
+ $('#dcSub').textContent=d.busy?'scanning…':d.read?`read ${ago(d.age)}${d.all?' · all ECUs':''}`:'not read yet';
+ $('#dcEcus').innerHTML=ecus.map((e,i)=>{
+  const cls=e.st===1?(e.n>0?'crit':'ok'):e.st===3?'warn':'';
+  const stTxt=e.st===1?`${e.n} code${e.n===1?'':'s'}`:LIST_SAY[e.st]||'?';
+  const pr=PROTO[e.proto]?` · ${PROTO[e.proto]}`:'';
+  const clr=(e.st===1||e.n>0)?` <button class="x" title="Clear ${esc(e.label)} (${compAddr(e.tx)})" onclick="codesClear(${i})">Clear</button>`:'';
+  return`<span class="pill ${cls}"><b>${esc(e.label)}</b> <span class="mono muted">${compAddr(e.tx)}</span> · ${esc(stTxt)}${esc(pr)}${clr}</span>`}).join('');
+ $('#dcTab').innerHTML=d.codes.length?d.codes.map(c=>{
+  const sl=slotForMod(ecus,c.mod);
+  return`<tr><td class="mono ${c.kind===0?'crit':'warn'}"><b>${esc(c.code)}</b></td>
+   <td style="white-space:normal">${esc(c.text)}</td><td>${esc(MOD[c.mod]||'Other')}</td><td>${KIND[c.kind]||'?'}</td>
+   <td>${sl>=0?`<button class="b s d" onclick="codesClear(${sl})">Clear ECU</button>`:''}</td></tr>`}).join(''):
+  `<tr><td colspan="5" class="empty">${d.read?(d.all?'No trouble codes in any answering computer.':'No codes in engine or CVT/TCM. Press Scan all ECUs to check BIU, ABS/VDC, EPS, SRS, Cluster & A/C.'):'Read a few seconds after the car comes on, or press Scan all ECUs.'}</td></tr>`;
  const lists=(d.lists||[]).map((row,m)=>`${MOD[m]}: `+row.map((v,k)=>`${KIND[k]} ${LIST_SAY[v]||'?'}`).join(', ')).join(' · ');
- $('#dcSay').innerHTML=(d.note?`<b>${esc(d.note)}</b>. `:'')+esc(lists)+(d.tcm_func?' · the transmission answers only on 0x7DF':'')+
+ $('#dcSay').innerHTML=(d.note?`<b>${esc(d.note)}</b>. `:'')+esc(lists)+(d.tcm_func?' · TCM answers on 0x7DF':'')+
   (d.clear?`<br>Last clear: ${esc(d.clear.replace(/^Clear: ?/,''))}`:'');
  const id=d.ident||{},row=(k,v,s)=>`<tr><td class="muted">${k}</td><td class="mono"><b>${v?esc(v):'<span class="muted">—</span>'}</b>${s?` <span class="muted">${s}</span>`:''}</td></tr>`;
  $('#idTab').innerHTML=row('Calibration ID',id.cal,id.cal2?'and '+esc(id.cal2):'OBD-II 09 04')+row('ROM ID',id.rom,'SSM2')+
@@ -1618,16 +1722,162 @@ function renderCodes(){
    sv.odo>=due?`<span class="crit">Overdue by <b>${sv.odo-due} km</b></span> (odometer ${sv.odo} km, due at ${due} km).`:
    `Next oil change at <b>${due} km</b>: <b>${due-sv.odo} km</b> to go (odometer ${sv.odo} km).`}
  $('#svSub').textContent=sv.odo!=null?`odometer ${sv.odo} km`:''}
-async function codesClear(){
- if(!confirm('Clear the trouble codes in the engine and the transmission computer?\n\nThe check-engine lamp goes out and the readiness '+
-  'monitors start again: an emissions test then needs a few drives first. A code whose fault is still there comes back.\n\n'+
-  'The car must be standing; if the engine computer refuses, switch the engine off and leave the ignition on.'))return;
- try{const r=await fetch('/api/codes/clear',{method:'POST'}),j=await r.json();toast(r.ok?'Clearing…':j.error||'Failed');
-  setTimeout(pollCodes,3000)}catch(e){toast('Failed')}}
+async function codesClear(slot=-1){
+ const ecus=(CODES&&CODES.ecus)||[],target=slot>=0?ecus[slot]:null;
+ const isSrs=target&&target.mod===5;
+ const msg=slot<0?
+  'Clear trouble codes across all answering computers (Engine, CVT/TCM, BIU, ABS/VDC, EPS, Cluster, A/C — Airbag SRS is skipped for safety unless cleared directly)?\n\n'+
+  'Readiness monitors reset on the engine computer. Switch the engine OFF and leave ignition ON (KOEO) for best compatibility.' :
+  `Clear trouble codes in ${target?target.label+' ('+compAddr(target.tx)+')':'computer #'+slot}?`+
+  (isSrs?'\n\nWARNING: This targets the Airbag (SRS) control unit. Only clear SRS codes after repairing the underlying fault with ignition ON, engine OFF.':'\n\nCar must be stationary (switch engine OFF, ignition ON if refused).');
+ if(!confirm(msg))return;
+ const u=slot>=0?`/api/codes/clear?slot=${slot}`:'/api/codes/clear';
+ try{const r=await fetch(u,{method:'POST'}),j=await r.json();toast(r.ok?'Clearing…':j.error||'Failed');
+  setTimeout(pollCodes,2500)}catch(e){toast('Failed')}}
 async function serviceReset(){
  if(!confirm('Oil changed now: the reminder starts again from the odometer?'))return;
  try{const r=await fetch('/api/service/reset',{method:'POST'}),j=await r.json();toast(r.ok?'Reminder reset':j.error||'Failed');
   if(r.ok)await load(true);pollCodes()}catch(e){toast('Failed')}}
+
+/* ───────────── 5th-Gen BM Legacy BIU & CVT Gateway (Car tab) ───────────── */
+const BIU_SW=[
+ [0,'Door FL'],[1,'Door FR'],[2,'Door RR'],[3,'Door RL'],[4,'Trunk/Boot'],[5,'Handbrake'],
+ [6,'Belt Driver'],[7,'Belt Pass'],[8,'Brake Stop'],[9,'Park Sw'],[10,'Shift-Lock'],
+ [11,'Defog Sw'],[12,'Defog Relay'],[13,'Wiper Deicer'],[14,'Wiper'],[15,'Washer'],
+ [18,'Lights'],[19,'High Beam'],[20,'Fog Front'],[21,'Fog Rear'],[16,'Hazard'],[17,'Room Lamp'],
+ [22,'CVT Paddle +'],[23,'CVT Paddle −'],[24,'SPORT'],[25,'CVTF Temp Lamp'],[26,'ECO'],[27,'VDC Off']];
+const BIU_OPTS=[
+ [0,0,'Rear defogger','15 min','Continuous'],
+ [0,1,'Wiper deicer','15 min','Continuous'],
+ [0,2,'Security alarm','OFF','ON'],
+ [0,5,'Key lockout prev.','OFF','ON'],
+ [1,0,'Answer-back chirp','OFF','ON'],
+ [1,1,'Hazard flash ans.','OFF','ON'],
+ [1,2,'Auto-locking','OFF','ON'],
+ [1,3,'Select unlock','All doors','Driver first'],
+ [1,5,'Door open warn','OFF','ON'],
+ [1,7,'Seatbelt chime','OFF','ON']];
+function pollBiu(){return solo('biu',pollBiuOnce)}
+async function pollBiuOnce(){
+ if(TAB!=='car'||TEACH||UPD)return;
+ try{BIU=await req('/api/biu',null,5000)}catch(e){return}
+ renderBiu();
+ if(BIU&&(BIU.busy||(BIU.act&&BIU.act.active)))setTimeout(pollBiu,700)}
+function hexDiff(arr,prev){
+ return(arr||[]).map((b,i)=>{const chg=prev&&prev.length>i&&prev[i]!==b;
+  return`<span class="${chg?'warn':'mono'}" style="${chg?'font-weight:700;text-decoration:underline':''}">${h2(b)}</span>`}).join(' ')}
+function renderBiu(){
+ const d=BIU;if(!d)return;
+ const act=d.act||{};
+ $('#biuSub').textContent=d.busy?`working… ${d.pct||0}%`:d.conn?`${d.part?d.part+' · ':''}${d.age!=null?ago(d.age):'connected'}`:'not connected yet';
+ $('#biuBarBox').hidden=!d.busy;$('#biuBar').style.width=(d.pct||0)+'%';
+ $('#biuBtn').disabled=!!d.busy;$('#biuRefBtn').disabled=!!d.busy;
+ $('#biuStopBtn').hidden=!act.active;
+ $('#biuSay').innerHTML=d.note?esc(d.note):'Press <b>Connect &amp; read</b> with ignition ON to identify the BM BIU (0x750), read its live blocks and query Lineartronic CVTF temperature.';
+ $('#biuWriteSay').innerHTML=act.active?`<span class="warn"><b>Output 0x${h2(act.id)} active</b> (${Math.ceil((act.left_ms||0)/100)/10} s left before auto-release)…</span>`:
+  (d.write_note?esc(d.write_note):'');
+
+ const dc=d.dec||{},tiles=[];
+ const tile=(n,v,u)=>`<div class="val"><div class="n">${esc(n)}</div><div class="x">${esc(v)}<u>${esc(u||'')}</u></div></div>`;
+ if(dc.cvt_ok)tiles.push(tile('CVTF Temp (0x7E1)',dc.cvt_c,'°C'));
+ if(dc.have40){
+  tiles.push(tile('BIU Batt',dc.batt.toFixed(1),'V'),tile('IGN / ACC',`${dc.ign.toFixed(1)} / ${dc.acc.toFixed(1)}`,'V'),
+   tile('Ambient Temp',dc.amb.toFixed(1),'°C'),tile('Illum Duty',dc.illum.toFixed(0),'%'),
+   tile('Fuel Sender',dc.fuel_ohm.toFixed(1),'Ω'),tile('Reg. Keys',dc.keys,''));
+ }
+ if(dc.have41){
+  tiles.push(tile('Gateway Wheel',dc.wheel.toFixed(1),'km/h'),tile('Gateway Coolant',dc.clt,'°C'),
+   tile('Blower Fan',dc.blower,'step'),tile('Fuel Flow',dc.fuel_cc.toFixed(2),'cc/s'),
+   tile('CVT Stage',dc.cvt_stage||'—',''));
+ }
+ if(dc.have54)tiles.push(tile('BIU Mode',dc.factory?'Factory':'Market',''));
+ let swHtml='';
+ if(dc.have50||dc.have51){
+  swHtml='<div class="grp" style="margin-top:12px">Body &amp; CVT switches (21 50 / 21 51)</div><div class="row" style="gap:5px">'+
+   BIU_SW.map(([b,lbl])=>{const on=((dc.sw>>>b)&1)!==0;
+    return`<span class="pill ${on?(b===25?'crit':'ok'):''}" style="${on?'':'opacity:.55'}">${esc(lbl)}: <b>${on?'ON':'off'}</b></span>`}).join('')+'</div>';
+ }
+ $('#biuDec').innerHTML=(tiles.length?`<div class="vals" style="margin-top:8px">${tiles.join('')}</div>`:'')+swHtml;
+
+ const cfgSig=JSON.stringify([dc.have52,dc.room_delay,dc.autolock_s,dc.temp_half,dc.have53,dc.opt]);
+ if(cfgSig!==BIU_CFG_SIG){
+  BIU_CFG_SIG=cfgSig;
+  let ch='';
+  if(dc.have52){
+   const rd=dc.room_delay||0,al=Math.round((dc.autolock_s||0)/10),th=dc.temp_half||0;
+   ch+=`<div class="grp" style="margin-top:14px">BIU Time &amp; Ambient Offset (21 52 → 3B 8A · KOEO)</div>
+    <div class="row" style="gap:8px;align-items:center">
+     <label class="muted">Room lamp delay <select id="biuCfgRoom">
+      ${['Normal','OFF','Short','Long'].map((t,i)=>`<option value="${i}"${i===rd?' selected':''}>${t}</option>`).join('')}</select></label>
+     <label class="muted">Auto-lock <select id="biuCfgLock">
+      ${[0,1,2,3,4,5,6].map(i=>`<option value="${i}"${i===al?' selected':''}>${i*10} s</option>`).join('')}</select></label>
+     <label class="muted">Temp offset <select id="biuCfgTemp">
+      ${[-4,-3,-2,-1,0,1,2,3].map(h=>`<option value="${h}"${h===th?' selected':''}>${(h*0.5>=0?'+':'')+(h*0.5).toFixed(1)} °C</option>`).join('')}</select></label>
+     <button class="b p" onclick="biuWriteTimeTemp()">Write 3B 8A</button></div>`;
+  }
+  if(dc.have53&&(dc.opt||[]).length>=2){
+   const ob=dc.opt;
+   const eq=ob.length>=4?` · Vehicle coding: <b>${(ob[3]&0x10)?'AT / Lineartronic CVT':'MT'}</b>, <b>${(ob[3]&0x20)?'Wagon (BR)':'B4 Sedan (BM)'}</b>`:'';
+   ch+=`<div class="grp" style="margin-top:14px">BIU Comfort Options (21 53 → 3B 8C · KOEO)${eq}</div>
+    <div class="row" style="gap:6px">${BIU_OPTS.map(([by,bt,nm0,offT,onT])=>{
+     const on=((ob[by]>>>bt)&1)!==0;
+     return`<button class="b s ${on?'p':''}" title="Toggle ${esc(nm0)} (KOEO)" onclick="biuToggleOpt(${by},${bt},${on?0:1},'${esc(nm0)}')">${esc(nm0)}: <b>${esc(on?onT:offT)}</b></button>`}).join('')}</div>`;
+  }
+  $('#biuCust').innerHTML=ch;
+ }
+
+ const blks=d.blocks||[];
+ $('#biuBlocks').innerHTML=blks.length?blks.map(b=>`<div class="lr" style="padding:6px 0"><div class="lt">
+  <span class="mono"><b>21 ${h2(b.lid)}</b> <span class="muted">(${b.data.length} B · #${b.reads})</span></span>
+  <button class="b s" onclick="compRead(${d.tx},${d.rx},${b.lid})">Add to frame table</button></div>
+  <div class="mono" style="white-space:normal;word-break:break-all;margin-top:3px">${hexDiff(b.data,b.prev)}</div></div>`).join(''):
+  '<p class="say" style="margin:0">No BIU blocks read yet.</p>';
+
+ const cm=d.cmd||{};
+ if(cm.busy)$('#biuCmdRes').innerHTML='<p class="say" style="margin:0">Sending…</p>';
+ else if(cm.done){
+  const asc=txt(cm.rsp);
+  $('#biuCmdRes').innerHTML=`<div class="lr" style="padding:6px 0">
+   <div><span class="${cm.ok?'ok':'warn'}"><b>${esc(cm.note)}</b></span> · <span class="mono muted">${compAddr(cm.tx)} → ${compAddr(cm.rx)}</span></div>
+   <div class="mono" style="margin-top:4px"><span class="muted">TX:</span> ${(cm.req||[]).map(h2).join(' ')}</div>
+   ${(cm.rsp||[]).length?`<div class="mono" style="margin-top:2px;white-space:normal"><span class="muted">RX:</span> ${hexDiff(cm.rsp,cm.prev)}${asc?` <span class="muted">"${esc(asc)}"</span>`:''}</div>`:''}
+  </div>`;
+ }
+}
+async function biuProbe(){
+ try{const r=await fetch('/api/biu/probe',{method:'POST'}),j=await r.json();toast(r.ok?'Connecting to BIU…':j.error||'Failed')}
+ catch(e){toast('Failed')}
+ setTimeout(pollBiu,400)}
+async function biuRefresh(){
+ try{const r=await fetch('/api/biu/refresh',{method:'POST'}),j=await r.json();toast(r.ok?'Refreshing BIU…':j.error||'Failed')}
+ catch(e){toast('Failed')}
+ setTimeout(pollBiu,400)}
+async function biuWriteTimeTemp(){
+ const rm=document.getElementById('biuCfgRoom'),lk=document.getElementById('biuCfgLock'),tp=document.getElementById('biuCfgTemp');
+ if(!rm||!lk||!tp)return;
+ if(!confirm('Write room-lamp delay, auto-lock timer and ambient temp offset to the BIU (3B 8A)?\n\nRequires car stationary with engine OFF, ignition ON (KOEO).'))return;
+ try{const r=await fetch(`/api/biu/custom?kind=1&a=${rm.value}&b=${lk.value}&c=${tp.value}`,{method:'POST'}),j=await r.json();
+  toast(r.ok?'Writing 3B 8A…':j.error||'Refused');setTimeout(pollBiu,600)}catch(e){toast('Failed')}}
+async function biuToggleOpt(by,bt,val,label){
+ if(!confirm(`Change BIU option "${label}" via 3B 8C?\n\nRequires car stationary with engine OFF, ignition ON (KOEO).`))return;
+ try{const r=await fetch(`/api/biu/custom?kind=2&a=${by}&b=${bt}&c=${val}`,{method:'POST'}),j=await r.json();
+  toast(r.ok?'Writing 3B 8C…':j.error||'Refused');setTimeout(pollBiu,600)}catch(e){toast('Failed')}}
+async function biuActuate(){
+ const id=$('#biuOutId').value,val=$('#biuOutVal').value,ms=$('#biuOutMs').value;
+ if(!confirm(`Momentarily test BIU output ${id} = ${val} for ${(ms/1000).toFixed(1)} s?\n\nRequires KOEO (engine OFF, ignition ON, stationary). Control returns to the BIU automatically.`))return;
+ try{const r=await fetch(`/api/biu/actuate?id=${encodeURIComponent(id)}&val=${encodeURIComponent(val)}&ms=${ms}`,{method:'POST'}),j=await r.json();
+  toast(r.ok?'Testing output…':j.error||'Refused');setTimeout(pollBiu,350)}catch(e){toast('Failed')}}
+function biuPickTarget(){
+ const p=$('#biuTarget').value.split(',');if(p.length===2){$('#biuTx').value=p[0];$('#biuRx').value=p[1]}}
+function biuPickPreset(){
+ const v=$('#biuPreset').value;if(!v)return;
+ const [tx,rx,hx]=v.split(',');$('#biuTx').value=tx;$('#biuRx').value=rx;$('#biuHex').value=hx;$('#biuPreset').value=''}
+async function biuSend(){
+ const tx=$('#biuTx').value.trim(),rx=$('#biuRx').value.trim(),hx=$('#biuHex').value.trim();
+ if(!hx){toast('Enter hex bytes first');return}
+ try{const u=`/api/biu/send?tx=${encodeURIComponent(tx)}&rx=${encodeURIComponent(rx)}&hex=${encodeURIComponent(hx)}`;
+  const r=await fetch(u,{method:'POST'}),j=await r.json();
+  toast(r.ok?'Sent':j.error||'Refused');setTimeout(pollBiu,350)}catch(e){toast('Failed')}}
 /* ───────────── the car's computers (Car tab) ───────────── */
 /* Who a computer said it is, every way it was asked (Computers.h CompAsk);
    nothing here knows any computer in advance. */
@@ -1811,7 +2061,7 @@ renderSettings();
 try{advShow(localStorage.getItem('advOn')==='1')}catch(e){}
 go(location.hash.slice(1));
 load();poll();setInterval(poll,1000);setInterval(pollBus,1000);setInterval(pollEvlog,3000);setInterval(pollRaw,2000);
-setInterval(pollCodes,3000);setInterval(pollLogs,3000);setInterval(pollComp,3000);
+setInterval(pollCodes,3000);setInterval(pollBiu,3000);setInterval(pollLogs,3000);setInterval(pollComp,3000);
 </script></body></html>
 )HTML";
 
@@ -2285,53 +2535,70 @@ void WebPortal::setupRoutes() {
      * change reminder, and the drive logs.
      */
     s_server.on("/api/codes", HTTP_GET, []() {
-        static CodesStatus cs;
-        codesGetStatus(cs);
+        CodesStatus *cs = (CodesStatus *)malloc(sizeof(CodesStatus));
+        if (!cs) { s_server.send(503, "application/json", "{\"error\":\"out of memory\"}"); return; }
+        codesGetStatus(*cs);
         Ssm2Status ss;
         ssm2GetStatus(ss);
         JsonDocument doc;
-        doc["read"]  = cs.haveRead;
-        doc["age"]   = cs.readAgeMs / 1000;
-        doc["busy"]  = cs.busy;
-        doc["note"]  = cs.note;
-        doc["clear"] = cs.clearNote;
-        doc["tcm_func"] = cs.tcmFunctional;
+        doc["read"]  = cs->haveRead;
+        doc["all"]   = cs->allScanned;
+        doc["age"]   = cs->readAgeMs / 1000;
+        doc["busy"]  = cs->busy;
+        doc["note"]  = (const char *)cs->note;
+        doc["clear"] = (const char *)cs->clearNote;
+        doc["tcm_func"] = cs->tcmFunctional;
         JsonArray la = doc["lists"].to<JsonArray>();
-        for (auto &row : cs.list) { JsonArray r = la.add<JsonArray>(); for (uint8_t v : row) r.add(v); }
+        for (auto &row : cs->list) { JsonArray r = la.add<JsonArray>(); for (uint8_t v : row) r.add(v); }
+        JsonArray ea = doc["ecus"].to<JsonArray>();
+        for (uint8_t i = 0; i < cs->nEcus; i++) {
+            const CodesEcuView &ev = cs->ecus[i];
+            JsonObject eo = ea.add<JsonObject>();
+            eo["tx"]    = ev.tx;
+            eo["rx"]    = ev.rx;
+            eo["mod"]   = ev.module;
+            eo["st"]    = ev.state;
+            eo["proto"] = ev.proto;
+            eo["n"]     = ev.count;
+            eo["label"] = (const char *)ev.label;
+        }
         JsonArray ca = doc["codes"].to<JsonArray>();
-        for (uint8_t i = 0; i < cs.n; i++) {
+        for (uint8_t i = 0; i < cs->n; i++) {
             JsonObject o = ca.add<JsonObject>();
             char c[6];
-            codesName(cs.codes[i].raw, c);
-            o["code"] = c;
-            o["text"] = codesText(cs.codes[i].raw);
-            o["kind"] = cs.codes[i].kind;
-            o["mod"]  = cs.codes[i].module;
+            codesName(cs->codes[i].raw, c);
+            o["code"] = (const char *)c;
+            o["text"] = codesText(cs->codes[i].raw);
+            o["kind"] = cs->codes[i].kind;
+            o["mod"]  = cs->codes[i].module;
         }
         JsonObject id = doc["ident"].to<JsonObject>();
-        id["vin"]    = cs.vin[0] ? cs.vin : Cfg.vin;
-        id["cal"]    = cs.calId[0][0] ? cs.calId[0] : Cfg.ecuCalId;
-        id["cal2"]   = cs.calId[1];
-        id["cvn"]    = cs.cvn[0];
-        id["rom"]    = ss.initOk ? ss.ecuId : Cfg.ecuId;
-        id["sys"]    = ss.initOk ? ss.sysId : Cfg.ecuSysId;
-        id["live"]   = cs.vin[0] || cs.calId[0][0];
+        id["vin"]    = (const char *)(cs->vin[0] ? cs->vin : Cfg.vin);
+        id["cal"]    = (const char *)(cs->calId[0][0] ? cs->calId[0] : Cfg.ecuCalId);
+        id["cal2"]   = (const char *)cs->calId[1];
+        id["cvn"]    = (const char *)cs->cvn[0];
+        id["rom"]    = (const char *)(ss.initOk ? ss.ecuId : Cfg.ecuId);
+        id["sys"]    = (const char *)(ss.initOk ? ss.sysId : Cfg.ecuSysId);
+        id["live"]   = cs->vin[0] || cs->calId[0][0];
         JsonObject sv = doc["service"].to<JsonObject>();
         float odo;
         if (masterOdometer(odo)) sv["odo"] = lroundf(odo);
         sv["every"] = Cfg.oilEveryKm;
         sv["at"]    = Cfg.oilAtKm;
+        free(cs);
         sendJson(doc);
     });
-    s_server.on("/api/codes/read", HTTP_POST, []() { codesRequestRead(); sendOk(); });
+    s_server.on("/api/codes/read", HTTP_POST, []() {
+        codesRequestRead(s_server.arg("all") == "1");
+        sendOk();
+    });
     s_server.on("/api/codes/clear", HTTP_POST, []() {
-        char why[64];
-        if (codesRequestClear(why, sizeof why)) { sendOk(); return; }
+        char why[80];
+        const int slot = s_server.hasArg("slot") ? (int)s_server.arg("slot").toInt() : -1;
+        if (codesRequestClearModule(slot, why, sizeof why)) { sendOk(); return; }
         JsonDocument d;
-        d["error"] = why;
-        String out;
-        serializeJson(d, out);
-        s_server.send(409, "application/json", out);
+        d["error"] = (const char *)why;
+        sendJson(d, 409);
     });
     s_server.on("/api/service/reset", HTTP_POST, []() {
         char why[80];
@@ -2481,6 +2748,157 @@ void WebPortal::setupRoutes() {
         JsonDocument d;
         d["error"] = *why ? why : "which computer?";
         sendJson(d, 409);
+    });
+
+    /*
+     * 5th-Gen Subaru BM Legacy Body Integrated Unit (BIU, 0x750 -> 0x758),
+     * Lineartronic CVT gateway readout, KOEO customization, bounded output
+     * actuation, and interactive ISO-TP command console (Biu.h).
+     */
+    s_server.on("/api/biu", HTTP_GET, []() {
+        BiuStatus *bs = (BiuStatus *)malloc(sizeof(BiuStatus));
+        if (!bs) { s_server.send(503, "application/json", "{\"error\":\"out of memory\"}"); return; }
+        biuGetStatus(*bs);
+        JsonDocument d;
+        d["conn"]       = bs->connected;
+        d["busy"]       = bs->busy;
+        d["pct"]        = bs->pct;
+        d["tx"]         = bs->tx;
+        d["rx"]         = bs->rx;
+        if (bs->ageMs != UINT32_MAX) d["age"] = bs->ageMs / 1000;
+        d["part"]       = (const char *)bs->partId;
+        d["note"]       = (const char *)bs->note;
+        d["write_note"] = (const char *)bs->writeNote;
+        JsonObject ao = d["act"].to<JsonObject>();
+        ao["active"]  = bs->actActive;
+        ao["id"]      = bs->actId;
+        ao["val"]     = bs->actVal;
+        ao["left_ms"] = bs->actLeftMs;
+
+        const BiuDecoded &dc = bs->dec;
+        JsonObject o = d["dec"].to<JsonObject>();
+        o["have40"] = dc.have40;
+        if (dc.have40) {
+            o["batt"]     = dc.ctrlBattV;
+            o["backup"]   = dc.backupBattV;
+            o["ign"]      = dc.ignV;
+            o["acc"]      = dc.accV;
+            o["illum"]    = dc.illumPct;
+            o["amb"]      = dc.ambientC;
+            o["fuel_ohm"] = dc.fuelOhm;
+            o["keys"]     = dc.regKeys;
+        }
+        o["have41"] = dc.have41;
+        if (dc.have41) {
+            o["wheel"]     = dc.wheelKmh;
+            o["fcode"]     = dc.vdcFcode;
+            o["blower"]    = dc.blowerStep;
+            o["fuel_cc"]   = dc.fuelCcPerS;
+            o["clt"]       = dc.coolantC;
+            o["cvt_stage"] = dc.cvtStage;
+            o["shift"]     = dc.shiftPos;
+        }
+        o["have50"] = dc.have50;
+        o["have51"] = dc.have51;
+        o["sw"]     = dc.swBits;
+        o["have52"] = dc.have52;
+        if (dc.have52) {
+            o["room_delay"] = dc.roomLampDelay;
+            o["autolock_s"] = dc.autoLockSec;
+            o["temp_half"]  = dc.tempOffsetHalfC;
+        }
+        o["have53"] = dc.have53;
+        if (dc.have53) {
+            JsonArray oa = o["opt"].to<JsonArray>();
+            for (uint8_t i = 0; i < dc.optLen; i++) oa.add(dc.optBytes[i]);
+        }
+        o["have54"]  = dc.have54;
+        o["factory"] = dc.factoryMode;
+        o["cvt_ok"]  = dc.cvtTempOk;
+        if (dc.cvtTempOk) {
+            o["cvt_c"]    = dc.cvtTempC;
+            o["cvt_part"] = (const char *)dc.cvtPart;
+        }
+
+        JsonArray ba = d["blocks"].to<JsonArray>();
+        for (uint8_t i = 0; i < bs->nBlocks; i++) {
+            const BiuBlock &blk = bs->blocks[i];
+            JsonObject bo = ba.add<JsonObject>();
+            bo["lid"]   = blk.lid;
+            bo["reads"] = blk.reads;
+            JsonArray da = bo["data"].to<JsonArray>();
+            for (uint8_t k = 0; k < blk.len; k++) da.add(blk.data[k]);
+            JsonArray pa = bo["prev"].to<JsonArray>();
+            for (uint8_t k = 0; k < blk.prevLen; k++) pa.add(blk.prev[k]);
+        }
+
+        const BiuCmdView &cv = bs->cmd;
+        JsonObject co = d["cmd"].to<JsonObject>();
+        co["busy"]  = cv.busy;
+        co["done"]  = cv.done;
+        co["ok"]    = cv.ok;
+        co["nrc"]   = cv.nrc;
+        co["tx"]    = cv.tx;
+        co["rx"]    = cv.rx;
+        co["lat"]   = cv.latMs;
+        co["count"] = cv.count;
+        co["note"]  = (const char *)cv.note;
+        JsonArray rq = co["req"].to<JsonArray>();
+        for (uint8_t k = 0; k < cv.reqLen; k++) rq.add(cv.req[k]);
+        JsonArray rp = co["rsp"].to<JsonArray>();
+        for (uint8_t k = 0; k < cv.rspLen; k++) rp.add(cv.rsp[k]);
+        JsonArray pv = co["prev"].to<JsonArray>();
+        for (uint8_t k = 0; k < cv.prevLen; k++) pv.add(cv.prev[k]);
+
+        free(bs);
+        sendJson(d);
+    });
+    s_server.on("/api/biu/probe", HTTP_POST, []() {
+        char why[96] = "";
+        if (biuRequestProbe(why, sizeof why)) { sendOk(); return; }
+        JsonDocument d; d["error"] = (const char *)why; sendJson(d, 409);
+    });
+    s_server.on("/api/biu/refresh", HTTP_POST, []() {
+        char why[96] = "";
+        if (biuRequestRefresh(why, sizeof why)) { sendOk(); return; }
+        JsonDocument d; d["error"] = (const char *)why; sendJson(d, 409);
+    });
+    s_server.on("/api/biu/custom", HTTP_POST, []() {
+        char why[96] = "";
+        const int kind = (int)s_server.arg("kind").toInt();
+        const int a    = (int)s_server.arg("a").toInt();
+        const int b    = (int)s_server.arg("b").toInt();
+        const int c    = (int)s_server.arg("c").toInt();
+        if (biuRequestCustomWrite((BiuCustomKind)kind, a, b, c, why, sizeof why)) { sendOk(); return; }
+        JsonDocument d; d["error"] = (const char *)why; sendJson(d, 409);
+    });
+    s_server.on("/api/biu/actuate", HTTP_POST, []() {
+        char why[96] = "";
+        const int id  = (int)strtol(s_server.arg("id").c_str(), nullptr, 0);
+        const int val = (int)strtol(s_server.arg("val").c_str(), nullptr, 0);
+        const int ms  = s_server.hasArg("ms") ? (int)s_server.arg("ms").toInt() : 2000;
+        if (id > 0 && id < 255 && biuRequestActuate((uint8_t)id, (uint8_t)val, (uint16_t)ms, why, sizeof why)) {
+            sendOk();
+            return;
+        }
+        JsonDocument d; d["error"] = *why ? (const char *)why : "invalid output ID"; sendJson(d, 409);
+    });
+    s_server.on("/api/biu/stop", HTTP_POST, []() {
+        biuRequestStopActuate();
+        sendOk();
+    });
+    s_server.on("/api/biu/send", HTTP_POST, []() {
+        char why[96] = "";
+        const uint32_t tx = (uint32_t)strtoul(s_server.arg("tx").c_str(), nullptr, 0);
+        const uint32_t rx = (uint32_t)strtoul(s_server.arg("rx").c_str(), nullptr, 0);
+        uint8_t req[16];
+        const size_t len = parseHexBytes(s_server.arg("hex").c_str(), req, sizeof req);
+        if (!len) {
+            JsonDocument d; d["error"] = "enter 1 to 16 hex bytes (e.g. 21 30 or 1A 80)"; sendJson(d, 400);
+            return;
+        }
+        if (biuRequestSend(tx, rx, req, len, why, sizeof why)) { sendOk(); return; }
+        JsonDocument d; d["error"] = (const char *)why; sendJson(d, 409);
     });
 
     /*

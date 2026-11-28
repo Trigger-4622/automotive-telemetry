@@ -21,11 +21,34 @@
 #include "FwUpdate.h"
 #include "DriveLog.h"
 #include "RawRec.h"
+#include "Biu.h"
 #include "Computers.h"
 #include "Learner.h"
 #include "MasterConfig.h"
 #include "MasterTelemetry.h"
 #include "Ssm2.h"
+
+static size_t parseHexBytes(const char *s, uint8_t *out, size_t maxBytes) {
+    size_t n = 0;
+    while (*s && n < maxBytes) {
+        while (*s == ' ' || *s == ',' || *s == '-' || *s == ':' || *s == '\t') s++;
+        if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) s += 2;
+        if (!*s) break;
+        auto hexVal = [](char c) -> int {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+            if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+            return -1;
+        };
+        const int hi = hexVal(*s++);
+        if (hi < 0) return 0;
+        const int lo = hexVal(*s);
+        if (lo >= 0) { s++; out[n++] = (uint8_t)((hi << 4) | lo); }
+        else         { out[n++] = (uint8_t)hi; }
+    }
+    while (*s == ' ' || *s == '\t') s++;
+    return *s ? 0 : n;
+}
 
 WebPortal Portal;
 
@@ -535,53 +558,70 @@ void WebPortal::setupRoutes() {
      * change reminder, and the drive logs.
      */
     s_server.on("/api/codes", HTTP_GET, []() {
-        static CodesStatus cs;
-        codesGetStatus(cs);
+        CodesStatus *cs = (CodesStatus *)malloc(sizeof(CodesStatus));
+        if (!cs) { s_server.send(503, "application/json", "{\"error\":\"out of memory\"}"); return; }
+        codesGetStatus(*cs);
         Ssm2Status ss;
         ssm2GetStatus(ss);
         JsonDocument doc;
-        doc["read"]  = cs.haveRead;
-        doc["age"]   = cs.readAgeMs / 1000;
-        doc["busy"]  = cs.busy;
-        doc["note"]  = cs.note;
-        doc["clear"] = cs.clearNote;
-        doc["tcm_func"] = cs.tcmFunctional;
+        doc["read"]  = cs->haveRead;
+        doc["all"]   = cs->allScanned;
+        doc["age"]   = cs->readAgeMs / 1000;
+        doc["busy"]  = cs->busy;
+        doc["note"]  = (const char *)cs->note;
+        doc["clear"] = (const char *)cs->clearNote;
+        doc["tcm_func"] = cs->tcmFunctional;
         JsonArray la = doc["lists"].to<JsonArray>();
-        for (auto &row : cs.list) { JsonArray r = la.add<JsonArray>(); for (uint8_t v : row) r.add(v); }
+        for (auto &row : cs->list) { JsonArray r = la.add<JsonArray>(); for (uint8_t v : row) r.add(v); }
+        JsonArray ea = doc["ecus"].to<JsonArray>();
+        for (uint8_t i = 0; i < cs->nEcus; i++) {
+            const CodesEcuView &ev = cs->ecus[i];
+            JsonObject eo = ea.add<JsonObject>();
+            eo["tx"]    = ev.tx;
+            eo["rx"]    = ev.rx;
+            eo["mod"]   = ev.module;
+            eo["st"]    = ev.state;
+            eo["proto"] = ev.proto;
+            eo["n"]     = ev.count;
+            eo["label"] = (const char *)ev.label;
+        }
         JsonArray ca = doc["codes"].to<JsonArray>();
-        for (uint8_t i = 0; i < cs.n; i++) {
+        for (uint8_t i = 0; i < cs->n; i++) {
             JsonObject o = ca.add<JsonObject>();
             char c[6];
-            codesName(cs.codes[i].raw, c);
-            o["code"] = c;
-            o["text"] = codesText(cs.codes[i].raw);
-            o["kind"] = cs.codes[i].kind;
-            o["mod"]  = cs.codes[i].module;
+            codesName(cs->codes[i].raw, c);
+            o["code"] = (const char *)c;
+            o["text"] = codesText(cs->codes[i].raw);
+            o["kind"] = cs->codes[i].kind;
+            o["mod"]  = cs->codes[i].module;
         }
         JsonObject id = doc["ident"].to<JsonObject>();
-        id["vin"]    = cs.vin[0] ? cs.vin : Cfg.vin;
-        id["cal"]    = cs.calId[0][0] ? cs.calId[0] : Cfg.ecuCalId;
-        id["cal2"]   = cs.calId[1];
-        id["cvn"]    = cs.cvn[0];
-        id["rom"]    = ss.initOk ? ss.ecuId : Cfg.ecuId;
-        id["sys"]    = ss.initOk ? ss.sysId : Cfg.ecuSysId;
-        id["live"]   = cs.vin[0] || cs.calId[0][0];
+        id["vin"]    = (const char *)(cs->vin[0] ? cs->vin : Cfg.vin);
+        id["cal"]    = (const char *)(cs->calId[0][0] ? cs->calId[0] : Cfg.ecuCalId);
+        id["cal2"]   = (const char *)cs->calId[1];
+        id["cvn"]    = (const char *)cs->cvn[0];
+        id["rom"]    = (const char *)(ss.initOk ? ss.ecuId : Cfg.ecuId);
+        id["sys"]    = (const char *)(ss.initOk ? ss.sysId : Cfg.ecuSysId);
+        id["live"]   = cs->vin[0] || cs->calId[0][0];
         JsonObject sv = doc["service"].to<JsonObject>();
         float odo;
         if (masterOdometer(odo)) sv["odo"] = lroundf(odo);
         sv["every"] = Cfg.oilEveryKm;
         sv["at"]    = Cfg.oilAtKm;
+        free(cs);
         sendJson(doc);
     });
-    s_server.on("/api/codes/read", HTTP_POST, []() { codesRequestRead(); sendOk(); });
+    s_server.on("/api/codes/read", HTTP_POST, []() {
+        codesRequestRead(s_server.arg("all") == "1");
+        sendOk();
+    });
     s_server.on("/api/codes/clear", HTTP_POST, []() {
-        char why[64];
-        if (codesRequestClear(why, sizeof why)) { sendOk(); return; }
+        char why[80];
+        const int slot = s_server.hasArg("slot") ? (int)s_server.arg("slot").toInt() : -1;
+        if (codesRequestClearModule(slot, why, sizeof why)) { sendOk(); return; }
         JsonDocument d;
-        d["error"] = why;
-        String out;
-        serializeJson(d, out);
-        s_server.send(409, "application/json", out);
+        d["error"] = (const char *)why;
+        sendJson(d, 409);
     });
     s_server.on("/api/service/reset", HTTP_POST, []() {
         char why[80];
@@ -731,6 +771,157 @@ void WebPortal::setupRoutes() {
         JsonDocument d;
         d["error"] = *why ? why : "which computer?";
         sendJson(d, 409);
+    });
+
+    /*
+     * 5th-Gen Subaru BM Legacy Body Integrated Unit (BIU, 0x750 -> 0x758),
+     * Lineartronic CVT gateway readout, KOEO customization, bounded output
+     * actuation, and interactive ISO-TP command console (Biu.h).
+     */
+    s_server.on("/api/biu", HTTP_GET, []() {
+        BiuStatus *bs = (BiuStatus *)malloc(sizeof(BiuStatus));
+        if (!bs) { s_server.send(503, "application/json", "{\"error\":\"out of memory\"}"); return; }
+        biuGetStatus(*bs);
+        JsonDocument d;
+        d["conn"]       = bs->connected;
+        d["busy"]       = bs->busy;
+        d["pct"]        = bs->pct;
+        d["tx"]         = bs->tx;
+        d["rx"]         = bs->rx;
+        if (bs->ageMs != UINT32_MAX) d["age"] = bs->ageMs / 1000;
+        d["part"]       = (const char *)bs->partId;
+        d["note"]       = (const char *)bs->note;
+        d["write_note"] = (const char *)bs->writeNote;
+        JsonObject ao = d["act"].to<JsonObject>();
+        ao["active"]  = bs->actActive;
+        ao["id"]      = bs->actId;
+        ao["val"]     = bs->actVal;
+        ao["left_ms"] = bs->actLeftMs;
+
+        const BiuDecoded &dc = bs->dec;
+        JsonObject o = d["dec"].to<JsonObject>();
+        o["have40"] = dc.have40;
+        if (dc.have40) {
+            o["batt"]     = dc.ctrlBattV;
+            o["backup"]   = dc.backupBattV;
+            o["ign"]      = dc.ignV;
+            o["acc"]      = dc.accV;
+            o["illum"]    = dc.illumPct;
+            o["amb"]      = dc.ambientC;
+            o["fuel_ohm"] = dc.fuelOhm;
+            o["keys"]     = dc.regKeys;
+        }
+        o["have41"] = dc.have41;
+        if (dc.have41) {
+            o["wheel"]     = dc.wheelKmh;
+            o["fcode"]     = dc.vdcFcode;
+            o["blower"]    = dc.blowerStep;
+            o["fuel_cc"]   = dc.fuelCcPerS;
+            o["clt"]       = dc.coolantC;
+            o["cvt_stage"] = dc.cvtStage;
+            o["shift"]     = dc.shiftPos;
+        }
+        o["have50"] = dc.have50;
+        o["have51"] = dc.have51;
+        o["sw"]     = dc.swBits;
+        o["have52"] = dc.have52;
+        if (dc.have52) {
+            o["room_delay"] = dc.roomLampDelay;
+            o["autolock_s"] = dc.autoLockSec;
+            o["temp_half"]  = dc.tempOffsetHalfC;
+        }
+        o["have53"] = dc.have53;
+        if (dc.have53) {
+            JsonArray oa = o["opt"].to<JsonArray>();
+            for (uint8_t i = 0; i < dc.optLen; i++) oa.add(dc.optBytes[i]);
+        }
+        o["have54"]  = dc.have54;
+        o["factory"] = dc.factoryMode;
+        o["cvt_ok"]  = dc.cvtTempOk;
+        if (dc.cvtTempOk) {
+            o["cvt_c"]    = dc.cvtTempC;
+            o["cvt_part"] = (const char *)dc.cvtPart;
+        }
+
+        JsonArray ba = d["blocks"].to<JsonArray>();
+        for (uint8_t i = 0; i < bs->nBlocks; i++) {
+            const BiuBlock &blk = bs->blocks[i];
+            JsonObject bo = ba.add<JsonObject>();
+            bo["lid"]   = blk.lid;
+            bo["reads"] = blk.reads;
+            JsonArray da = bo["data"].to<JsonArray>();
+            for (uint8_t k = 0; k < blk.len; k++) da.add(blk.data[k]);
+            JsonArray pa = bo["prev"].to<JsonArray>();
+            for (uint8_t k = 0; k < blk.prevLen; k++) pa.add(blk.prev[k]);
+        }
+
+        const BiuCmdView &cv = bs->cmd;
+        JsonObject co = d["cmd"].to<JsonObject>();
+        co["busy"]  = cv.busy;
+        co["done"]  = cv.done;
+        co["ok"]    = cv.ok;
+        co["nrc"]   = cv.nrc;
+        co["tx"]    = cv.tx;
+        co["rx"]    = cv.rx;
+        co["lat"]   = cv.latMs;
+        co["count"] = cv.count;
+        co["note"]  = (const char *)cv.note;
+        JsonArray rq = co["req"].to<JsonArray>();
+        for (uint8_t k = 0; k < cv.reqLen; k++) rq.add(cv.req[k]);
+        JsonArray rp = co["rsp"].to<JsonArray>();
+        for (uint8_t k = 0; k < cv.rspLen; k++) rp.add(cv.rsp[k]);
+        JsonArray pv = co["prev"].to<JsonArray>();
+        for (uint8_t k = 0; k < cv.prevLen; k++) pv.add(cv.prev[k]);
+
+        free(bs);
+        sendJson(d);
+    });
+    s_server.on("/api/biu/probe", HTTP_POST, []() {
+        char why[96] = "";
+        if (biuRequestProbe(why, sizeof why)) { sendOk(); return; }
+        JsonDocument d; d["error"] = (const char *)why; sendJson(d, 409);
+    });
+    s_server.on("/api/biu/refresh", HTTP_POST, []() {
+        char why[96] = "";
+        if (biuRequestRefresh(why, sizeof why)) { sendOk(); return; }
+        JsonDocument d; d["error"] = (const char *)why; sendJson(d, 409);
+    });
+    s_server.on("/api/biu/custom", HTTP_POST, []() {
+        char why[96] = "";
+        const int kind = (int)s_server.arg("kind").toInt();
+        const int a    = (int)s_server.arg("a").toInt();
+        const int b    = (int)s_server.arg("b").toInt();
+        const int c    = (int)s_server.arg("c").toInt();
+        if (biuRequestCustomWrite((BiuCustomKind)kind, a, b, c, why, sizeof why)) { sendOk(); return; }
+        JsonDocument d; d["error"] = (const char *)why; sendJson(d, 409);
+    });
+    s_server.on("/api/biu/actuate", HTTP_POST, []() {
+        char why[96] = "";
+        const int id  = (int)strtol(s_server.arg("id").c_str(), nullptr, 0);
+        const int val = (int)strtol(s_server.arg("val").c_str(), nullptr, 0);
+        const int ms  = s_server.hasArg("ms") ? (int)s_server.arg("ms").toInt() : 2000;
+        if (id > 0 && id < 255 && biuRequestActuate((uint8_t)id, (uint8_t)val, (uint16_t)ms, why, sizeof why)) {
+            sendOk();
+            return;
+        }
+        JsonDocument d; d["error"] = *why ? (const char *)why : "invalid output ID"; sendJson(d, 409);
+    });
+    s_server.on("/api/biu/stop", HTTP_POST, []() {
+        biuRequestStopActuate();
+        sendOk();
+    });
+    s_server.on("/api/biu/send", HTTP_POST, []() {
+        char why[96] = "";
+        const uint32_t tx = (uint32_t)strtoul(s_server.arg("tx").c_str(), nullptr, 0);
+        const uint32_t rx = (uint32_t)strtoul(s_server.arg("rx").c_str(), nullptr, 0);
+        uint8_t req[16];
+        const size_t len = parseHexBytes(s_server.arg("hex").c_str(), req, sizeof req);
+        if (!len) {
+            JsonDocument d; d["error"] = "enter 1 to 16 hex bytes (e.g. 21 30 or 1A 80)"; sendJson(d, 400);
+            return;
+        }
+        if (biuRequestSend(tx, rx, req, len, why, sizeof why)) { sendOk(); return; }
+        JsonDocument d; d["error"] = (const char *)why; sendJson(d, 409);
     });
 
     /*

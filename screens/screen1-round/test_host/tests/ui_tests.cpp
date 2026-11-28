@@ -1491,6 +1491,11 @@ SCENARIO(trouble_code_card) {
     CHECK(!UI._lamps.iconState(ICON_MIL, rgb, lit), "a check-engine symbol lit with the car's lamp off");
     CHECK(!UI._lamps.onStrip((size_t)UI._lamps.find("codes")), "the codes card is on the strip");
     shot("trouble_code_card_pending");
+
+    // A BIU body code (module 2: B0221) shows its BIU module badge & Subaru BM description.
+    car.set(METRIC_ID_DTC_1, dtc(0x8221, 0, 2));
+    run(600);
+    CHECK(seen() == "B0221 BIU | Wiper deicer / lighting circuit", "BIU code: '%s'", seen().c_str());
     for (auto &l : host::logs) CHECK(l[0] != 'E', "error logged: %s", l.c_str());
 }
 

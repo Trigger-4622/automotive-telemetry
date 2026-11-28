@@ -225,6 +225,7 @@ void MasterConfig::loadDefaults() {
     ecuId[0] = ecuSysId[0] = ecuFlags[0] = ecuCalId[0] = vin[0] = '\0';
     ssmRemoved.clear();
     dtcPollS = 60;
+    dtcAllEcus = false;
     oilEveryKm = 7500; oilAtKm = -1;
     logOn = false; logHz = 10; logMaxKb = 8000;
     defaultLogIds(logIds);
@@ -613,6 +614,7 @@ void MasterConfig::toJson(JsonDocument &doc) const {
     doc["ecu_cal_id"]   = copied(ecuCalId);
     doc["vin"]          = copied(vin);
     doc["dtc_poll_s"]   = dtcPollS;
+    doc["dtc_all_ecus"] = dtcAllEcus;
     doc["oil_every_km"] = oilEveryKm;
     doc["oil_at_km"]    = oilAtKm;
     doc["log_on"]       = logOn;
@@ -821,6 +823,7 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
     if (v["vin"].is<const char *>())
         strlcpy(vin, v["vin"].as<const char *>(), sizeof(vin));
     dtcPollS   = (uint16_t)jint(v["dtc_poll_s"], dtcPollS, 0, 3600);
+    dtcAllEcus = v["dtc_all_ecus"] | dtcAllEcus;
     oilEveryKm = (uint32_t)jint(v["oil_every_km"], (int)oilEveryKm, 500, 100000);
     oilAtKm    = jint(v["oil_at_km"], oilAtKm, -1, 9999999);
     logOn      = v["log_on"] | logOn;
