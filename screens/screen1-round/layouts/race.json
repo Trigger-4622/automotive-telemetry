@@ -1,5 +1,5 @@
 {
- "_doc": "RACE - the round screen for the track. The watchdog guards only RPM over (shift at 6200, over-rev at 6500) and coolant over (105, critical 112) and never draws over a screen (show_popup false): they show on the lamp strip (SHIFT, OVER-REV, ENGINE HOT, always up) and by bringing their screens up - the big tach at over-rev, the coolant gauge when hot. Rules: the timers at a standstill with the engine above 2500 rpm (a launch), the G-meter under hard braking (-0.7 g). Oil pressure and charging still pop up: losing either on a track ends the engine. Shift points are for a petrol EJ with a 6500 redline - set yours. Network: only its AP name (Telemetry-Gauge-Race), so it is told apart from the daily screen; its channel and password stay the display's own.",
+ "_doc": "RACE - the round screen for the track. The watchdog guards only RPM over (shift at 6200, over-rev at 6500) and coolant over (105, critical 112) and never draws over a screen (show_popup false): they show on the lamp strip (SHIFT, OVER-REV, ENGINE HOT, always up) and by bringing their screens up - the big tach at over-rev (returns as soon as you upshift below 5500 rpm), the coolant gauge when hot (capped at 15 s via max_s so a warm lap never hides the tach forever, or back at once below 98 C). Rules: the timers at a standstill above 2500 rpm (exits at once if aborted to idle or P/R), the G-meter under hard braking (-0.7 g, exits at once on corner-exit throttle). Network: only its AP name (Telemetry-Gauge-Race).",
  "version": 6,
  "global": {
   "smoothing_alpha": 0.5,
@@ -126,6 +126,7 @@
      "overlay_text": "OVER-REV"
     }
    },
+   "hold_ms": 150,
    "show_when": [
     {
      "metric_id": "0x010C",
@@ -133,7 +134,14 @@
      "value": 6500
     }
    ],
-   "back_after_s": 3
+   "back_after_s": 3,
+   "back_now_when": [
+    {
+     "metric_id": "0x010C",
+     "op": "<",
+     "value": 5500
+    }
+   ]
   },
   {
    "id": "coolant",
@@ -168,6 +176,8 @@
      "overlay_text": "OVERHEAT"
     }
    },
+   "hold_ms": 800,
+   "max_s": 15,
    "show_when": [
     {
      "metric_id": "0x0105",
@@ -175,7 +185,14 @@
      "value": 105
     }
    ],
-   "back_after_s": 10
+   "back_after_s": 8,
+   "back_now_when": [
+    {
+     "metric_id": "0x0105",
+     "op": "<=",
+     "value": 98
+    }
+   ]
   },
   {
    "id": "power",
@@ -323,6 +340,7 @@
    "type": "gmeter",
    "label": "G",
    "max_g": 1.2,
+   "hold_ms": 200,
    "show_when": [
     {
      "metric_id": "0x100D",
@@ -330,12 +348,20 @@
      "value": -0.7
     }
    ],
-   "back_after_s": 4
+   "back_after_s": 4,
+   "back_now_when": [
+    {
+     "metric_id": "0x100D",
+     "op": ">",
+     "value": 0.15
+    }
+   ]
   },
   {
    "id": "perf",
    "type": "perf",
    "label": "PERF",
+   "hold_ms": 300,
    "show_when": [
     {
      "metric_id": "0x010D",
@@ -348,7 +374,20 @@
      "value": 2500
     }
    ],
-   "back_after_s": 25
+   "back_after_s": 22,
+   "back_now_when": [
+    {
+     "gear": "P"
+    },
+    {
+     "gear": "R"
+    },
+    {
+     "metric_id": "0x010C",
+     "op": "<",
+     "value": 1100
+    }
+   ]
   },
   {
    "id": "boost_trend",

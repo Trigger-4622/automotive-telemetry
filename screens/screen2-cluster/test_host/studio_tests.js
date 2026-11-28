@@ -126,7 +126,7 @@ const ctx = {};
 vm.createContext(ctx);
 vm.runInContext(`'use strict';const BOARD=${JSON.stringify(BOARD)};\n${core}\n` +
   'this.out={SETTINGS,SET,TYPES,TYPES_ALL,F,DASH_PARTS,DASH_BASE,BG,BEZEL,GONE,cleanLayout,bezelDefault,' +
-  'COND_OPS,GEARS,BACK_AFTER};', ctx);
+  'COND_OPS,GEARS,BACK_AFTER,HOLD_MS,MAX_SHOW,MATCH_MODES};', ctx);
 const P = ctx.out;
 
 const shared = s => between(s, '/* @shared-begin', '/* @shared-end');
@@ -315,10 +315,17 @@ section('screens that come up by themselves, against AutoScreen.cpp');
   const as = stripComments(read(ROOT, 'src', 'ui', 'AutoScreen.cpp'));
   ok(literal(get('UIBuilder::buildScreen'), 'show_when') || /_auto\.add\(cfg/.test(get('UIBuilder::buildScreen')),
      'buildScreen hands every screen to the rules');
-  for (const k of ['show_when', 'back_after_s', 'back_now_when', 'gear', 'metric_id', 'op', 'value'])
+  for (const k of ['show_when', 'match', 'hold_ms', 'max_s', 'back_after_s', 'back_now_when', 'gear', 'metric_id', 'op', 'value'])
     ok(literal(as, k), `the editor writes "${k}", which AutoScreen.cpp does not read`);
   const d = defaultsOf(as, '\\w+', 'back_after_s').map(cValue);
   ok(d.length && d.every(v => v === P.BACK_AFTER), `"back_after_s" defaults to ${P.BACK_AFTER} in the editor, ${d} in the firmware`);
+  const dh = defaultsOf(as, '\\w+', 'hold_ms').map(cValue);
+  ok(dh.length && dh.every(v => v === P.HOLD_MS), `"hold_ms" defaults to ${P.HOLD_MS} in the editor, ${dh} in the firmware`);
+  const dm = defaultsOf(as, '\\w+', 'max_s').map(cValue);
+  ok(dm.length && dm.every(v => v === P.MAX_SHOW), `"max_s" defaults to ${P.MAX_SHOW} in the editor, ${dm} in the firmware`);
+  const mm = defaultsOf(as, '\\w+', 'match').map(cValue);
+  ok(mm.length && mm.every(v => v === P.MATCH_MODES[0][0]) && P.MATCH_MODES.every(o => literal(as, o[0])),
+     `"match" modes ${P.MATCH_MODES.map(o => o[0])} match AutoScreen.cpp (default ${mm})`);
   const ops = (as.match(/OPS\[\]\s*=\s*\{([^}]*)\}/) || [, ''])[1].match(/"[^"]*"/g) || [];
   ok(JSON.stringify(ops.map(o => JSON.parse(o))) === JSON.stringify(P.COND_OPS.map(o => o[0])),
      `the editor's operators ${P.COND_OPS.map(o => o[0])} are the firmware's ${ops}`);

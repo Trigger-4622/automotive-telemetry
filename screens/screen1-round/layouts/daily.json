@@ -1,5 +1,5 @@
 {
- "_doc": "DAILY - the round screen for every day: the drive screens to swipe through, as shipped, and the car seen from above only when parking: in R the car with the path its corners will take (the parking screen's path view), in P the car with its doors, boot and lights. Neither is in the swipe order (\"swipe\": false): they come up by their rules alone. No network block: the display keeps its own (the master's channel, its AP name and password). Upload it from Gauge Studio, Device, Upload to the display.",
+ "_doc": "DAILY - the round screen for every day: the drive screens to swipe through, as shipped, and the car seen from above only when needed: in R (held 300 ms, so shifting P-R-N-D does not flash it) the car with its trajectory ladder, exiting at once in P or above 10 km/h; in P or whenever a door, boot or bonnet opens (match 'any', max_s 8 s so idling in Park never traps the screen) the car overview, exiting at once in D/R or above 5 km/h. Neither is in the swipe order (\"swipe\": false). Upload it from Gauge Studio, Device, Upload to the display.",
  "version": 6,
  "global": {
   "smoothing_alpha": 0.35,
@@ -358,17 +358,21 @@
    "metric_id": "0x1006",
    "steer_ratio": 15,
    "wheelbase_mm": 2750,
+   "hold_ms": 300,
    "show_when": [
     {
      "gear": "R"
     }
    ],
-   "back_after_s": 10,
+   "back_after_s": 5,
    "back_now_when": [
+    {
+     "gear": "P"
+    },
     {
      "metric_id": "0x010D",
      "op": ">",
-     "value": 15
+     "value": 10
     }
    ],
    "swipe": false
@@ -377,15 +381,46 @@
    "id": "parked",
    "type": "car",
    "label": "CAR",
-   "path": false,
+   "path": true,
    "steer_ratio": 15,
    "wheelbase_mm": 2750,
+   "match": "any",
+   "hold_ms": 300,
+   "max_s": 8,
    "show_when": [
     {
      "gear": "P"
+    },
+    {
+     "metric_id": "0x1204",
+     "op": "==",
+     "value": 1
+    },
+    {
+     "metric_id": "0x1214",
+     "op": "==",
+     "value": 1
+    },
+    {
+     "metric_id": "0x1215",
+     "op": "==",
+     "value": 1
     }
    ],
-   "back_after_s": 1,
+   "back_after_s": 2,
+   "back_now_when": [
+    {
+     "gear": "D"
+    },
+    {
+     "gear": "R"
+    },
+    {
+     "metric_id": "0x010D",
+     "op": ">",
+     "value": 5
+    }
+   ],
    "swipe": false
   },
   {

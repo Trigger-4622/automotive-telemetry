@@ -1,7 +1,7 @@
 /**
  * @file DriveViews.cpp
- * @brief The G-meter, the performance timers and the parking screen - see
- *        DriveViews.h.
+ * @brief The G-meter, the performance timers, the parking screen and the car
+ *        seen from above - see DriveViews.h.
  */
 #include "DriveViews.h"
 
@@ -22,12 +22,68 @@ static lv_obj_t *label(lv_obj_t *parent, const char *txt, const lv_font_t *font,
     return l;
 }
 
+/** @brief Landscape screen header (matches UIBuilder::ds header band). */
+static void wideHeader(lv_obj_t *parent, const char *txt) {
+    lv_obj_t *h = label(parent, txt, &lv_font_montserrat_14, UI_MUTED, LV_ALIGN_TOP_LEFT, 14, 11);
+    lv_obj_set_style_text_letter_space(h, 1, 0);
+}
+
 /** @brief A plain shape: no scrolling, no clicks, no padding. */
 static lv_obj_t *shape(lv_obj_t *parent, int w, int h) {
     lv_obj_t *o = lv_obj_create(parent);
     lv_obj_remove_style_all(o);
     lv_obj_set_size(o, w, h);
     lv_obj_clear_flag(o, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    return o;
+}
+
+/**
+ * @brief Draw a landscape GT rounded gradient card and optional even horizontal
+ *        hairline dividers without allocating local styles or divider objects.
+ *
+ * @c user_data packs `(rows & 0xFF)` (1 = no dividers, N > 1 = N-1 dividers).
+ */
+static void panelCardDrawCb(lv_event_t *e) {
+    lv_obj_t *obj = lv_event_get_target(e);
+    lv_draw_ctx_t *ctx = lv_event_get_draw_ctx(e);
+    const int rows = (int)((uintptr_t)lv_event_get_user_data(e) & 0xFF);
+
+    lv_area_t box;
+    lv_obj_get_coords(obj, &box);
+    lv_draw_rect_dsc_t d;
+    lv_draw_rect_dsc_init(&d);
+    d.radius = 12;
+    d.bg_color = lv_color_hex(UI_CARD);
+    d.bg_grad.stops_count = 2;
+    d.bg_grad.dir = LV_GRAD_DIR_VER;
+    d.bg_grad.stops[0].color = lv_color_hex(UI_CARD);
+    d.bg_grad.stops[0].frac = 0;
+    d.bg_grad.stops[1].color = lv_color_hex(UI_CARD_LOW);
+    d.bg_grad.stops[1].frac = 255;
+    d.bg_opa = LV_OPA_COVER;
+    d.border_width = 1;
+    d.border_color = lv_color_hex(UI_LINE_SOFT);
+    d.border_opa = LV_OPA_COVER;
+    lv_draw_rect(ctx, &d, &box);
+
+    if (rows > 1) {
+        lv_draw_rect_dsc_t r;
+        lv_draw_rect_dsc_init(&r);
+        r.bg_color = lv_color_hex(UI_LINE_SOFT);
+        r.bg_opa = LV_OPA_COVER;
+        const int h = box.y2 - box.y1 + 1;
+        for (int k = 1; k < rows; k++) {
+            const lv_coord_t y = (lv_coord_t)(box.y1 + (h * k) / rows);
+            lv_area_t ln = { (lv_coord_t)(box.x1 + 14), y, (lv_coord_t)(box.x2 - 14), y };
+            lv_draw_rect(ctx, &r, &ln);
+        }
+    }
+}
+
+static lv_obj_t *panelCard(lv_obj_t *parent, int x, int y, int w, int h, int rows = 1) {
+    lv_obj_t *o = shape(parent, w, h);
+    lv_obj_set_pos(o, x, y);
+    lv_obj_add_event_cb(o, panelCardDrawCb, LV_EVENT_DRAW_MAIN, (void *)(uintptr_t)rows);
     return o;
 }
 
@@ -43,46 +99,57 @@ static void setText(lv_obj_t *l, char *last, size_t cap, const char *txt) {
 void gmeterBuild(GMeterView &v, lv_obj_t *parent, int w, int h, float maxG) {
     v.maxG = maxG > 0.1f ? maxG : 1.0f;
     const bool wide = w > h * 1.4f;
-    // Round: the circle in the middle, the numbers inside its lower half.
-    // Landscape: the circle on the left, the numbers to its right.
-    v.r  = wide ? (h - 56) / 2 : (int)(w * 0.36f);
-    v.cx = wide ? v.r + 36 : w / 2;
-    v.cy = wide ? h / 2 + 6 : h / 2 + 4;
+    v.r  = wide ? 96 : (int)(w * 0.36f);
+    v.cx = wide ? 128 : w / 2;
+    v.cy = wide ? 145 : h / 2 + 4;
 
-    auto ring = [&](int rad, int width, uint32_t color) {
-        lv_obj_t *o = shape(parent, 2 * rad, 2 * rad);
-        lv_obj_set_pos(o, v.cx - rad, v.cy - rad);
-        lv_obj_set_style_radius(o, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_border_width(o, width, 0);
-        lv_obj_set_style_border_color(o, lv_color_hex(color), 0);
-        lv_obj_set_style_border_opa(o, LV_OPA_COVER, 0);
-    };
-    ring(v.r, 2, UI_LINE);
-    ring(v.r / 2, 1, UI_LINE_SOFT);
-    lv_obj_t *hx = shape(parent, 2 * v.r, 1), *vx = shape(parent, 1, 2 * v.r);
+    if (wide) wideHeader(parent, "G-METER");
+
+    // Subtle dark instrument disc bed inside the outer rim.
+    lv_obj_t *bed = shape(parent, 2 * v.r, 2 * v.r);
+    lv_obj_set_pos(bed, v.cx - v.r, v.cy - v.r);
+    lv_obj_set_style_radius(bed, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(bed, lv_color_hex(UI_PANEL), 0);
+    lv_obj_set_style_bg_opa(bed, LV_OPA_70, 0);
+    lv_obj_set_style_border_width(bed, 2, 0);
+    lv_obj_set_style_border_color(bed, lv_color_hex(UI_LINE), 0);
+    lv_obj_set_style_border_opa(bed, LV_OPA_COVER, 0);
+
+    lv_obj_t *inner = shape(parent, v.r, v.r);
+    lv_obj_set_pos(inner, v.cx - v.r / 2, v.cy - v.r / 2);
+    lv_obj_set_style_radius(inner, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_border_width(inner, 1, 0);
+    lv_obj_set_style_border_color(inner, lv_color_hex(UI_LINE_SOFT), 0);
+    lv_obj_set_style_border_opa(inner, LV_OPA_COVER, 0);
+
+    lv_obj_t *hx = shape(parent, 2 * v.r - 4, 1), *vx = shape(parent, 1, 2 * v.r - 4);
     lv_obj_t *cross[2] = { hx, vx };
     for (lv_obj_t *o : cross) {
         lv_obj_set_style_bg_color(o, lv_color_hex(UI_LINE_SOFT), 0);
         lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
     }
-    lv_obj_set_pos(hx, v.cx - v.r, v.cy);
-    lv_obj_set_pos(vx, v.cx, v.cy - v.r);
+    lv_obj_set_pos(hx, v.cx - v.r + 2, v.cy);
+    lv_obj_set_pos(vx, v.cx, v.cy - v.r + 2);
 
     char t[16];
     snprintf(t, sizeof t, "%.1f", v.maxG);
-    label(parent, t, &lv_font_montserrat_12, UI_DIM, LV_ALIGN_TOP_LEFT, v.cx + 4, v.cy - v.r + 2);
+    label(parent, t, &lv_font_montserrat_12, UI_DIM, LV_ALIGN_TOP_LEFT, v.cx + 4, v.cy - v.r + 4);
     snprintf(t, sizeof t, "%.2g", v.maxG / 2);
     label(parent, t, &lv_font_montserrat_12, UI_DIM, LV_ALIGN_TOP_LEFT, v.cx + 4, v.cy - v.r / 2 + 2);
-    label(parent, "G", &lv_font_montserrat_14, UI_ACCENT, LV_ALIGN_TOP_MID,
-          wide ? v.cx - w / 2 : 0, wide ? 8 : 18);
+    if (!wide) label(parent, "G", &lv_font_montserrat_14, UI_ACCENT, LV_ALIGN_TOP_MID, 0, 18);
 
     if (wide) {
-        const int x = v.cx + v.r + 36;
-        label(parent, "LATERAL", &lv_font_montserrat_12, UI_MUTED, LV_ALIGN_TOP_LEFT, x, h / 2 - 82);
-        v.lat = label(parent, "--", &lv_font_montserrat_32, UI_TEXT, LV_ALIGN_TOP_LEFT, x, h / 2 - 66);
-        label(parent, "LONGITUDINAL", &lv_font_montserrat_12, UI_MUTED, LV_ALIGN_TOP_LEFT, x, h / 2 - 20);
-        v.lon = label(parent, "--", &lv_font_montserrat_32, UI_TEXT, LV_ALIGN_TOP_LEFT, x, h / 2 - 4);
-        v.peak = label(parent, "", &lv_font_montserrat_14, UI_MUTED, LV_ALIGN_TOP_LEFT, x, h / 2 + 48);
+        panelCard(parent, 250, 38, 218, 214, 3);
+        const int x = 266;
+        lv_obj_t *c1 = label(parent, "LATERAL", &lv_font_montserrat_12, UI_MUTED, LV_ALIGN_TOP_LEFT, x, 48);
+        lv_obj_set_style_text_letter_space(c1, 1, 0);
+        v.lat = label(parent, "--", &lv_font_montserrat_32, UI_TEXT, LV_ALIGN_TOP_LEFT, x, 66);
+        lv_obj_t *c2 = label(parent, "LONGITUDINAL", &lv_font_montserrat_12, UI_MUTED, LV_ALIGN_TOP_LEFT, x, 118);
+        lv_obj_set_style_text_letter_space(c2, 1, 0);
+        v.lon = label(parent, "--", &lv_font_montserrat_32, UI_TEXT, LV_ALIGN_TOP_LEFT, x, 136);
+        lv_obj_t *c3 = label(parent, "SESSION PEAK", &lv_font_montserrat_12, UI_MUTED, LV_ALIGN_TOP_LEFT, x, 190);
+        lv_obj_set_style_text_letter_space(c3, 1, 0);
+        v.peak = label(parent, "--", &lv_font_montserrat_20, UI_ACCENT, LV_ALIGN_TOP_LEFT, x, 208);
     } else {
         v.lat  = label(parent, "--", &lv_font_montserrat_14, UI_TEXT_DIM, LV_ALIGN_TOP_RIGHT,
                        -(w / 2 + 10), v.cy + v.r / 2 + 6);
@@ -110,8 +177,6 @@ void gmeterUpdate(GMeterView &v, float latG, bool latOk, float lonG, bool lonOk)
         else      lv_obj_add_flag(v.dot, LV_OBJ_FLAG_HIDDEN);
     }
     const float x = latOk ? latG : 0, y = lonOk ? lonG : 0;
-    // Left turn (lateral +) to the left, speeding up (longitudinal +) upward;
-    // held at the rim beyond it.
     float dx = -x / v.maxG * v.r, dy = -y / v.maxG * v.r;
     const float d = sqrtf(dx * dx + dy * dy);
     if (d > v.r) { dx *= v.r / d; dy *= v.r / d; }
@@ -141,22 +206,27 @@ static const char *const RUN_NAME[PerfTimer::RUNS] = { "0-100", "80-120", "1/4 M
 
 void perfBuild(PerfView &v, lv_obj_t *parent, int w, int h) {
     const bool wide = w > h * 1.4f;
-    // Round: three rows inside the circle. Landscape: the same, wider apart.
-    const int x = wide ? 56 : 34, top = wide ? 44 : 50, pitch = wide ? 62 : 46;
-    label(parent, "PERFORMANCE", &lv_font_montserrat_12, UI_ACCENT, LV_ALIGN_TOP_MID, 0, wide ? 12 : 24);
+    if (wide) {
+        wideHeader(parent, "PERFORMANCE");
+        panelCard(parent, 12, 38, w - 24, 186, 3);
+    } else {
+        label(parent, "PERFORMANCE", &lv_font_montserrat_12, UI_ACCENT, LV_ALIGN_TOP_MID, 0, 24);
+    }
+    const int x = wide ? 30 : 34, top = wide ? 48 : 50, pitch = wide ? 62 : 46;
     for (int r = 0; r < PerfTimer::RUNS; r++) {
         const int y = top + r * pitch;
-        label(parent, RUN_NAME[r], &lv_font_montserrat_14, UI_MUTED, LV_ALIGN_TOP_LEFT, x, y + 2);
-        v.best[r] = label(parent, "", &lv_font_montserrat_12, UI_DIM, LV_ALIGN_TOP_LEFT, x, y + 21);
-        v.val[r]  = label(parent, "--", wide ? &lv_font_montserrat_40 : &lv_font_montserrat_28,
-                          UI_TEXT, LV_ALIGN_TOP_RIGHT, -x, y);
+        lv_obj_t *nm = label(parent, RUN_NAME[r], wide ? &lv_font_montserrat_16 : &lv_font_montserrat_14,
+                             UI_MUTED, LV_ALIGN_TOP_LEFT, x, y + (wide ? 4 : 2));
+        if (wide) lv_obj_set_style_text_letter_space(nm, 1, 0);
+        v.best[r] = label(parent, "", &lv_font_montserrat_12, UI_DIM, LV_ALIGN_TOP_LEFT, x, y + (wide ? 26 : 21));
+        v.val[r]  = label(parent, "--", wide ? &lv_font_montserrat_32 : &lv_font_montserrat_28,
+                          UI_TEXT, LV_ALIGN_TOP_RIGHT, -x, y + (wide ? 2 : 0));
         v.lastColor[r] = UI_TEXT;
     }
-    // Under the quarter mile's time, right-aligned with it.
     v.trap = label(parent, "", &lv_font_montserrat_12, UI_DIM, LV_ALIGN_TOP_RIGHT, -x,
-                   top + 2 * pitch + (wide ? 44 : 31));
+                   top + 2 * pitch + (wide ? 35 : 31));
     v.status = label(parent, "", &lv_font_montserrat_14, UI_MUTED, LV_ALIGN_TOP_MID, 0,
-                     top + 3 * pitch + (wide ? 4 : 2));
+                     wide ? 230 : top + 3 * pitch + 2);
 }
 
 void perfUpdate(PerfView &v, const PerfTimer &p, uint32_t masterNow, bool speedKnown) {
@@ -206,12 +276,451 @@ void perfUpdate(PerfView &v, const PerfTimer &p, uint32_t masterNow, bool speedK
 
 /* The Legacy BM's measures [m]: the wheelbase is the layout's. */
 static constexpr float CAR_W = 1.78f, CAR_LEN = 4.735f, CAR_RO = 1.035f, CAR_TRACK = 1.53f;
-static constexpr int   CAR_PTS = 2 * 6 + 2 * 2 + 2 * CAR_PATH_PTS;   /**< Points of every line. */
-static constexpr float DEG = 0.017453293f;                         /**< To radians.          */
+static constexpr int   CAR_PTS = 2 * 6 + 2 * CAR_PATH_PTS;         /**< Points of side + path lines. */
+static constexpr float DEG = 0.017453293f;                         /**< To radians.                  */
+static constexpr float CAR_FRONT = CAR_LEN - CAR_RO;               /**< Front bumper [m].            */
 
-static constexpr float CAR_FRONT = CAR_LEN - CAR_RO;               /**< Front bumper [m].    */
-static int   carX(const CarView &v, float x) { return (int)lroundf(v.cx + x * v.ppm); }
-static int   carY(const CarView &v, float y) { return (int)lroundf(v.axleY - y * v.ppm); }
+static int carX(const CarView &v, float x) { return (int)lroundf(v.cx + x * v.ppm); }
+static int carY(const CarView &v, float y) { return (int)lroundf(v.axleY - y * v.ppm); }
+
+/** Single-track point at distance @p sArc from @p y0 along road angle @p road. */
+static void trackPoint(float wb, float road, float x0, float y0, float sArc, float &x, float &y) {
+    x = x0;
+    y = y0 + sArc;
+    const float t = tanf(road * DEG);
+    if (fabsf(t) > 1e-4f) {
+        const float R = wb / t, cxm = -R, phi = sArc / R;
+        const float dx = x0 - cxm, dy = y0;
+        x = cxm + dx * cosf(phi) - dy * sinf(phi);
+        y = dx * sinf(phi) + dy * cosf(phi);
+    }
+}
+
+/**
+ * @brief Custom vector renderer for the top-down Subaru Legacy B4 (BM) sedan:
+ *        bay card & radar rings, trajectory distance ladder, light cones & tail
+ *        lights, steerable wheels, open-door swing wedges, open boot/bonnet
+ *        panels, sculpted sedan chassis, wing mirrors, hood creases, trapezoid
+ *        windshield + roof + rear window + A/B/C pillars, and live HUD badges.
+ */
+static void carCanvasDrawCb(lv_event_t *e) {
+    lv_obj_t *obj = lv_event_get_target(e);
+    lv_draw_ctx_t *ctx = lv_event_get_draw_ctx(e);
+    const CarView *vp = static_cast<const CarView *>(lv_event_get_user_data(e));
+    if (!vp) return;
+    const CarView &v = *vp;
+
+    lv_obj_t *parent = lv_obj_get_parent(obj);
+    lv_area_t pbox;
+    lv_obj_get_coords(parent, &pbox);
+    lv_area_t cbox;
+    lv_obj_get_coords(obj, &cbox);
+
+    auto sx = [&](float xm) -> lv_coord_t { return (lv_coord_t)(pbox.x1 + carX(v, xm)); };
+    auto sy = [&](float ym) -> lv_coord_t { return (lv_coord_t)(pbox.y1 + carY(v, ym)); };
+
+    // 1. Optional landscape bay card.
+    if (v.bayCard) {
+        lv_draw_rect_dsc_t card;
+        lv_draw_rect_dsc_init(&card);
+        card.radius = 12;
+        card.bg_color = lv_color_hex(UI_CARD);
+        card.bg_grad.stops_count = 2;
+        card.bg_grad.dir = LV_GRAD_DIR_VER;
+        card.bg_grad.stops[0].color = lv_color_hex(UI_CARD);
+        card.bg_grad.stops[0].frac = 0;
+        card.bg_grad.stops[1].color = lv_color_hex(UI_CARD_LOW);
+        card.bg_grad.stops[1].frac = 255;
+        card.bg_opa = LV_OPA_COVER;
+        card.border_width = 1;
+        card.border_color = lv_color_hex(UI_LINE_SOFT);
+        card.border_opa = LV_OPA_COVER;
+        lv_draw_rect(ctx, &card, &cbox);
+    }
+
+    // 2. Subtle front & rear radar proximity arcs.
+    {
+        lv_draw_arc_dsc_t ad;
+        lv_draw_arc_dsc_init(&ad);
+        ad.width = 1;
+        ad.color = lv_color_hex(UI_LINE_SOFT);
+        ad.opa = LV_OPA_70;
+        const lv_point_t fc = { sx(0), sy(CAR_FRONT - 0.85f) };
+        const lv_point_t rc = { sx(0), sy(-CAR_RO + 0.85f) };
+        const uint16_t r1 = (uint16_t)lroundf(1.35f * v.ppm), r2 = (uint16_t)lroundf(1.85f * v.ppm);
+        if (sy(CAR_FRONT) - (int)(0.55f * v.ppm) > pbox.y1 + v.top + 2)
+            lv_draw_arc(ctx, &ad, &fc, r1, 246, 294);
+        if (sy(CAR_FRONT) - (int)(1.05f * v.ppm) > pbox.y1 + v.top + 2)
+            lv_draw_arc(ctx, &ad, &fc, r2, 250, 290);
+        if (sy(-CAR_RO) + (int)(0.55f * v.ppm) < pbox.y1 + v.bottom - 2)
+            lv_draw_arc(ctx, &ad, &rc, r1, 66, 114);
+        if (sy(-CAR_RO) + (int)(1.05f * v.ppm) < pbox.y1 + v.bottom - 2)
+            lv_draw_arc(ctx, &ad, &rc, r2, 70, 110);
+    }
+
+    const float wb = v.g.wheelbase;
+    const float road = (v.lastAngleOk ? (float)v.lastDeg : 0.0f) / v.g.ratio;
+    const uint8_t lamps = v.lastLamps == 0xFF ? 0 : v.lastLamps;
+    const bool lightsOn = (lamps & 4) != 0, highOn = (lamps & 8) != 0;
+    const bool turnL = (lamps & 1) != 0, turnR = (lamps & 2) != 0;
+
+    // 3. Dynamic trajectory distance rungs & centre guide when path is active.
+    if (v.lastDir != 0) {
+        const float y0 = v.lastDir < 0 ? -CAR_RO : CAR_FRONT;
+        const float room = (v.lastDir < 0 ? v.bottom - carY(v, y0) : carY(v, y0) - v.top) / v.ppm;
+        const float len = room < v.g.pathM ? (room > 0 ? room : 0) : v.g.pathM;
+        const uint32_t pcol = v.pathRgb ? v.pathRgb : UI_ACCENT;
+
+        // Centre guide track.
+        if (len > 0.25f) {
+            lv_draw_line_dsc_t cl;
+            lv_draw_line_dsc_init(&cl);
+            cl.width = 1;
+            cl.color = lv_color_hex(pcol);
+            cl.opa = LV_OPA_30;
+            for (int seg = 0; seg < 6; seg++) {
+                float xA, yA, xB, yB;
+                trackPoint(wb, road, 0, y0, v.lastDir * len * (seg / 6.0f), xA, yA);
+                trackPoint(wb, road, 0, y0, v.lastDir * len * ((seg + 0.55f) / 6.0f), xB, yB);
+                lv_point_t pA = { sx(xA), sy(yA) }, pB = { sx(xB), sy(yB) };
+                lv_draw_line(ctx, &cl, &pA, &pB);
+            }
+        }
+        // Distance cross-rungs at 0.45 m, 0.90 m, 1.35 m, 2.00 m.
+        static const float RUNGS[4] = { 0.45f, 0.90f, 1.35f, 2.00f };
+        for (int r = 0; r < 4; r++) {
+            if (RUNGS[r] > len - 0.06f) break;
+            float xL, yL, xR, yR;
+            trackPoint(wb, road, -CAR_W / 2 + 0.08f, y0, v.lastDir * RUNGS[r], xL, yL);
+            trackPoint(wb, road,  CAR_W / 2 - 0.08f, y0, v.lastDir * RUNGS[r], xR, yR);
+            lv_draw_line_dsc_t rl;
+            lv_draw_line_dsc_init(&rl);
+            rl.width = (r == 0 && v.lastDir < 0) ? 2 : 1;
+            rl.color = lv_color_hex((r == 0 && v.lastDir < 0) ? UI_WARN : pcol);
+            rl.opa = (r == 0) ? LV_OPA_60 : (r == 1 ? LV_OPA_40 : LV_OPA_20);
+            lv_point_t pL = { sx(xL), sy(yL) }, pR = { sx(xR), sy(yR) };
+            lv_draw_line(ctx, &rl, &pL, &pR);
+        }
+    }
+
+    // 4. Headlamp forward light cones & red tail lamps.
+    if (lightsOn || highOn) {
+        const float beamLen = highOn ? 1.10f : 0.72f;
+        const lv_coord_t minY = (lv_coord_t)(pbox.y1 + v.top);
+        lv_draw_rect_dsc_t bd;
+        lv_draw_rect_dsc_init(&bd);
+        bd.bg_color = lv_color_hex(highOn ? UI_LAMP_BLUE : UI_LAMP_GREEN);
+        bd.bg_opa = highOn ? LV_OPA_30 : LV_OPA_20;
+        for (int k = 0; k < 2; k++) {
+            const float sgn = k ? 1.0f : -1.0f;
+            const float cx0 = sgn * (CAR_W / 2 - 0.30f);
+            lv_coord_t yFar = sy(CAR_FRONT + beamLen);
+            if (yFar < minY) yFar = minY;
+            const lv_coord_t yNear = sy(CAR_FRONT - 0.04f);
+            if (yFar < yNear - 3) {
+                lv_point_t cone[4] = {
+                    { sx(cx0 - 0.16f), yNear },
+                    { sx(cx0 + 0.16f), yNear },
+                    { sx(cx0 + 0.36f), yFar  },
+                    { sx(cx0 - 0.36f), yFar  },
+                };
+                lv_draw_polygon(ctx, &bd, cone, 4);
+            }
+        }
+        // Tail-light strips on rear corners.
+        lv_draw_rect_dsc_t td;
+        lv_draw_rect_dsc_init(&td);
+        td.radius = 1;
+        td.bg_color = lv_color_hex(UI_CRIT);
+        td.bg_opa = LV_OPA_80;
+        const int tw = (int)lroundf(0.16f * v.ppm);
+        for (int k = 0; k < 2; k++) {
+            const lv_coord_t tx = sx((k ? 1.0f : -1.0f) * (CAR_W / 2 - 0.28f));
+            const lv_coord_t ty = sy(-CAR_RO + 0.07f);
+            lv_area_t ta = { (lv_coord_t)(tx - tw), (lv_coord_t)(ty - 1),
+                             (lv_coord_t)(tx + tw), (lv_coord_t)(ty + 2) };
+            lv_draw_rect(ctx, &td, &ta);
+        }
+    }
+
+    // 5. Open-door amber swing wedges & open boot/bonnet lid panels.
+    {
+        lv_draw_rect_dsc_t wd;
+        lv_draw_rect_dsc_init(&wd);
+        wd.bg_color = lv_color_hex(UI_WARN);
+        wd.bg_opa = LV_OPA_20;
+        for (int i = 0; i < 4; i++) {
+            if (v.lastSide[i] != 1) continue;
+            const float sgn = (i & 1) ? 1.0f : -1.0f;
+            const float y1 = (i < 2 ? 0.80f : 0.42f) * wb, y2 = (i < 2 ? 0.42f : 0.08f) * wb;
+            const float len = y1 - y2, x = sgn * CAR_W / 2;
+            lv_point_t tri[3] = {
+                { sx(x), sy(y1) },
+                { sx(x + sgn * len * 0.82f), sy(y1 - len * 0.57f) },
+                { sx(x), sy(y2) },
+            };
+            lv_draw_polygon(ctx, &wd, tri, 3);
+        }
+        for (int i = 4; i < 6; i++) {
+            if (v.lastSide[i] != 1) continue;
+            const bool boot = i == 4;
+            const float yBase = boot ? -CAR_RO + 0.06f : CAR_FRONT - 0.06f;
+            const float yOpen = boot ? -CAR_RO - 0.40f : CAR_FRONT + 0.40f;
+            lv_point_t lid[4] = {
+                { sx(-CAR_W / 2 + 0.24f), sy(yBase) },
+                { sx( CAR_W / 2 - 0.24f), sy(yBase) },
+                { sx( CAR_W / 2 - 0.28f), sy(yOpen) },
+                { sx(-CAR_W / 2 + 0.28f), sy(yOpen) },
+            };
+            lv_draw_polygon(ctx, &wd, lid, 4);
+        }
+    }
+
+    // 6. Chassis drop shadow + sculpted Legacy B4 sedan body shell.
+    {
+        const lv_coord_t bx1 = sx(-CAR_W / 2), bx2 = sx(CAR_W / 2);
+        const lv_coord_t by1 = sy(CAR_FRONT),  by2 = sy(-CAR_RO);
+        const lv_coord_t rad = (lv_coord_t)lroundf(0.42f * v.ppm);
+
+        lv_draw_rect_dsc_t sh;
+        lv_draw_rect_dsc_init(&sh);
+        sh.radius = rad + 2;
+        sh.bg_color = lv_color_hex(UI_BG_NIGHT);
+        sh.bg_opa = LV_OPA_50;
+        lv_area_t sha = { (lv_coord_t)(bx1 - 2), (lv_coord_t)(by1 + 2),
+                          (lv_coord_t)(bx2 + 2), (lv_coord_t)(by2 + 4) };
+        lv_draw_rect(ctx, &sh, &sha);
+
+        lv_draw_rect_dsc_t bd;
+        lv_draw_rect_dsc_init(&bd);
+        bd.radius = rad;
+        bd.bg_color = lv_color_hex(UI_CARD);
+        bd.bg_grad.stops_count = 2;
+        bd.bg_grad.dir = LV_GRAD_DIR_VER;
+        bd.bg_grad.stops[0].color = lv_color_hex(UI_CARD);
+        bd.bg_grad.stops[0].frac = 0;
+        bd.bg_grad.stops[1].color = lv_color_hex(UI_PANEL);
+        bd.bg_grad.stops[1].frac = 255;
+        bd.bg_opa = LV_OPA_COVER;
+        bd.border_width = 2;
+        bd.border_color = lv_color_hex(UI_MUTED);
+        bd.border_opa = LV_OPA_90;
+        lv_area_t ba = { bx1, by1, bx2, by2 };
+        lv_draw_rect(ctx, &bd, &ba);
+
+        // Dark recessed wheel-arch cutouts + all four tires (front two steerable, rear fixed).
+        {
+            const int ww = (int)lroundf(0.22f * v.ppm) < 5 ? 5 : (int)lroundf(0.22f * v.ppm);
+            lv_draw_rect_dsc_t well;
+            lv_draw_rect_dsc_init(&well);
+            well.radius = 2;
+            well.bg_color = lv_color_hex(UI_BG_NIGHT);
+            well.bg_opa = LV_OPA_90;
+            const int wh = (int)lroundf(0.36f * v.ppm);
+            for (int k = 0; k < 2; k++) {
+                const lv_coord_t wx = sx((k ? 1.0f : -1.0f) * (CAR_W / 2 - 0.03f));
+                lv_area_t fw = { (lv_coord_t)(wx - ww / 2 - 1), (lv_coord_t)(sy(wb) - wh),
+                                 (lv_coord_t)(wx + ww / 2 + 1), (lv_coord_t)(sy(wb) + wh) };
+                lv_area_t rw = { (lv_coord_t)(wx - ww / 2 - 1), (lv_coord_t)(sy(0) - wh),
+                                 (lv_coord_t)(wx + ww / 2 + 1), (lv_coord_t)(sy(0) + wh) };
+                lv_draw_rect(ctx, &well, &fw);
+                lv_draw_rect(ctx, &well, &rw);
+            }
+
+            lv_draw_line_dsc_t wl;
+            lv_draw_line_dsc_init(&wl);
+            wl.width = ww;
+            wl.round_start = 1;
+            wl.round_end = 1;
+            wl.opa = LV_OPA_COVER;
+
+            const float sn = sinf(road * DEG) * 0.31f, cs = cosf(road * DEG) * 0.31f;
+            for (int k = 0; k < 2; k++) {
+                const float wx = (k ? 1.0f : -1.0f) * (CAR_W / 2 - 0.03f);
+                wl.color = lv_color_hex(v.lastAngleOk ? UI_TEXT_DIM : UI_MUTED);
+                lv_point_t f0 = { sx(wx + sn), sy(wb - cs) }, f1 = { sx(wx - sn), sy(wb + cs) };
+                lv_draw_line(ctx, &wl, &f0, &f1);
+
+                wl.color = lv_color_hex(UI_DIM);
+                lv_point_t r0 = { sx(wx), sy(-0.30f) }, r1 = { sx(wx), sy(0.30f) };
+                lv_draw_line(ctx, &wl, &r0, &r1);
+
+                if (v.lastHandbrake == 1) {
+                    lv_draw_rect_dsc_t hb;
+                    lv_draw_rect_dsc_init(&hb);
+                    hb.radius = LV_RADIUS_CIRCLE;
+                    hb.bg_color = lv_color_hex(UI_CRIT);
+                    hb.bg_opa = LV_OPA_COVER;
+                    const lv_coord_t hx = sx(wx), hy = sy(0);
+                    lv_area_t ha = { (lv_coord_t)(hx - 2), (lv_coord_t)(hy - 2),
+                                     (lv_coord_t)(hx + 2), (lv_coord_t)(hy + 2) };
+                    lv_draw_rect(ctx, &hb, &ha);
+                }
+            }
+        }
+
+        // Side wing mirrors (light up green when turn signal flashes).
+        {
+            lv_draw_line_dsc_t ml;
+            lv_draw_line_dsc_init(&ml);
+            ml.width = 3;
+            ml.round_start = 1;
+            ml.round_end = 1;
+            ml.opa = LV_OPA_COVER;
+            for (int k = 0; k < 2; k++) {
+                const float sgn = k ? 1.0f : -1.0f;
+                const bool blink = k ? turnR : turnL;
+                ml.color = lv_color_hex(blink ? UI_LAMP_GREEN : UI_MUTED);
+                lv_point_t m0 = { sx(sgn * (CAR_W / 2 - 0.04f)), sy(0.74f * wb) };
+                lv_point_t m1 = { sx(sgn * (CAR_W / 2 + 0.15f)), sy(0.70f * wb) };
+                lv_draw_line(ctx, &ml, &m0, &m1);
+            }
+        }
+
+        // Inner beltline / fender contour.
+        if (bx2 - bx1 > 20) {
+            lv_draw_rect_dsc_t in;
+            lv_draw_rect_dsc_init(&in);
+            in.radius = rad > 3 ? rad - 3 : 2;
+            in.bg_opa = LV_OPA_TRANSP;
+            in.border_width = 1;
+            in.border_color = lv_color_hex(UI_LINE_SOFT);
+            in.border_opa = LV_OPA_80;
+            lv_area_t ia = { (lv_coord_t)(bx1 + 4), (lv_coord_t)(by1 + 3),
+                             (lv_coord_t)(bx2 - 4), (lv_coord_t)(by2 - 3) };
+            lv_draw_rect(ctx, &in, &ia);
+        }
+
+        // Front grille bar & converging hood creases.
+        lv_draw_rect_dsc_t gr;
+        lv_draw_rect_dsc_init(&gr);
+        gr.radius = 1;
+        gr.bg_color = lv_color_hex(UI_LINE);
+        gr.bg_opa = LV_OPA_COVER;
+        lv_area_t ga = { sx(-0.32f), sy(CAR_FRONT - 0.08f),
+                         sx( 0.32f), (lv_coord_t)(sy(CAR_FRONT - 0.08f) + 2) };
+        lv_draw_rect(ctx, &gr, &ga);
+
+        lv_draw_line_dsc_t hl;
+        lv_draw_line_dsc_init(&hl);
+        hl.width = 1;
+        hl.color = lv_color_hex(UI_LINE);
+        hl.opa = LV_OPA_80;
+        for (int k = 0; k < 2; k++) {
+            const float sgn = k ? 1.0f : -1.0f;
+            lv_point_t h0 = { sx(sgn * (CAR_W / 2 - 0.20f)), sy(0.84f * wb) };
+            lv_point_t h1 = { sx(sgn * 0.30f), sy(CAR_FRONT - 0.14f) };
+            lv_draw_line(ctx, &hl, &h0, &h1);
+        }
+
+        // 7. 3-piece sedan glasshouse: raked windshield, roof panel, rear window, A/B/C pillars.
+        lv_draw_rect_dsc_t gl;
+        lv_draw_rect_dsc_init(&gl);
+        gl.bg_color = lv_color_hex(UI_LINE_SOFT);
+        gl.bg_opa = LV_OPA_COVER;
+
+        const float wxOuter = CAR_W / 2 - 0.17f, wxInner = CAR_W / 2 - 0.28f;
+        lv_point_t wind[4] = {
+            { sx(-wxOuter), sy(0.84f * wb) },
+            { sx( wxOuter), sy(0.84f * wb) },
+            { sx( wxInner), sy(0.61f * wb) },
+            { sx(-wxInner), sy(0.61f * wb) },
+        };
+        lv_draw_polygon(ctx, &gl, wind, 4);
+
+        // Subtle cyan reflection highlight on windshield.
+        lv_draw_line_dsc_t glint;
+        lv_draw_line_dsc_init(&glint);
+        glint.width = 1;
+        glint.color = lv_color_hex(UI_ACCENT);
+        glint.opa = LV_OPA_30;
+        lv_point_t g0 = { sx(-wxOuter + 0.10f), sy(0.81f * wb) };
+        lv_point_t g1 = { sx(-wxInner + 0.24f), sy(0.64f * wb) };
+        lv_draw_line(ctx, &glint, &g0, &g1);
+
+        // Roof panel.
+        lv_draw_rect_dsc_t rf;
+        lv_draw_rect_dsc_init(&rf);
+        rf.radius = 4;
+        rf.bg_color = lv_color_hex(UI_CARD_LOW);
+        rf.bg_opa = LV_OPA_COVER;
+        rf.border_width = 1;
+        rf.border_color = lv_color_hex(UI_LINE);
+        rf.border_opa = LV_OPA_90;
+        lv_area_t ra = { sx(-wxInner), sy(0.60f * wb), sx(wxInner), sy(0.20f * wb) };
+        lv_draw_rect(ctx, &rf, &ra);
+
+        // Rear window.
+        const float rxOuter = CAR_W / 2 - 0.19f;
+        lv_point_t rearW[4] = {
+            { sx(-wxInner), sy(0.19f * wb)  },
+            { sx( wxInner), sy(0.19f * wb)  },
+            { sx( rxOuter), sy(-0.04f * wb) },
+            { sx(-rxOuter), sy(-0.04f * wb) },
+        };
+        lv_draw_polygon(ctx, &gl, rearW, 4);
+
+        // A, B and C pillars connecting roof to beltline.
+        for (int k = 0; k < 2; k++) {
+            const float sgn = k ? 1.0f : -1.0f;
+            lv_point_t a0 = { sx(sgn * wxOuter), sy(0.84f * wb) }, a1 = { sx(sgn * wxInner), sy(0.60f * wb) };
+            lv_point_t b0 = { sx(sgn * (CAR_W / 2 - 0.14f)), sy(0.42f * wb) }, b1 = { sx(sgn * wxInner), sy(0.42f * wb) };
+            lv_point_t c0 = { sx(sgn * rxOuter), sy(-0.04f * wb) }, c1 = { sx(sgn * wxInner), sy(0.20f * wb) };
+            lv_draw_line(ctx, &hl, &a0, &a1);
+            lv_draw_line(ctx, &hl, &b0, &b1);
+            lv_draw_line(ctx, &hl, &c0, &c1);
+        }
+
+        // Rear trunk decklid shut-line.
+        lv_point_t d0 = { sx(-CAR_W / 2 + 0.26f), sy(-CAR_RO + 0.13f) };
+        lv_point_t d1 = { sx( CAR_W / 2 - 0.26f), sy(-CAR_RO + 0.13f) };
+        lv_draw_line(ctx, &hl, &d0, &d1);
+    }
+
+    // 8. Subtle live Gear & Steering HUD badges inside the bay (car overview screen).
+    if (v.showHud) {
+        if (v.lastGear > 0) {
+            const lv_coord_t gx = v.bayCard ? (lv_coord_t)(cbox.x1 + 10) : (lv_coord_t)(pbox.x1 + 18);
+            const lv_coord_t gy = v.bayCard ? (lv_coord_t)(cbox.y1 + 8)  : (lv_coord_t)(pbox.y1 + 99);
+            lv_draw_rect_dsc_t gb;
+            lv_draw_rect_dsc_init(&gb);
+            gb.radius = 6;
+            gb.bg_color = lv_color_hex(UI_PANEL);
+            gb.bg_opa = LV_OPA_90;
+            gb.border_width = 1;
+            gb.border_color = lv_color_hex(v.lastGear == 'R' ? UI_WARN : UI_LINE);
+            gb.border_opa = LV_OPA_COVER;
+            lv_area_t gba = { gx, gy, (lv_coord_t)(gx + 24), (lv_coord_t)(gy + 22) };
+            lv_draw_rect(ctx, &gb, &gba);
+
+            char gs[2] = { v.lastGear, '\0' };
+            lv_draw_label_dsc_t ld;
+            lv_draw_label_dsc_init(&ld);
+            ld.font = &lv_font_montserrat_14;
+            ld.color = lv_color_hex(v.lastGear == 'R' ? UI_WARN : UI_ACCENT);
+            ld.align = LV_TEXT_ALIGN_CENTER;
+            lv_area_t gla = { gx, (lv_coord_t)(gy + 3), (lv_coord_t)(gx + 24), (lv_coord_t)(gy + 21) };
+            lv_draw_label(ctx, &ld, &gla, gs, nullptr);
+        }
+        if (v.lastAngleOk) {
+            char as[16];
+            const int adeg = v.lastDeg < 0 ? -v.lastDeg : v.lastDeg;
+            snprintf(as, sizeof as, "%d\xC2\xB0%s", adeg,
+                     adeg <= 5 ? "" : (v.lastDeg > 0 ? " L" : " R"));
+            lv_draw_label_dsc_t ld;
+            lv_draw_label_dsc_init(&ld);
+            ld.font = &lv_font_montserrat_12;
+            ld.color = lv_color_hex(UI_MUTED);
+            ld.align = LV_TEXT_ALIGN_RIGHT;
+            lv_area_t ala = v.bayCard
+                ? lv_area_t{ (lv_coord_t)(cbox.x2 - 74), (lv_coord_t)(cbox.y1 + 12),
+                             (lv_coord_t)(cbox.x2 - 10), (lv_coord_t)(cbox.y1 + 28) }
+                : lv_area_t{ (lv_coord_t)(pbox.x1 + 160), (lv_coord_t)(pbox.y1 + 104),
+                             (lv_coord_t)(pbox.x1 + 222), (lv_coord_t)(pbox.y1 + 120) };
+            lv_draw_label(ctx, &ld, &ala, as, nullptr);
+        }
+    }
+}
 
 /** Put line @p l through @p n points (parent coordinates): the object spans
  *  only them, so a change redraws only around it. */
@@ -238,35 +747,32 @@ static void showIf(lv_obj_t *o, bool on) {
     else    lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
 }
 
-/** Side @p i (doors FL FR RL RR, boot, bonnet) shut, or swung open. */
+/** Side @p i (doors FL FR RL RR, boot, bonnet) shut flush on sill, or swung open. */
 static void carSide(CarView &v, int i, bool open) {
     int xy[2][2];
     const float wb = v.g.wheelbase;
     if (i < 4) {
         const float sx = (i & 1) ? 1.0f : -1.0f;               // FL RL left, FR RR right
         const float y1 = (i < 2 ? 0.80f : 0.42f) * wb, y2 = (i < 2 ? 0.42f : 0.08f) * wb;
-        const float len = y1 - y2, x = sx * CAR_W / 2;
-        xy[0][0] = carX(v, x); xy[0][1] = carY(v, y1);           // the hinge, at the front
-        if (open) { xy[1][0] = carX(v, x + sx * len * 0.82f); xy[1][1] = carY(v, y1 - len * 0.57f); }
-        else      { xy[1][0] = carX(v, x);                     xy[1][1] = carY(v, y2); }
+        const float len = y1 - y2;
+        const float xShut = sx * (CAR_W / 2 - 0.03f), xHinge = sx * CAR_W / 2;
+        if (open) {
+            xy[0][0] = carX(v, xHinge);                     xy[0][1] = carY(v, y1);
+            xy[1][0] = carX(v, xHinge + sx * len * 0.82f);  xy[1][1] = carY(v, y1 - len * 0.57f);
+        } else {
+            xy[0][0] = carX(v, xShut);                      xy[0][1] = carY(v, y1 - 0.03f);
+            xy[1][0] = carX(v, xShut);                      xy[1][1] = carY(v, y2 + 0.03f);
+        }
     } else {
         const bool boot = i == 4;
-        const float y = boot ? (open ? -CAR_RO - 0.40f : -CAR_RO + 0.10f)
-                             : (open ? CAR_FRONT + 0.40f : CAR_FRONT - 0.10f);
+        const float y = boot ? (open ? -CAR_RO - 0.40f : -CAR_RO + 0.08f)
+                             : (open ? CAR_FRONT + 0.40f : CAR_FRONT - 0.08f);
         xy[0][0] = carX(v, -CAR_W / 2 + 0.28f); xy[0][1] = carY(v, y);
         xy[1][0] = carX(v,  CAR_W / 2 - 0.28f); xy[1][1] = carY(v, y);
     }
+    lv_obj_set_style_line_width(v.side[i], open ? 3 : 2, 0);
+    if (i >= 4) lv_obj_set_style_line_opa(v.side[i], open ? LV_OPA_COVER : LV_OPA_30, 0);
     carLine(v.side[i], v.pts + 2 * i, xy, 2);
-}
-
-/** The front wheels, turned @p road degrees (+ left). */
-static void carWheels(CarView &v, float road) {
-    const float s = sinf(road * DEG) * 0.31f, c = cosf(road * DEG) * 0.31f;
-    for (int k = 0; k < 2; k++) {
-        const float x = (k ? 1.0f : -1.0f) * CAR_TRACK / 2, y = v.g.wheelbase;
-        const int xy[2][2] = { { carX(v, x + s), carY(v, y - c) }, { carX(v, x - s), carY(v, y + c) } };
-        carLine(v.wheel[k], v.pts + 12 + 2 * k, xy, 2);
-    }
 }
 
 /** The corners' path: @p dir -1 back from the rear bumper, 1 ahead from the
@@ -275,27 +781,24 @@ static void carPath(CarView &v, float road, int dir) {
     const float wb = v.g.wheelbase, y0 = dir < 0 ? -CAR_RO : CAR_FRONT;
     const float room = (dir < 0 ? v.bottom - carY(v, y0) : carY(v, y0) - v.top) / v.ppm;
     const float len = room < v.g.pathM ? (room > 0 ? room : 0) : v.g.pathM;
-    const float t = tanf(road * DEG);
     for (int k = 0; k < 2; k++) {
         const float x0 = (k ? 1.0f : -1.0f) * CAR_W / 2;
         int xy[CAR_PATH_PTS][2];
         for (int n = 0; n < CAR_PATH_PTS; n++) {
             const float sArc = dir * len * n / (CAR_PATH_PTS - 1);
-            float x = x0, y = y0 + sArc;
-            if (fabsf(t) > 1e-4f) {
-                // About a centre on the rear axle's line, wb / tan(road) to the
-                // side the wheels are turned; the rear axle moves sArc along it.
-                const float R = wb / t, cxm = -R, phi = sArc / R;
-                const float dx = x0 - cxm, dy = y0;
-                x = cxm + dx * cosf(phi) - dy * sinf(phi);
-                y = dx * sinf(phi) + dy * cosf(phi);
-            }
+            float x, y;
+            trackPoint(wb, road, x0, y0, sArc, x, y);
             xy[n][0] = carX(v, x);
             xy[n][1] = carY(v, y);
         }
-        carLine(v.path[k], v.pts + 16 + CAR_PATH_PTS * k, xy, CAR_PATH_PTS);
+        carLine(v.path[k], v.pts + 12 + CAR_PATH_PTS * k, xy, CAR_PATH_PTS);
     }
 }
+
+struct CarPtsAndSnap {
+    lv_point_t pts[CAR_PTS];
+    CarView    snap;
+};
 
 void carBuild(CarView &v, lv_obj_t *parent, int cx, int axleY, float ppm, int top, int bottom,
               const CarGeom &g) {
@@ -303,57 +806,44 @@ void carBuild(CarView &v, lv_obj_t *parent, int cx, int axleY, float ppm, int to
     if (!(v.g.ratio >= 5 && v.g.ratio <= 40)) v.g.ratio = 15.0f;
     if (!(v.g.wheelbase >= 1.5f && v.g.wheelbase <= 4.0f)) v.g.wheelbase = 2.75f;
     v.ppm = ppm; v.cx = cx; v.axleY = axleY; v.top = top; v.bottom = bottom;
-    const float wb = v.g.wheelbase;
+    if (!v.pathRgb) v.pathRgb = UI_ACCENT;
 
+    // Canvas spans the bay (explicit bounds: parent width is 0 before LVGL's first layout pass).
+    const int cw = v.bayW > 0 ? v.bayW : 240;
+    const int ch = v.bayH > 0 ? v.bayH : (bottom - top + 16);
+    const int cx0 = v.bayW > 0 ? v.bayX : 0;
+    const int cy0 = v.bayH > 0 ? v.bayY : (top > 8 ? top - 8 : 0);
+    v.canvas = shape(parent, cw, ch);
+    lv_obj_set_pos(v.canvas, cx0, cy0);
+
+    // Invisible bounds box kept at exact chassis coordinates (used by parkUpdate & tests).
     v.body = shape(parent, (int)lroundf(CAR_W * ppm), (int)lroundf(CAR_LEN * ppm));
     lv_obj_set_pos(v.body, carX(v, -CAR_W / 2), carY(v, CAR_FRONT));
-    lv_obj_set_style_radius(v.body, (int)lroundf(0.35f * ppm), 0);
-    lv_obj_set_style_bg_color(v.body, lv_color_hex(UI_PANEL), 0);
-    lv_obj_set_style_bg_opa(v.body, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(v.body, 2, 0);
-    lv_obj_set_style_border_color(v.body, lv_color_hex(UI_MUTED), 0);
-    lv_obj_set_style_border_opa(v.body, LV_OPA_COVER, 0);
-    const float cy1 = 0.86f * wb, cy0 = 0.02f * wb;                // the glasshouse
-    v.cabin = shape(parent, (int)lroundf((CAR_W - 0.36f) * ppm), (int)lroundf((cy1 - cy0) * ppm));
-    lv_obj_set_pos(v.cabin, carX(v, -CAR_W / 2 + 0.18f), carY(v, cy1));
-    lv_obj_set_style_radius(v.cabin, (int)lroundf(0.25f * ppm), 0);
-    lv_obj_set_style_border_width(v.cabin, 1, 0);
-    lv_obj_set_style_border_color(v.cabin, lv_color_hex(UI_LINE), 0);
-    lv_obj_set_style_border_opa(v.cabin, LV_OPA_COVER, 0);
 
-    const int ww = (int)lroundf(0.2f * ppm) < 4 ? 4 : (int)lroundf(0.2f * ppm);
-    for (int k = 0; k < 2; k++) {                                  // rear wheels
-        lv_obj_t *r = shape(parent, ww, (int)lroundf(0.62f * ppm));
-        lv_obj_set_pos(r, carX(v, (k ? 1.0f : -1.0f) * CAR_TRACK / 2) - ww / 2, carY(v, 0.31f));
-        lv_obj_set_style_radius(r, 2, 0);
-        lv_obj_set_style_bg_color(r, lv_color_hex(UI_DIM), 0);
-        lv_obj_set_style_bg_opa(r, LV_OPA_COVER, 0);
-        v.wheel[2 + k] = r;
-    }
-    v.pts = (lv_point_t *)lv_mem_alloc(sizeof(lv_point_t) * CAR_PTS);   // for good, as the screen
-    if (!v.pts) return;
-    memset(v.pts, 0, sizeof(lv_point_t) * CAR_PTS);
-    for (int k = 0; k < 2; k++) v.wheel[k] = carLineNew(parent, ww, UI_DIM);
-    carWheels(v, 0);
+    CarPtsAndSnap *buf = (CarPtsAndSnap *)lv_mem_alloc(sizeof(CarPtsAndSnap));   // for good, as the screen
+    if (!buf) return;
+    memset(buf->pts, 0, sizeof(buf->pts));
+    v.pts = buf->pts;
     for (int i = 0; i < 6; i++) {
-        v.side[i] = carLineNew(parent, i < 4 ? 4 : 3, UI_LINE);
+        v.side[i] = carLineNew(parent, 2, UI_LINE);
         carSide(v, i, false);
     }
     for (int i = 0; i < 4; i++) {                                  // indicators at the corners
-        lv_obj_t *d = shape(parent, 8, 8);
+        lv_obj_t *d = shape(parent, 7, 7);
         lv_obj_set_style_radius(d, LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_bg_color(d, lv_color_hex(UI_LAMP_GREEN), 0);
         lv_obj_set_style_bg_opa(d, LV_OPA_COVER, 0);
-        const float x = (i & 1 ? 1.0f : -1.0f) * (CAR_W / 2 + 0.05f);
-        const float y = i < 2 ? CAR_FRONT - 0.25f : -CAR_RO + 0.25f;
-        lv_obj_set_pos(d, carX(v, x) - 4, carY(v, y) - 4);
+        const float x = (i & 1 ? 1.0f : -1.0f) * (CAR_W / 2 - 0.04f);
+        const float y = i < 2 ? CAR_FRONT - 0.20f : -CAR_RO + 0.20f;
+        lv_obj_set_pos(d, carX(v, x) - 3, carY(v, y) - 3);
         lv_obj_add_flag(d, LV_OBJ_FLAG_HIDDEN);
         v.corner[i] = d;
     }
     for (int k = 0; k < 2; k++) {                                  // headlights
-        lv_obj_t *h = shape(parent, (int)lroundf(0.38f * ppm), 3);
-        lv_obj_set_pos(h, carX(v, (k ? 1.0f : -1.0f) * (CAR_W / 2 - 0.30f)) - (int)lroundf(0.19f * ppm),
-                       carY(v, CAR_FRONT - 0.12f));
+        const int hw = (int)lroundf(0.36f * ppm) < 6 ? 6 : (int)lroundf(0.36f * ppm);
+        lv_obj_t *h = shape(parent, hw, 3);
+        lv_obj_set_pos(h, carX(v, (k ? 1.0f : -1.0f) * (CAR_W / 2 - 0.30f)) - hw / 2,
+                       carY(v, CAR_FRONT - 0.09f));
         lv_obj_set_style_radius(h, 1, 0);
         lv_obj_set_style_bg_opa(h, LV_OPA_COVER, 0);
         lv_obj_add_flag(h, LV_OBJ_FLAG_HIDDEN);
@@ -365,10 +855,13 @@ void carBuild(CarView &v, lv_obj_t *parent, int cx, int axleY, float ppm, int to
     }
     v.lastDeg = INT16_MIN;
     v.lastDir = 0;
+    buf->snap = v;
+    lv_obj_add_event_cb(v.canvas, carCanvasDrawCb, LV_EVENT_DRAW_MAIN, &buf->snap);
 }
 
 void carUpdate(CarView &v, const CarState &s) {
     if (!v.body || !v.pts) return;
+    bool dirty = false;
     // Doors: where none is known on its own, "a door is open" lights them all.
     const bool singles = s.door[0] >= 0 || s.door[1] >= 0 || s.door[2] >= 0 || s.door[3] >= 0;
     for (int i = 0; i < 6; i++) {
@@ -378,6 +871,7 @@ void carUpdate(CarView &v, const CarState &s) {
         const int8_t code = amberShut ? 2 : st;                  // 2: one of them, not known which
         if (code == v.lastSide[i]) continue;
         v.lastSide[i] = code;
+        dirty = true;
         carSide(v, i, code == 1);
         const uint32_t c = code == 1 || code == 2 ? UI_WARN : code == 0 ? UI_MUTED : UI_LINE;
         lv_obj_set_style_line_color(v.side[i], lv_color_hex(c), 0);
@@ -386,6 +880,7 @@ void carUpdate(CarView &v, const CarState &s) {
                                     (s.highBeam == 1 ? 8 : 0));
     if (lamps != v.lastLamps) {
         v.lastLamps = lamps;
+        dirty = true;
         showIf(v.corner[0], s.turnL); showIf(v.corner[2], s.turnL);
         showIf(v.corner[1], s.turnR); showIf(v.corner[3], s.turnR);
         for (lv_obj_t *h : v.head) {
@@ -393,44 +888,64 @@ void carUpdate(CarView &v, const CarState &s) {
             lv_obj_set_style_bg_color(h, lv_color_hex(s.highBeam == 1 ? UI_LAMP_BLUE : UI_LAMP_GREEN), 0);
         }
     }
+    if (s.handbrake != v.lastHandbrake) { v.lastHandbrake = s.handbrake; dirty = true; }
+    if (s.gear != v.lastGear)           { v.lastGear = s.gear;           dirty = true; }
+
     const int8_t dir = s.angleOk && v.g.path ? (s.reverse ? -1 : 1) : 0;
     const int16_t deg = s.angleOk ? (int16_t)lroundf(s.angle > 3600 ? 3600 : s.angle < -3600 ? -3600 : s.angle) : 0;
-    if (deg != v.lastDeg || dir != v.lastDir) {
+    if (deg != v.lastDeg || dir != v.lastDir || s.angleOk != v.lastAngleOk) {
         v.lastDeg = deg;
         v.lastDir = dir;
+        v.lastAngleOk = s.angleOk;
+        dirty = true;
         const float road = deg / v.g.ratio;
-        carWheels(v, road);
-        for (lv_obj_t *w : v.wheel)
-            if (w) lv_obj_set_style_line_color(w, lv_color_hex(s.angleOk ? UI_TEXT_DIM : UI_DIM), 0);
         for (lv_obj_t *p : v.path) showIf(p, dir != 0);
         if (dir) carPath(v, road, dir);
     }
+    if (dirty) {
+        reinterpret_cast<CarPtsAndSnap *>(v.pts)->snap = v;
+        if (v.canvas) lv_obj_invalidate(v.canvas);
+    }
 }
 
-/* The "car" screen: round, the car in the middle and one line under it;
-   landscape, the car on the left and a row for each thing to its right. */
+/* The "car" screen: round, the car in the middle with clear room above/below
+   for status & lamp strip; landscape, a recessed car bay card on the left and
+   a two-column GT status card on the right. */
 
 void carScreenBuild(CarScreenView &v, lv_obj_t *parent, int w, int h, const CarGeom &g) {
     const bool wide = w > h * 1.4f;
     CarGeom gg = g;
-    gg.pathM = 1.5f;
-    const float ppm = wide ? (h - 16) / (CAR_LEN + 3.0f) : 22.0f;
-    const int cx = wide ? 150 : w / 2;
-    const int mid = wide ? h / 2 : h / 2 - 4;
-    const int axleY = (int)lroundf(mid + (CAR_LEN / 2 - CAR_RO) * ppm);
-    carBuild(v.car, parent, cx, axleY, ppm, wide ? 4 : 42, h - 4, gg);
+    gg.pathM = 1.6f;
+    v.car.showHud = true;
     if (wide) {
-        // Two labels, a line each, not ten: the cluster's LVGL heap is the
-        // tight one. Captions above the values, both 46 px apart.
+        wideHeader(parent, "VEHICLE");
+        v.car.bayCard = true;
+        v.car.bayX = 12; v.car.bayY = 38; v.car.bayW = 228; v.car.bayH = 214;
+        const float ppm = 27.5f;
+        const int cx = 126, mid = 145;
+        const int axleY = (int)lroundf(mid + (CAR_LEN / 2 - CAR_RO) * ppm);
+        carBuild(v.car, parent, cx, axleY, ppm, 44, 246, gg);
+
+        // Right-side 5-row GT status panel: 1 card object + 2 labels total.
+        panelCard(parent, 248, 38, 220, 214, 5);
         lv_obj_t *cap = label(parent, "DOORS\nBOOT\nBONNET\nLIGHTS\nHANDBRAKE", &lv_font_montserrat_12,
-                              UI_MUTED, LV_ALIGN_TOP_LEFT, 300, 28);
-        lv_obj_set_style_text_line_space(cap, 46 - 14, 0);
-        v.vals = label(parent, "", &lv_font_montserrat_20, UI_TEXT_DIM, LV_ALIGN_TOP_LEFT, 300, 44);
-        lv_obj_set_style_text_line_space(v.vals, 46 - 22, 0);
+                              UI_MUTED, LV_ALIGN_TOP_LEFT, 264, 52);
+        lv_obj_set_style_text_letter_space(cap, 1, 0);
+        lv_obj_set_style_text_line_space(cap, 43 - 14, 0);
+
+        v.vals = label(parent, "", &lv_font_montserrat_20, UI_TEXT_DIM, LV_ALIGN_TOP_RIGHT, -26, 48);
+        lv_obj_set_style_text_align(v.vals, LV_TEXT_ALIGN_RIGHT, 0);
+        lv_obj_set_style_text_line_space(v.vals, 43 - 22, 0);
         lv_label_set_recolor(v.vals, true);
     } else {
-        // At the top: the lamp strip has the bottom of the glass.
-        v.status = label(parent, "", &lv_font_montserrat_14, UI_MUTED, LV_ALIGN_TOP_MID, 0, 18);
+        // Round 240x240: status at y=25 (wide enough chord not to clip) and
+        // bottom=180 (clean gap above the bottom warning-lamp pill at y=185).
+        v.car.bayX = 0; v.car.bayY = 38; v.car.bayW = w; v.car.bayH = 148;
+        const float ppm = 19.5f;
+        const int cx = w / 2, mid = 110;
+        const int axleY = (int)lroundf(mid + (CAR_LEN / 2 - CAR_RO) * ppm);
+        carBuild(v.car, parent, cx, axleY, ppm, 42, 180, gg);
+        v.status = label(parent, "", &lv_font_montserrat_14, UI_MUTED, LV_ALIGN_TOP_MID, 0, 25);
     }
 }
 
@@ -443,7 +958,6 @@ static void setTextColor(lv_obj_t *l, uint32_t &last, uint32_t rgb) {
 void carScreenUpdate(CarScreenView &v, const CarState &s) {
     carUpdate(v.car, s);
     static const char *const DOOR[4] = {"FL", "FR", "RL", "RR"};
-    // Which doors are open, in words.
     char doors[24] = "";
     int open = 0, known = 0;
     for (int i = 0; i < 4; i++) {
@@ -472,8 +986,16 @@ void carScreenUpdate(CarScreenView &v, const CarState &s) {
             strlcpy(t, "NO DOOR DATA", sizeof t);
             c = UI_DIM;
         }
+        // Step down to 12px on longer status strings so the round bezel never clips them.
+        const uint8_t small = strlen(t) > 15 ? 1 : 0;
+        if (small != v.lastFontSmall) {
+            v.lastFontSmall = small;
+            lv_obj_set_style_text_font(v.status, small ? &lv_font_montserrat_12 : &lv_font_montserrat_14, 0);
+            lv_obj_align(v.status, LV_ALIGN_TOP_MID, 0, small ? 26 : 24);
+        }
         setText(v.status, v.lastStatus, sizeof v.lastStatus, t);
         setTextColor(v.status, v.lastStatusRgb, c);
+        lv_obj_align(v.status, LV_ALIGN_TOP_MID, 0, small ? 26 : 24);
     }
     if (v.vals) {
         const int8_t st[5] = {anyDoor, s.boot, s.bonnet, s.lights, s.handbrake};
@@ -491,24 +1013,21 @@ void carScreenUpdate(CarScreenView &v, const CarState &s) {
             strlcat(all, line, sizeof all);
         }
         setText(v.vals, v.lastVals, sizeof v.lastVals, all);
+        lv_obj_align(v.vals, LV_ALIGN_TOP_RIGHT, -26, 48);
     }
 }
 
 /* ═════════════════════════════ parking screen ════════════════════════════ */
 
-/** The spokes' places on the wheel, clockwise from twelve o'clock [deg]; the
- *  last is the stripe at the top of the rim. */
 static const float SPOKE_AT[4] = { -90, 90, 180, 0 };
 
-/** Put line @p i of the wheel at its place with the wheel turned @p deg. */
 static void parkLine(ParkView &v, int i, float deg) {
-    const float a = (SPOKE_AT[i] - deg) * 0.017453293f;          // to radians
+    const float a = (SPOKE_AT[i] - deg) * 0.017453293f;
     const bool stripe = i == 3;
     const float r0 = stripe ? v.r - 16 : v.hub, r1 = stripe ? v.r + 2 : v.r - 4;
     const float s = sinf(a), c = cosf(a);
     const int x0 = (int)lroundf(v.cx + r0 * s), y0 = (int)lroundf(v.cy - r0 * c);
     const int x1 = (int)lroundf(v.cx + r1 * s), y1 = (int)lroundf(v.cy - r1 * c);
-    // The object spans only the line, so a turn redraws only around it.
     const int pad = 6, ox = (x0 < x1 ? x0 : x1) - pad, oy = (y0 < y1 ? y0 : y1) - pad;
     lv_point_t *p = v.pts + 2 * i;
     p[0].x = (lv_coord_t)(x0 - ox); p[0].y = (lv_coord_t)(y0 - oy);
@@ -522,38 +1041,44 @@ void parkBuild(ParkView &v, lv_obj_t *parent, int w, int h, float steerMax, floa
     v.steerMax = steerMax >= 30 ? steerMax : 540;
     v.straight = straightDeg >= 0 ? straightDeg : 10;
     const bool wide = w > h * 1.4f;
+    if (wide) wideHeader(parent, "PARKING");
     if (pathView) {
-        // The car from above and its path where the wheel would be; the angle
-        // to its left (round) or right (landscape), as in the wheel view.
         v.pathView = true;
-        const float ppm = wide ? (h - 16) / (CAR_LEN + 4.0f) : 20.0f;
-        const int cx = wide ? (h - 48) / 2 + 40 : w / 2 + 12;
-        const int axleY = (int)lroundf(h / 2 + (CAR_LEN / 2 - CAR_RO) * ppm);
-        carBuild(v.car, parent, cx, axleY, ppm, 8, h - 8, g);
-        v.rim = v.car.body;                       // built: parkUpdate's guard
         if (wide) {
-            const int x = cx + (h - 48) / 2 + 36;
-            label(parent, "STEERING", &lv_font_montserrat_12, UI_MUTED, LV_ALIGN_TOP_LEFT, x, h / 2 - 78);
-            v.value = label(parent, "--", &lv_font_montserrat_48, UI_TEXT, LV_ALIGN_TOP_LEFT, x, h / 2 - 60);
-            v.word  = label(parent, "", &lv_font_montserrat_20, UI_MUTED, LV_ALIGN_TOP_LEFT, x, h / 2 + 2);
+            v.car.bayCard = true;
+            v.car.bayX = 12; v.car.bayY = 38; v.car.bayW = 240; v.car.bayH = 214;
+            const float ppm = 25.0f;
+            const int cx = 132, mid = 136;
+            const int axleY = (int)lroundf(mid + (CAR_LEN / 2 - CAR_RO) * ppm);
+            carBuild(v.car, parent, cx, axleY, ppm, 44, 246, g);
+            v.rim = v.car.body;
+            panelCard(parent, 260, 38, 208, 214, 1);
+            const int x = 278;
+            lv_obj_t *cp = label(parent, "STEERING", &lv_font_montserrat_12, UI_MUTED, LV_ALIGN_TOP_LEFT, x, 64);
+            lv_obj_set_style_text_letter_space(cp, 1, 0);
+            v.value = label(parent, "--", &lv_font_montserrat_48, UI_TEXT, LV_ALIGN_TOP_LEFT, x, 86);
+            v.word  = label(parent, "", &lv_font_montserrat_20, UI_MUTED, LV_ALIGN_TOP_LEFT, x, 150);
         } else {
-            v.value = label(parent, "--", &lv_font_montserrat_28, UI_TEXT, LV_ALIGN_TOP_LEFT, 14, h / 2 - 26);
-            v.word  = label(parent, "", &lv_font_montserrat_12, UI_MUTED, LV_ALIGN_TOP_LEFT, 14, h / 2 + 8);
+            v.car.bayX = 0; v.car.bayY = 26; v.car.bayW = w; v.car.bayH = 188;
+            const float ppm = 19.5f;
+            const int cx = w / 2 + 22, mid = 108;
+            const int axleY = (int)lroundf(mid + (CAR_LEN / 2 - CAR_RO) * ppm);
+            carBuild(v.car, parent, cx, axleY, ppm, 32, 208, g);
+            v.rim = v.car.body;
+            v.value = label(parent, "--", &lv_font_montserrat_28, UI_TEXT, LV_ALIGN_TOP_LEFT, 16, h / 2 - 28);
+            v.word  = label(parent, "", &lv_font_montserrat_12, UI_MUTED, LV_ALIGN_TOP_LEFT, 16, h / 2 + 6);
         }
         v.lastOk = true;
         parkUpdate(v, 0, false);
         return;
     }
-    // Round: the wheel in the middle, the angle in it, the arc round it with
-    // its gap at the bottom for the word. Landscape: wheel and arc on the
-    // left, the angle and the word to their right.
-    const int R = wide ? (h - 48) / 2 : (int)(w * 0.45f);     // the arc
-    v.cx = wide ? R + 40 : w / 2;
-    v.cy = wide ? h / 2 + 4 : h / 2 - 6;
+
+    const int R = wide ? 98 : (int)(w * 0.45f);
+    v.cx = wide ? 130 : w / 2;
+    v.cy = wide ? 145 : h / 2 - 6;
     v.r  = wide ? (int)(R * 0.70f) : (int)(R * 0.69f);
     v.hub = wide ? 16 : 44;
 
-    // From straight ahead (the top) to full lock either way: the arc's ends.
     v.lock = lv_arc_create(parent);
     lv_obj_remove_style(v.lock, nullptr, LV_PART_KNOB);
     lv_obj_clear_flag(v.lock, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
@@ -573,7 +1098,6 @@ void parkBuild(ParkView &v, lv_obj_t *parent, int w, int h, float steerMax, floa
     lv_obj_set_style_pad_all(v.lock, 0, 0);
     lv_obj_set_style_bg_opa(v.lock, LV_OPA_TRANSP, 0);
 
-    // The wheel: its rim, three spokes and the stripe at its top.
     v.rim = shape(parent, 2 * v.r, 2 * v.r);
     lv_obj_set_pos(v.rim, v.cx - v.r, v.cy - v.r);
     lv_obj_set_style_radius(v.rim, LV_RADIUS_CIRCLE, 0);
@@ -587,7 +1111,7 @@ void parkBuild(ParkView &v, lv_obj_t *parent, int w, int h, float steerMax, floa
         lv_obj_set_style_bg_color(hub, lv_color_hex(UI_LINE), 0);
         lv_obj_set_style_bg_opa(hub, LV_OPA_COVER, 0);
     }
-    v.pts = (lv_point_t *)lv_mem_alloc(sizeof(lv_point_t) * 8);   // for good, as the screen
+    v.pts = (lv_point_t *)lv_mem_alloc(sizeof(lv_point_t) * 8);
     if (v.pts) memset(v.pts, 0, sizeof(lv_point_t) * 8);
     for (int i = 0; i < 4; i++) {
         lv_obj_t *l = lv_line_create(parent);
@@ -600,16 +1124,18 @@ void parkBuild(ParkView &v, lv_obj_t *parent, int w, int h, float steerMax, floa
     }
 
     if (wide) {
-        const int x = v.cx + R + 36;
-        label(parent, "STEERING", &lv_font_montserrat_12, UI_MUTED, LV_ALIGN_TOP_LEFT, x, h / 2 - 78);
-        v.value = label(parent, "--", &lv_font_montserrat_48, UI_TEXT, LV_ALIGN_TOP_LEFT, x, h / 2 - 60);
-        v.word  = label(parent, "", &lv_font_montserrat_20, UI_MUTED, LV_ALIGN_TOP_LEFT, x, h / 2 + 2);
+        panelCard(parent, 256, 38, 212, 214, 1);
+        const int x = 274;
+        lv_obj_t *cp = label(parent, "STEERING", &lv_font_montserrat_12, UI_MUTED, LV_ALIGN_TOP_LEFT, x, 56);
+        lv_obj_set_style_text_letter_space(cp, 1, 0);
+        v.value = label(parent, "--", &lv_font_montserrat_48, UI_TEXT, LV_ALIGN_TOP_LEFT, x, 78);
+        v.word  = label(parent, "", &lv_font_montserrat_20, UI_MUTED, LV_ALIGN_TOP_LEFT, x, 142);
         char t[24];
         snprintf(t, sizeof t, "LOCK %d\xC2\xB0 EACH WAY", (int)lim);
-        label(parent, t, &lv_font_montserrat_12, UI_DIM, LV_ALIGN_TOP_LEFT, x, h / 2 + 40);
+        label(parent, t, &lv_font_montserrat_12, UI_DIM, LV_ALIGN_TOP_LEFT, x, 198);
     } else {
         v.value = label(parent, "--", &lv_font_montserrat_32, UI_TEXT, LV_ALIGN_CENTER, 0, v.cy - h / 2 - 2);
-        v.word  = label(parent, "", &lv_font_montserrat_14, UI_MUTED, LV_ALIGN_TOP_MID, 0, v.cy + R - 12);
+        v.word  = label(parent, "", &lv_font_montserrat_14, UI_MUTED, LV_ALIGN_TOP_MID, 0, v.cy + R - 18);
     }
     v.lastOk = true;
     parkUpdate(v, 0, false);
@@ -662,7 +1188,10 @@ void parkUpdate(ParkView &v, float deg, bool ok, const CarState *car) {
         lv_obj_set_style_text_color(v.value, lv_color_hex(side ? UI_TEXT : UI_OK), 0);
         if (v.line[3]) lv_obj_set_style_line_color(v.line[3], lv_color_hex(c), 0);
         if (v.lock) lv_obj_set_style_arc_color(v.lock, lv_color_hex(c), LV_PART_INDICATOR);
+        v.car.pathRgb = c;
+        if (v.car.pts) reinterpret_cast<CarPtsAndSnap *>(v.car.pts)->snap.pathRgb = c;
         for (lv_obj_t *p : v.car.path)
             if (p) lv_obj_set_style_line_color(p, lv_color_hex(c), 0);
+        if (v.car.canvas) lv_obj_invalidate(v.car.canvas);
     }
 }

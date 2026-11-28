@@ -726,8 +726,8 @@ when it does not (`lamp_hazard_switch`).
   tach, the coolant gauge); a launch (standing, over 2500 rpm) brings the
   timers, hard braking (-0.7 g) the G-meter; boost, timing, fine knock,
   throttle, the temperatures and AFR on quads, a boost trend; only its AP
-  name in network (Telemetry-Gauge-Race). `round_layout_daily` and
-  `round_layout_race` boot each (LVGL heap: daily 46.1, race 37.2 of 56 KB)
+  name in network (Telemetry-Gauge-Race). `layout_daily` and
+  `layout_race` boot each (LVGL heap: daily 46.1, race 37.2 of 56 KB)
   and drive its rules.
 - **Backlight** (screens): `global.brightness_day` and `brightness_night`, in
   percent, held to 2-100 (never quite off: the screen is how its settings are

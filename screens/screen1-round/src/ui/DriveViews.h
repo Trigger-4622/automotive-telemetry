@@ -77,6 +77,7 @@ struct CarState {
     bool   angleOk = false;
     float  angle = 0;                   /**< Steering wheel [deg], + left.      */
     bool   reverse = false;             /**< The path goes back, not ahead.     */
+    char   gear = 0;                    /**< 'P' 'R' 'N' 'D' 'M' or '1'-'9'.    */
 };
 
 /** @brief The car's measures for the path: from the layout. */
@@ -91,31 +92,40 @@ struct CarGeom {
 static constexpr int CAR_PATH_PTS = 12;
 
 /**
- * @brief The car seen from above, front up: the body, the doors (swung out in
- *        amber when open), boot and bonnet, the indicators at the corners, the
- *        headlights, the front wheels turned by the steering, and the path the
- *        car's corners will take - back from the rear bumper in reverse, ahead
- *        from the front one otherwise.
+ * @brief The car seen from above, front up: sculpted chassis, glasshouse and
+ *        mirrors, the doors (swung out in amber with a swing sector when open),
+ *        boot and bonnet, the indicators at the corners, the headlights (with
+ *        forward beam cones) and tail lamps, the front wheels turned by the
+ *        steering, and the dynamic trajectory ladder - back from the rear
+ *        bumper in reverse, ahead from the front one otherwise.
  *
- * The path is the single-track model: the road wheels turned by the steering
- * angle over the steering ratio, about a centre on the rear axle's line.
+ * All detailed chassis/glasshouse/wheel/beam/ladder geometry renders inside a
+ * single custom draw callback on @c canvas so the illustration costs fewer
+ * LVGL heap objects than a plain box.
  */
 struct CarView {
-    lv_obj_t  *body = nullptr, *cabin = nullptr;
+    lv_obj_t  *canvas = nullptr;    /**< Custom-drawn bay, silhouette & beams.    */
+    lv_obj_t  *body = nullptr;      /**< Chassis bounds box (kept for geometry).  */
     lv_obj_t  *side[6] = {};        /**< Doors FL FR RL RR, boot, bonnet (lines). */
-    lv_obj_t  *wheel[4] = {};       /**< Front two lines (they turn), rear two.   */
     lv_obj_t  *corner[4] = {};      /**< Indicator lamps FL FR RL RR.             */
     lv_obj_t  *head[2] = {};        /**< Headlights.                              */
-    lv_obj_t  *path[2] = {};
-    lv_point_t *pts = nullptr;      /**< Ends of every line (LVGL keeps them).    */
+    lv_obj_t  *path[2] = {};        /**< Outer corner trajectory rails.           */
+    lv_point_t *pts = nullptr;      /**< Ends of side + path lines.               */
     CarGeom    g;
     float      ppm = 20;            /**< Pixels a metre.                          */
     int        cx = 0, axleY = 0;   /**< Centre line and rear axle, in the parent. */
     int        top = 0, bottom = 0; /**< The room the path may use.               */
+    int        bayX = 0, bayY = 0, bayW = 0, bayH = 0;
+    bool       bayCard = false;     /**< Draw a rounded GT card behind the bay.   */
+    bool       showHud = false;     /**< Draw subtle gear & angle HUD in the bay. */
+    uint32_t   pathRgb = 0;         /**< Colour of trajectory rungs.              */
     int16_t    lastDeg = INT16_MIN;
     int8_t     lastDir = 0;         /**< -1 back, 1 ahead, 0 no path shown.       */
+    bool       lastAngleOk = false;
     int8_t     lastSide[6] = {9, 9, 9, 9, 9, 9};
     uint8_t    lastLamps = 0xFF;
+    int8_t     lastHandbrake = -2;
+    char       lastGear = -1;
 };
 
 /** @brief Build the car in @p parent, centred on @p cx, its rear axle at
@@ -134,6 +144,7 @@ struct CarScreenView {
     char      lastStatus[40] = "";
     char      lastVals[160] = "";
     uint32_t  lastStatusRgb = 0;
+    uint8_t   lastFontSmall = 2;
 };
 void carScreenBuild(CarScreenView &v, lv_obj_t *parent, int w, int h, const CarGeom &g);
 void carScreenUpdate(CarScreenView &v, const CarState &s);
