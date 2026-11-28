@@ -220,16 +220,17 @@
       "label": "PERF"
     },
     {
-      "_doc": "SCREEN 10 — Parking: the steering wheel as it is turned, an arc from straight ahead to full lock (steer_max either way) and STRAIGHT in green within straight_deg of the centre (the master's steering angle, 0x1006, positive to the left). Like any screen it can come up by itself: show_when lists conditions that must all hold (a gear, or a metric_id with op > < >= <= == != and a value); back_after_s after they stop holding it goes back to the screen before, or at once when one of back_now_when holds. Here: in reverse, back 10 s after it or at once above 15 km/h. A swipe meanwhile keeps the screen you chose.",
+      "_doc": "SCREEN 10 — Parking: the steering wheel as it is turned, an arc from straight ahead to full lock (steer_max either way) and STRAIGHT in green within straight_deg of the centre (the master's steering angle, 0x1006, positive to the left). Like any screen it can come up by itself: show_when lists conditions (match 'all' by default, or 'any'); hold_ms (default 250) ignores brief shifter pass-throughs; max_s (0 = while true) caps static states; back_after_s returns after they stop holding, or at once when one of back_now_when holds (here: shifting to P or driving above 15 km/h). A swipe meanwhile keeps the screen you chose.",
       "id": "park",
       "type": "park",
       "label": "PARK",
       "metric_id": "0x1006",
       "steer_max": 540,
       "straight_deg": 10,
+      "hold_ms": 250,
       "show_when": [ { "gear": "R" } ],
       "back_after_s": 10,
-      "back_now_when": [ { "metric_id": "0x010D", "op": ">", "value": 15 } ]
+      "back_now_when": [ { "gear": "P" }, { "metric_id": "0x010D", "op": ">", "value": 15 } ]
     },
     {
       "_doc": "SCREEN 11 — Diagnostics: link rate, drops, heap, uptime and the live GPIO scan for identifying the side button.",

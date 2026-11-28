@@ -1789,6 +1789,65 @@ SCENARIO(auto_screen_conditions) {
     for (auto &l : host::logs) CHECK(l[0] != 'E', "error logged: %s", l.c_str());
 }
 
+/* What keeps the rules from nagging: a condition must hold hold_ms before
+ * its screen comes up (a one-sample spike does nothing); max_s gives the
+ * driver's screen back while the condition still holds, and it does not
+ * return until the condition has been clear CLEAR_MS; a swipe likewise, so a
+ * flicker of the condition right after a swipe is not a new event. */
+SCENARIO(auto_screen_hold_and_cap) {
+    JsonDocument d = noAutoScreens();
+    ruleOn(d, "gmeter", R"({"show_when":[{"metric_id":"0x010D","op":">","value":100}],"hold_ms":400,
+                            "max_s":3,"back_after_s":0})");
+    engineOn();
+    car.set(METRIC_ID_GEAR_LEVER, 'D');
+    car.set(METRIC_ID_SPEED, 80);
+    boot(d);
+    const int start = 1, g = screenOf("gmeter");
+    gotoScreen(start);
+
+    car.set(METRIC_ID_SPEED, 110);                         // a 200 ms spike: under hold_ms
+    run(200);
+    car.set(METRIC_ID_SPEED, 80);
+    run(800);
+    CHECK((int)UI._active == start, "a 200 ms spike brought up %zu", UI._active);
+
+    car.set(METRIC_ID_SPEED, 110);
+    run(300);
+    CHECK((int)UI._active == start, "up before its hold_ms 400");
+    run(300);
+    CHECK((int)UI._active == g, "held 600 ms: on %zu, want the G-meter %d", UI._active, g);
+    run(3200);
+    CHECK((int)UI._active == start, "max_s 3: still on %zu with the speed held", UI._active);
+    run(5000);
+    CHECK((int)UI._active == start, "max_s: came back while still above 100 (%zu)", UI._active);
+    car.set(METRIC_ID_SPEED, 80);                          // clear under CLEAR_MS: still done
+    run(500);
+    car.set(METRIC_ID_SPEED, 110);
+    run(1000);
+    CHECK((int)UI._active == start, "max_s: a 500 ms dip re-armed it (%zu)", UI._active);
+    car.set(METRIC_ID_SPEED, 80);                          // clear for longer: armed again
+    run(1500);
+    car.set(METRIC_ID_SPEED, 110);
+    run(800);
+    CHECK((int)UI._active == g, "clear 1.5 s then over 100 again: on %zu, want the G-meter", UI._active);
+
+    UI.nextScreen();                                       // the driver swipes away
+    run(400);
+    const size_t chosen = UI._active;
+    CHECK((int)chosen != g, "the swipe did not move");
+    car.set(METRIC_ID_SPEED, 80);
+    run(400);
+    car.set(METRIC_ID_SPEED, 110);
+    run(1500);
+    CHECK(UI._active == chosen, "a flicker after the swipe brought it back: %zu", UI._active);
+    car.set(METRIC_ID_SPEED, 80);
+    run(1500);
+    car.set(METRIC_ID_SPEED, 110);
+    run(800);
+    CHECK((int)UI._active == g, "after a real clear: on %zu, want the G-meter", UI._active);
+    for (auto &l : host::logs) CHECK(l[0] != 'E', "error logged: %s", l.c_str());
+}
+
 /* A version 4 layout (this firmware's first parking screen): its switch
  * becomes the rule it stood for, or nothing where it was off; the key goes. */
 SCENARIO(migrate_v4_layout) {
@@ -2088,7 +2147,7 @@ SCENARIO(layout_upload_keeps_network) {
           std::string(n["ap_ssid"] | "") == "Telemetry-Gauge-Race", "a file with no network block changes none of it");
 }
 
-/** A layout file of screens/screen1-round/layouts/. */
+/** A layout file of this board's layouts/ (screens/<board>/layouts/). */
 static bool layoutFile(const char *name, JsonDocument &d) {
     const std::string s = readFile(env("PROJECT_DIR") + "/layouts/" + name);
     return !s.empty() && !deserializeJson(d, s);
@@ -2108,15 +2167,16 @@ static void layoutBoots(const char *name, JsonDocument &d) {
     for (auto &l : host::logs) CHECK(l[0] != 'E' && l[0] != 'W', "%s: %s", name, l.c_str());
 }
 
-/* The two round-screen layouts (layouts/daily.json, layouts/race.json), one a
+/* Each board's two layouts (layouts/daily.json, layouts/race.json), one a
  * scenario: each boots within the LVGL heap with nothing to warn about, and
  * its rules do what its note says. The daily one: the car from above only
- * when parking - in P with its doors, in R with its path - and neither in the
- * swipe order. The race one (below): no watchdog card ever, RPM and coolant
- * over on the lamp strip and bringing their screens up, the timers at a
- * launch, the G-meter braking. */
-SCENARIO(round_layout_daily) {
-    if (!ROUND) { printf("      (round-screen layouts: nothing to check on this board)\n"); return; }
+ * when it helps - in R with its path (held 300 ms, so passing through R on
+ * the gate shows nothing), in P or with a door open (match "any", gone by
+ * itself after 8 s so idling in Park never traps the screen; a door opening
+ * later brings it back) - and neither in the swipe order. The race one
+ * (below): no watchdog card ever, RPM and coolant over on the lamp strip and
+ * bringing their screens up, the timers at a launch, the G-meter braking. */
+SCENARIO(layout_daily) {
     JsonDocument d;
     CHECK(layoutFile("daily.json", d), "layouts/daily.json does not read");
     engineOn();
@@ -2131,10 +2191,33 @@ SCENARIO(round_layout_daily) {
     }
     gotoScreen(0);
     shot("daily_dash");
+
+    // D - R - D through the gate in 120 ms: nothing comes up.
+    car.set(METRIC_ID_GEAR_LEVER, 'R');
+    run(120);
+    car.set(METRIC_ID_GEAR_LEVER, 'D');
+    run(800);
+    CHECK((int)UI._active == 0, "daily: passing through R flashed screen %zu", UI._active);
+
     car.set(METRIC_ID_GEAR_LEVER, 'P');
     run(800);
     CHECK((int)UI._active == parked, "daily: in P on %zu, want the car %d", UI._active, parked);
     shot("daily_parked");
+    run(8000);                                             // still in P: it goes by itself
+    CHECK((int)UI._active == 0, "daily: 8.8 s in P, still on %zu, want the dash", UI._active);
+    run(5000);
+    CHECK((int)UI._active == 0, "daily: idling in P brought the car back (%zu)", UI._active);
+
+    car.set(METRIC_ID_DOOR_FL, 1);                         // a door opens, still in P: back
+    run(800);
+    CHECK((int)UI._active == parked, "daily: door open in P on %zu, want the car %d", UI._active, parked);
+    shot("daily_door_open");
+    car.set(METRIC_ID_DOOR_FL, 0);
+    run(1000);
+    CHECK((int)UI._active == parked, "daily: left before its 2 s after the door shut");
+    run(1500);
+    CHECK((int)UI._active == 0, "daily: door shut 2.5 s, on %zu, want the dash", UI._active);
+
     car.set(METRIC_ID_GEAR_LEVER, 'R');
     car.set(METRIC_ID_STEERING_ANGLE, 120);
     run(800);
@@ -2145,10 +2228,10 @@ SCENARIO(round_layout_daily) {
     car.set(METRIC_ID_SPEED, 20);
     run(1500);
     CHECK((int)UI._active == 0, "daily: driving off, on %zu, want the dash", UI._active);
+    for (auto &l : host::logs) CHECK(l[0] != 'E', "daily: error logged: %s", l.c_str());
 }
 
-SCENARIO(round_layout_race) {
-    if (!ROUND) { printf("      (round-screen layouts: nothing to check on this board)\n"); return; }
+SCENARIO(layout_race) {
     JsonDocument r;
     CHECK(layoutFile("race.json", r), "layouts/race.json does not read");
     engineOn();
@@ -2190,6 +2273,18 @@ SCENARIO(round_layout_race) {
     run(800);
     CHECK((int)UI._active == screenOf("gmeter"), "race: hard braking, on %zu, want the G-meter", UI._active);
     shot("race_braking");
+    car.set(METRIC_ID_LON_ACCEL, 0.3f);                    // back on the throttle: back at once
+    run(600);
+    CHECK((int)UI._active == 0, "race: off the brakes, on %zu, want the dash", UI._active);
+
+    // Running hot for good: the gauge comes up, then gives the dash back
+    // after max_s 15 while ENGINE HOT stays lit on the strip.
+    car.set(METRIC_ID_COOLANT_TEMP, 109);
+    run(1500);
+    CHECK((int)UI._active == screenOf("arc_gauge"), "race: hot again, on %zu, want the coolant gauge", UI._active);
+    run(15000);
+    CHECK((int)UI._active == 0 && lampOn("coolant_hot"), "race: 15 s hot, on %zu, want the dash with the lamp lit",
+          UI._active);
 }
 
 /* ─────────────────────────────── main ──────────────────────────────────── */

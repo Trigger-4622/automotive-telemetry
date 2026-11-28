@@ -573,12 +573,16 @@ function cleanLayout(l){
   }
   return n;
 }
-/* A screen that comes up by itself (AutoScreen.cpp): when all of show_when
-   holds; back to the screen before back_after_s after, or at once when one
-   of back_now_when holds. A condition is {gear} or {metric_id, op, value}. */
+/* A screen that comes up by itself (AutoScreen.cpp): when all (match "all")
+   or any (match "any") of show_when has held hold_ms; back to the screen
+   before back_after_s after they stop, after max_s up at most (0 = no cap),
+   or at once when one of back_now_when holds. A condition is {gear} or
+   {metric_id, op, value}. */
 const COND_OPS=[['>','above'],['<','below'],['>=','at least'],['<=','at most'],['==','equal to'],['!=','not']];
 const GEARS=['P','R','N','D','M','1','2','3','4','5','6','7','8','9'];
 const BACK_AFTER=10;
+const HOLD_MS=250, MAX_SHOW=0;
+const MATCH_MODES=[['all','every condition holds'],['any','any one condition holds']];
 /* @core-end */
 
 let layout=null, sel=0, cellSel=0, partSel='', curTab='screens', pollTok=0,
@@ -1176,21 +1180,32 @@ function popupFieldForScreen(s){
       nothing is just drawn on top while you are on this screen.</span>
     </label></fieldset>`;
 }
-/* Show this screen by itself: its conditions (all must hold), the wait
-   before going back, and what ends the wait at once. */
+/* Show this screen by itself: its conditions (all or any), how long they
+   must hold first, the cap on how long it stays, the wait before going
+   back, and what ends the wait at once. */
 function autoHtml(s){
   const w=Array.isArray(s.show_when)?s.show_when:[];
   let h=`<fieldset><legend>Show this screen by itself</legend>
-    <p class="hint">When every condition holds, the display changes to this screen; when they stop holding it
-    goes back to the screen before, after the wait. A swipe meanwhile keeps the screen you chose. A value the
-    display has not got holds no condition. Gear counts the reverse switch, the lever's letter and the gear
-    number; <b>equal to</b> compares whole numbers.</p>
+    <p class="hint">When the conditions hold &mdash; every one, or any one &mdash; for the hold time, the display
+    changes to this screen; when they stop holding it goes back to the screen before, after the wait. A swipe
+    meanwhile keeps the screen you chose, and the screen waits for its conditions to clear for a second before it
+    may come back. A value the display has not got holds no condition. Gear counts the reverse switch, the lever's
+    letter and the gear number; <b>equal to</b> compares whole numbers.</p>
     ${condRows('show_when',w)}
     <div class="btnrow"><button class="b" onclick="condAdd('show_when')">Add a condition</button></div>`;
   if(w.length)h+=`<label class="f wide"><input type="checkbox" ${s.swipe===false?'checked':''}
       onchange="swipeOnly(this.checked)"> Only by itself: left out of the swipe order and the page dots</label>
-    <div class="grid2">${fld('Go back after (s)',inp('back_after_s',s.back_after_s??'','number',
+    <div class="grid2">${fld('Comes up when',`<select onchange="setMatch(this.value)">${MATCH_MODES.map(([m,t])=>
+        `<option value="${m}" ${(s.match||'all')===m?'selected':''}>${t}</option>`).join('')}</select>`)}
+      ${fld('Must hold for (ms)',inp('hold_ms',s.hold_ms??'','number',
+      `data-num="1" min="0" max="10000" step="50" placeholder="${HOLD_MS}"`))}
+      ${fld('Auto-hide after (s, 0 = while they hold)',inp('max_s',s.max_s??'','number',
+      `data-num="1" min="0" max="3600" step="any" placeholder="${MAX_SHOW}"`))}
+      ${fld('Go back after (s)',inp('back_after_s',s.back_after_s??'','number',
       `data-num="1" min="0" step="any" placeholder="${BACK_AFTER}"`))}</div>
+    <p class="hint">A hold time keeps a pass through R on the gate, or a one-sample spike, from flashing the screen.
+    Auto-hide gives your screen back while a lasting state (like sitting in P) still holds; with <b>any one</b>, a
+    condition that comes to hold afterwards (a door opening) brings it up again.</p>
     <p class="hint">Go back at once, without the wait, when any of these holds:</p>
     ${condRows('back_now_when',Array.isArray(s.back_now_when)?s.back_now_when:[])}
     <div class="btnrow"><button class="b" onclick="condAdd('back_now_when')">Add</button></div>`;
@@ -1219,6 +1234,11 @@ function swipeOnly(on){
   const s=scr();if(on)s.swipe=false;else delete s.swipe;
   renderList();draw();
 }
+/* "match": "any" - one condition is enough; "all" is the default, left out. */
+function setMatch(m){
+  const s=scr();if(m==='any')s.match='any';else delete s.match;
+  renderList();draw();
+}
 function condAdd(k){
   const s=scr();if(!Array.isArray(s[k]))s[k]=[];
   s[k].push(k==='show_when'&&!s[k].length?{gear:'R'}:{metric_id:'0x010D',op:'>',value:k==='show_when'?100:15});
@@ -1228,7 +1248,8 @@ function condDel(k,i){
   const s=scr();if(!Array.isArray(s[k]))return;
   s[k].splice(i,1);
   if(k==='show_when'&&!s[k].length)delete s.swipe;      // no rule: back in the swipe order
-  if(!s[k].length){delete s[k];if(k==='show_when'){delete s.back_after_s;delete s.back_now_when;}}
+  if(!s[k].length){delete s[k];if(k==='show_when'){delete s.back_after_s;delete s.back_now_when;
+    delete s.match;delete s.hold_ms;delete s.max_s;}}
   renderEditor();
 }
 function condWhat(k,i,v){scr()[k][i]=v==='gear'?{gear:'R'}:{metric_id:v,op:'>',value:0};renderEditor();}
@@ -1643,31 +1664,68 @@ function drawLamp(x,name,color,px,py){
   }
   if(im.complete&&im.naturalWidth)x.drawImage(im,px,py,24,24);
 }
-/* The car from above (DriveViews.cpp carBuild): front up, its rear axle at
-   (cx,ay), ppm pixels a metre; the front wheels and the path from steering
-   angle a (+ left), back in reverse. The Legacy BM's measures. */
+/* The car from above (DriveViews.cpp carCanvasDrawCb): front up, its rear axle
+   at (cx,ay), ppm pixels a metre; sculpted GT fuselage, wheel wells, steerable
+   front tyres, glasshouse, radar arcs, trajectory ladder and HUD. */
 function pvCar(x,s,cx,ay,ppm,a,rev,room){
-  const W=1.78,LEN=4.735,RO=1.035,TR=1.53,F=LEN-RO,wb=(s.wheelbase_mm||2750)/1000,ratio=s.steer_ratio||15;
+  const W=1.78,LEN=4.735,RO=1.035,F=LEN-RO,wb=(s.wheelbase_mm||2750)/1000,ratio=s.steer_ratio||15;
   const X=v=>cx+v*ppm,Y=v=>ay-v*ppm,rr=(X0,Y0,w,h,r)=>{x.beginPath();if(x.roundRect)x.roundRect(X0,Y0,w,h,r);else x.rect(X0,Y0,w,h);};
-  x.fillStyle='#0A1016';x.strokeStyle='#9AA7B0';x.lineWidth=2;rr(X(-W/2),Y(F),W*ppm,LEN*ppm,0.35*ppm);x.fill();x.stroke();
-  x.strokeStyle='#2A3A44';x.lineWidth=1;rr(X(-W/2+0.18),Y(0.86*wb),(W-0.36)*ppm,0.84*wb*ppm,0.25*ppm);x.stroke();
-  x.fillStyle='#5A6870';[-1,1].forEach(k=>x.fillRect(X(k*TR/2)-0.1*ppm,Y(0.31),0.2*ppm,0.62*ppm));
-  const road=a/ratio*Math.PI/180,sn=Math.sin(road)*0.31,cs=Math.cos(road)*0.31;
-  x.lineCap='round';x.strokeStyle='#C8D2D8';x.lineWidth=Math.max(4,0.2*ppm);
-  [-1,1].forEach(k=>{const xx=k*TR/2;x.beginPath();x.moveTo(X(xx+sn),Y(wb-cs));x.lineTo(X(xx-sn),Y(wb+cs));x.stroke();});
-  x.strokeStyle='#9AA7B0';x.lineWidth=4;                        // the doors, shut
-  [[-1,0.80,0.42],[1,0.80,0.42],[-1,0.42,0.08],[1,0.42,0.08]].forEach(([k,a1,a2])=>{
-    x.beginPath();x.moveTo(X(k*W/2),Y(a1*wb));x.lineTo(X(k*W/2),Y(a2*wb));x.stroke();});
+  const st=Math.abs(a)<=(s.straight_deg??10),pcol=st?'#69F0AE':'#00E5FF',road=a/ratio*Math.PI/180;
+  // Radar proximity arcs ahead & astern
+  x.lineWidth=1;x.strokeStyle='#1A2A33';
+  [0.55,1.05].forEach(d=>{
+    x.beginPath();x.arc(X(0),Y(F-0.1),d*ppm,-1.18*Math.PI/2-Math.PI/2,1.18*Math.PI/2-Math.PI/2);x.stroke();
+    x.beginPath();x.arc(X(0),Y(-RO+0.1),d*ppm,Math.PI/2-1.18*Math.PI/2,Math.PI/2+1.18*Math.PI/2);x.stroke();
+  });
+  // Trajectory ladder (rails + center line + distance rungs)
   if(s.path!==false&&room>0){
-    const t=Math.tan(road),dir=rev?-1:1,y0=rev?-RO:F,len=Math.min(s.type==='car'?1.5:3,room);
-    x.strokeStyle='#00E5FF';x.lineWidth=3;
-    [-1,1].forEach(k=>{const x0=k*W/2;x.beginPath();
-      for(let n=0;n<12;n++){const sa=dir*len*n/11;let px=x0,py=y0+sa;
-        if(Math.abs(t)>1e-4){const R=wb/t,c=-R,phi=sa/R,dx=x0-c;px=c+dx*Math.cos(phi)-y0*Math.sin(phi);py=dx*Math.sin(phi)+y0*Math.cos(phi);}
-        n?x.lineTo(X(px),Y(py)):x.moveTo(X(px),Y(py));}
+    const t=Math.tan(road),dir=rev?-1:1,y0=rev?-RO:F,len=Math.min(s.type==='car'?1.55:2.9,room);
+    const pt=(x0,sa)=>{if(Math.abs(t)<=1e-4)return [x0,y0+sa];
+      const R=wb/t,c=-R,phi=sa/R,dx=x0-c;return [c+dx*Math.cos(phi)-y0*Math.sin(phi),dx*Math.sin(phi)+y0*Math.cos(phi)];};
+    x.strokeStyle='#1A2A33';x.lineWidth=1;
+    for(let r=1;r<=3;r++){const sa=dir*len*r/3;if(Math.abs(sa)>len+0.01)break;
+      const [x1,y1]=pt(-W*0.46,sa),[x2,y2]=pt(W*0.46,sa);x.beginPath();x.moveTo(X(x1),Y(y1));x.lineTo(X(x2),Y(y2));x.stroke();}
+    x.strokeStyle='#2A3A44';x.beginPath();
+    for(let n=0;n<12;n++){const [px,py]=pt(0,dir*len*n/11);n?x.lineTo(X(px),Y(py)):x.moveTo(X(px),Y(py));}
+    x.stroke();
+    x.strokeStyle=pcol;x.lineWidth=2.5;
+    [-1,1].forEach(k=>{x.beginPath();
+      for(let n=0;n<12;n++){const [px,py]=pt(k*W/2,dir*len*n/11);n?x.lineTo(X(px),Y(py)):x.moveTo(X(px),Y(py));}
       x.stroke();});
   }
-  x.lineCap='butt';
+  // Sculpted body polygon
+  const body=[[0,F],[0.52,F-0.06],[0.78,F-0.28],[0.86,wb+0.32],[0.89,wb-0.30],[0.87,0.34],[0.82,-RO+0.26],[0.58,-RO+0.05],[0,-RO]];
+  const poly=pts=>{x.beginPath();pts.forEach(([px,py],i)=>i?x.lineTo(X(px),Y(py)):x.moveTo(X(px),Y(py)));
+    for(let i=pts.length-2;i>=0;i--)x.lineTo(X(-pts[i][0]),Y(pts[i][1]));x.closePath();};
+  poly(body);x.fillStyle='#0E151B';x.fill();x.strokeStyle='#5A6870';x.lineWidth=1.6;x.stroke();
+  // Wheel-well cutouts + tyres
+  const tw=0.22*ppm,tl=0.62*ppm,tx=W/2-0.03;
+  x.fillStyle='#05080B';
+  [-1,1].forEach(k=>{rr(X(k*tx)-tw*0.62,Y(wb+0.35),tw*1.24,0.70*ppm,2);x.fill();
+                     rr(X(k*tx)-tw*0.62,Y(0.35),tw*1.24,0.70*ppm,2);x.fill();});
+  x.fillStyle='#5A6870';x.strokeStyle='#9AA7B0';x.lineWidth=1;
+  [-1,1].forEach(k=>{rr(X(k*tx)-tw/2,Y(0.31),tw,tl,2);x.fill();x.stroke();});
+  x.save();
+  [-1,1].forEach(k=>{x.save();x.translate(X(k*tx),Y(wb));x.rotate(-road);
+    rr(-tw/2,-tl/2,tw,tl,2);x.fillStyle='#C8D2D8';x.fill();x.strokeStyle='#00E5FF';x.lineWidth=1;x.stroke();x.restore();});
+  x.restore();
+  // Mirrors + shut door seams
+  x.fillStyle='#0E151B';x.strokeStyle='#9AA7B0';x.lineWidth=1.2;
+  [-1,1].forEach(k=>{rr(X(k*(W/2+0.06))-0.07*ppm,Y(0.76*wb),0.14*ppm,0.18*ppm,2);x.fill();x.stroke();});
+  x.strokeStyle='#9AA7B0';x.lineWidth=2;
+  [[-1,0.79,0.42],[1,0.79,0.42],[-1,0.41,0.08],[1,0.41,0.08]].forEach(([k,a1,a2])=>{
+    x.beginPath();x.moveTo(X(k*(W/2-0.02)),Y(a1*wb));x.lineTo(X(k*(W/2-0.02)),Y(a2*wb));x.stroke();});
+  // Hood creases + glasshouse + roof
+  x.strokeStyle='#2A3A44';x.lineWidth=1;
+  [-1,1].forEach(k=>{x.beginPath();x.moveTo(X(k*0.36),Y(F-0.14));x.lineTo(X(k*0.56),Y(0.84*wb));x.stroke();});
+  const glass=[[0,0.84*wb],[0.62,0.80*wb],[0.68,0.62*wb],[0.66,0.12*wb],[0.56,-0.12*wb],[0,-0.15*wb]];
+  poly(glass);x.fillStyle='#080C10';x.fill();x.strokeStyle='#2A3A44';x.lineWidth=1.2;x.stroke();
+  rr(X(-0.50),Y(0.56*wb),1.00*ppm,0.46*wb*ppm,0.12*ppm);x.fillStyle='#0E151B';x.fill();x.strokeStyle='#1A2A33';x.stroke();
+  // Headlamps / tail lamps glow
+  x.strokeStyle='#00E5FF';x.lineWidth=2;
+  [-1,1].forEach(k=>{x.beginPath();x.moveTo(X(k*0.48),Y(F-0.05));x.lineTo(X(k*0.74),Y(F-0.20));x.stroke();});
+  x.strokeStyle=rev?'#FFC400':'#FF1744';
+  [-1,1].forEach(k=>{x.beginPath();x.moveTo(X(k*0.48),Y(-RO+0.05));x.lineTo(X(k*0.76),Y(-RO+0.18));x.stroke();});
 }
 /* @shared-end ════════════════════════════════════════════════════════════ */
 
@@ -1801,9 +1859,15 @@ function draw(){
     x.fillStyle='#C8D2D8';x.font='13px system-ui';
     x.fillText((lat>0?'L ':'R ')+Math.abs(lat).toFixed(2)+'   '+(lon>0?'ACC ':'BRK ')+Math.abs(lon).toFixed(2),cx,cy+56);
   }else if(s.type==='car'){
-    const ppm=22,mid=126,ay=mid+(4.735/2-1.035)*ppm,a=Math.round(Math.sin(frac*6.3)*400),rev=frac>0.5;
-    pvCar(x,s,cx,ay,ppm,a,rev,rev?(248-(ay+1.035*ppm))/ppm:((ay-3.7*ppm)-52)/ppm);
-    x.textAlign='center';x.textBaseline='top';x.fillStyle='#69F0AE';x.font='13px system-ui';x.fillText('ALL SHUT',cx,28);x.textBaseline='alphabetic';
+    const ppm=21,mid=132,ay=mid+(4.735/2-1.035)*ppm,a=Math.round(Math.sin(frac*6.3)*400),rev=frac>0.5;
+    pvCar(x,s,cx,ay,ppm,a,rev,rev?(246-(ay+1.035*ppm))/ppm:((ay-3.7*ppm)-50)/ppm);
+    x.fillStyle='#0E151B';x.strokeStyle=rev?'#FFC400':'#00E5FF';x.lineWidth=1.5;
+    x.beginPath();if(x.roundRect)x.roundRect(24,116,24,24,5);else x.rect(24,116,24,24);x.fill();x.stroke();
+    x.textAlign='center';x.textBaseline='middle';x.fillStyle=rev?'#FFC400':'#00E5FF';x.font='600 13px system-ui';
+    x.fillText(rev?'R':'D',36,128);
+    x.textAlign='right';x.fillStyle='#C8D2D8';x.font='11px system-ui';
+    x.fillText(Math.abs(a)<4?'0°':Math.abs(a)+'° '+(a>0?'L':'R'),234,128);
+    x.textAlign='center';x.textBaseline='top';x.fillStyle='#69F0AE';x.font='12px system-ui';x.fillText('ALL SHUT',cx,28);x.textBaseline='alphabetic';
   }else if(s.type==='park'&&s.view==='path'){
     const ppm=20,ay=cy+(4.735/2-1.035)*ppm,a=Math.round(Math.sin(frac*6.3)*(s.steer_max||540)*0.6);
     const st=Math.abs(a)<=(s.straight_deg??10);

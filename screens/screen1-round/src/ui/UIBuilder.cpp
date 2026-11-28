@@ -1150,6 +1150,14 @@ CarState UIBuilder::carState() {
     s.turnL = l >= 0 && _lamps[(size_t)l].enabled ? _lamps[(size_t)l].on : flag(METRIC_ID_TURN_LEFT) == 1;
     s.turnR = r >= 0 && _lamps[(size_t)r].enabled ? _lamps[(size_t)r].on : flag(METRIC_ID_TURN_RIGHT) == 1;
     s.reverse = reverseEngaged() || gearLever() == 'R';
+    s.gear = s.reverse ? 'R' : (char)gearLever();
+    if (!s.gear) {
+        MetricSample g;
+        if (Telemetry.peek(METRIC_ID_GEAR, g) && (g.flags & METRIC_FLAG_VALID) && !g.stale) {
+            const long n = lroundf(g.raw);
+            s.gear = n < 0 ? 'R' : n == 0 ? 'N' : n <= 9 ? (char)('0' + n) : 0;
+        }
+    }
     return s;
 }
 
@@ -1171,6 +1179,23 @@ bool UIBuilder::condHolds(const ScreenCond &c) {
         if (!a && !b) return false;                      // no gear known
         const bool is = c.gear == a || c.gear == b;
         return c.op == ScreenCond::NE ? !is : is;
+    }
+    if (c.metric == METRIC_ID_DOOR_OPEN) {
+        static const uint16_t DOORS[4] = {METRIC_ID_DOOR_FL, METRIC_ID_DOOR_FR,
+                                          METRIC_ID_DOOR_RL, METRIC_ID_DOOR_RR};
+        bool anyKnown = false, anyOpen = false;
+        for (uint16_t id : DOORS) {
+            MetricSample d;
+            if (Telemetry.peek(id, d) && (d.flags & METRIC_FLAG_VALID) && !d.stale) {
+                anyKnown = true;
+                if (d.raw >= 0.5f) anyOpen = true;
+            }
+        }
+        MetricSample s;
+        const bool direct = Telemetry.peek(c.metric, s) && (s.flags & METRIC_FLAG_VALID) && !s.stale;
+        if (!direct && !anyKnown) return false;
+        const float v = (anyOpen || (direct && s.raw >= 0.5f)) ? 1.0f : 0.0f;
+        return screenCondCompare(c.op, v, c.value);
     }
     MetricSample s;
     if (!Telemetry.peek(c.metric, s) || !(s.flags & METRIC_FLAG_VALID) || s.stale) return false;

@@ -58,9 +58,9 @@ static const char DEFAULT_LAYOUT[] PROGMEM = R"JSON({
                       "overlay_text": "SHIFT!" } } },
     { "id": "gmeter", "type": "gmeter", "label": "G", "max_g": 1.0 },
     { "id": "perf", "type": "perf", "label": "PERF" },
-    { "id": "park", "type": "park", "label": "PARK",
+    { "id": "park", "type": "park", "label": "PARK", "hold_ms": 250,
       "show_when": [ { "gear": "R" } ], "back_after_s": 10,
-      "back_now_when": [ { "metric_id": "0x010D", "op": ">", "value": 15 } ] },
+      "back_now_when": [ { "gear": "P" }, { "metric_id": "0x010D", "op": ">", "value": 15 } ] },
     { "id": "car", "type": "car", "label": "CAR" },
     { "id": "diag", "type": "diag" }
   ]
