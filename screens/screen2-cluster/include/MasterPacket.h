@@ -125,6 +125,7 @@
 #define METRIC_ID_GEAR_LEVER      0x100F  /**< Gear lever (letter code) [-]   */
 #define METRIC_ID_CRUISE_SET      0x1010  /**< Cruise set speed         [km/h]*/
 #define METRIC_ID_ATF_TEMP        0x1011  /**< Transmission fluid temp  [°C]  */
+#define METRIC_ID_TURBINE_RPM     0x1012  /**< Transmission input (turbine) speed [rpm] */
 
 /* ---- Body & chassis state from the bus (0x12xx) — 0 or 1 ---------------
  * Found by the portal's "teach by doing" mode: nothing requests these, the
@@ -153,6 +154,7 @@
 #define METRIC_ID_HOOD            0x1215  /**< Hood open                      */
 #define METRIC_ID_VDC_OFF         0x1216  /**< VDC switched off               */
 #define METRIC_ID_SEATBELT_PASS   0x1217  /**< Passenger seatbelt unfastened  */
+#define METRIC_ID_TC_LOCKUP       0x1218  /**< Torque converter locked up     */
 
 /* ---- Custom channels (0x30xx) -------------------------------------------
  * For anything found on the bus that has no standard ID. Name it on the
@@ -367,6 +369,7 @@
 #define METRIC_ID_SW_IGNITION     0x2112  /**< Ignition switch                */
 #define METRIC_ID_SW_STOP_LIGHT   0x2113  /**< Stop light switch              */
 #define METRIC_ID_SW_KNOCK2       0x2114  /**< Knock signal #2                */
+#define METRIC_ID_SW_PWR_STEER    0x2115  /**< Power steering pressure switch */
 
 /* ---- Trouble codes (0x04xx) ---------------------------------------------
  * The master asks the engine computer (ECM, 0x7E0) and the transmission

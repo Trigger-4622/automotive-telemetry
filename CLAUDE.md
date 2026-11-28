@@ -436,6 +436,26 @@ whose bit 41 the page then offered as the right lamp; it flashed with either
 side. Extended identifiers are not in the teach's readings (but for the
 computers' rows, below) - not yet checked whether this bus has any.
 
+The bus map from the 2026-11-28 17:05 drive (9 minutes, to 48 km/h, every
+bit and byte checked against the ECU's OBD-II and SSM2 answers; the owner's
+config12): wheel speeds 0x334 four LE words × 0.05625 (FL FR RL RR, outer
+wheel faster in turns), yaw 0x331 bytes 2-3 signed × 0.27 °/s (r² 0.95 against
+the rear wheels' difference), lateral G 0x331 byte 6 signed × 0.0113 g, longitudinal
+G 0x333 byte 3 signed × −0.0083 g, gear in use 0x252 byte 1 high nibble (8 P, 7 R,
+0 N, 1-4 in D, matching turbine ÷ road speed), turbine RPM 0x253 bytes 0-1,
+lock-up 0x253 bit 38 (slip 0 when set), ATF temperature (likely) 0x253 byte 5
+(rises slowly; −40 assumed), fuel rate 0x451 bytes 0-1 × 0.00308 L/h (MAF ÷ 14.7
+with trims, r² 0.978; 0x705 bytes 3-4 is 5× it). Switches matched to the ECU's
+own bits: A/C request 0x291 bit 0 (it cycles with the evaporator thermostat),
+compressor 0x231 bit 56 (cut at full throttle), idle 0x235 bit 50 (inverted),
+power steering pressure 0x451 bit 49 (SSM2 0x62 bit 3, now `SW_PWR_STEER`),
+neutral 0x253 bit 28, brake 0x235 bit 51, stop lamp 0x333 bit 53, rear defogger
+0x351 bit 55, wiper 0x351 bit 47, blower 0x235 bit 56. Not on this bus: the
+indicators (no bit or byte flashes at a flasher's rhythm), radiator fan 2, and
+the body computer's live data - its block 21 30 did not change once in the
+drive (doors, lights, gears); the doors, lamps and indicators are on the
+125 kbit/s body bus behind it. 0x332, 0x352 and 0x452 never changed.
+
 Teach by doing (portal Signals tab; its analysis is the `teach-core` JS in
 `portal_page.html`, tested by `master/test_host/portal_tests.js`) finds a
 flashing turn signal from the census's per-bit flip counters (`/api/bus?e=1`,

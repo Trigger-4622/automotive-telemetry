@@ -87,6 +87,7 @@ struct SwDef { uint32_t addr; uint8_t capByte; uint8_t bit; uint16_t metric; };
 
 static const SwDef SW_TABLE[] = {
     { 0x000062, 13, 2, METRIC_ID_SW_AC        },
+    { 0x000062, 13, 3, METRIC_ID_SW_PWR_STEER },
     { 0x000062, 13, 4, METRIC_ID_SW_IGNITION  },
     { 0x000062, 13, 7, METRIC_ID_SW_IDLE      },
     { 0x000062, 13, 8, METRIC_ID_SW_NEUTRAL   },

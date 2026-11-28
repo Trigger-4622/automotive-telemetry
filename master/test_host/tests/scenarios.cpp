@@ -405,6 +405,30 @@ static void scSsmBadAddress() {
     commonChecks();
 }
 
+/** The power steering pressure switch (SSM2 0x62 bit 3, supported on this car:
+ *  capability byte 13 is 0xCE) is published as METRIC_ID_SW_PWR_STEER - on the
+ *  car it closes at full lock while parking (2026-11-28 drive: 0x451 bit 49
+ *  matched it 106 of 106). */
+static void scSsmPowerSteer() {
+    ecu.ssmPartialCaps = true;
+    simfs::files["/config.json"] = R"({"cfg_ver":5,"diag_mode":0})";
+    boot();
+    runUntil(30);
+    float v = -1; uint32_t age = 0; uint8_t src = 0;
+    bool have = metricLookup(METRIC_ID_SW_PWR_STEER, v, age, src);
+    check(have && v == 0 && src == SRC_SSM && age < 2000, "power steering switch read, open",
+          fmt("%.0f, %u ms, source %u", v, (unsigned)age, (unsigned)src));
+    ecu.psSwitch = true;
+    runUntil(tNow() + 3);
+    have = metricLookup(METRIC_ID_SW_PWR_STEER, v, age, src);
+    check(have && v == 1, "closed at full lock", fmt("%.0f", v));
+    ecu.psSwitch = false;
+    runUntil(tNow() + 3);
+    have = metricLookup(METRIC_ID_SW_PWR_STEER, v, age, src);
+    check(have && v == 0, "open again", fmt("%.0f", v));
+    commonChecks();
+}
+
 /** SSM2 only, ECU refuses reads of more than 12 addresses. */
 static void scSsmSizeLimit() {
     ecu.ssmMaxAddrs = 12;
@@ -4887,6 +4911,11 @@ static void scRawRecRoundtrip() {
     // And every frame the master sent.
     size_t k = 0, txBad = 0;
     while (!tx.empty() && k < sim::transmitted.size() && sim::transmitted[k].tUs + 2000 < tx[0]->tUs) k++;
+    // A frame sent just before the recorder started can fall inside that
+    // window: start at the first sent frame that is the recording's first.
+    while (!tx.empty() && k + 1 < sim::transmitted.size() && !sameFrame(*tx[0], sim::transmitted[k].msg) &&
+           sim::transmitted[k + 1].tUs <= tx[0]->tUs + 2000)
+        k++;
     for (const RecFrame *f : tx) {
         if (k >= sim::transmitted.size() || !sameFrame(*f, sim::transmitted[k].msg)) txBad++;
         k++;
@@ -6000,6 +6029,7 @@ static const Scenario SCENARIOS[] = {
     {"ecc_isr_capture", scEccIsrCapture, 0}, {"busoff_storm", scBusOffStorm, 0},
     {"busoff_guards_off", scBusOffGuardsOff, 0},
     {"comp_learn", scCompLearn, 0},
+    {"ssm_power_steer", scSsmPowerSteer, 0},
     {"comp_outputs", scCompOutputs, 0},
     {"ssm_nrc12_batch1", scSsmNrc12Batch1, 0}, {"comp_scan_dedup", scCompScanDedup, 0},
     {"learn_guards_and_arb", scLearnGuardsAndArb, 0},
