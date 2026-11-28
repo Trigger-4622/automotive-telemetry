@@ -1654,18 +1654,25 @@ async function pollCompOnce(){
 const isRead=(tx,rx,l)=>(C.reads||[]).some(r=>(r.tx===tx&&r.lid===l)||(r.rx===rx&&r.lid===l));
 function renderComp(){
  const d=CC;if(!d)return;
- const found=d.found||[],PH=['','asking','asking every 29-bit computer','asking who they are','searching','verifying'];
- $('#ccSub').textContent=d.phase?`${PH[d.phase]||''} ${d.phase===4?'21 '+h2(d.at):hex(d.at,3)}…`:found.length?`${found.length} found`:'';
+ const found=d.found||[],PH=['','asking','asking every 29-bit computer','asking who they are','searching','verifying','reading its outputs'];
+ $('#ccSub').textContent=d.phase?`${PH[d.phase]||''} ${d.phase===4?'21 '+h2(d.at):d.phase===6?'30 '+h2(d.at):hex(d.at,3)}…`:found.length?`${found.length} found`:'';
  $('#ccBarBox').hidden=!d.phase;$('#ccBar').style.width=(d.pct||0)+'%';$('#ccBtn').disabled=!!d.phase;
  $('#ccList').innerHTML=found.length?found.map((f,i)=>{
-  const s=d.searching===i?`<span class="muted">searching its data blocks… ${d.pct} %</span>`:
+  const s=d.searching===i&&d.phase===4?`<span class="muted">searching its data blocks… ${d.pct} %</span>`:
    f.search===3?'<span class="muted">no data blocks to search: it has no service 21</span>':
    f.search===2?(f.lids.length?f.lids.map(([l,n])=>`<span style="white-space:nowrap;margin-right:10px">21 ${h2(l)} · ${n} B `+
     (isRead(f.tx,f.rx,l)?'<span class="ok">read</span>':`<button class="b s p" onclick="compRead(${f.tx},${f.rx},${l})">Read</button>`)+'</span>').join(''):
     '<span class="muted">no block answered</span>'):
    `<button class="b s" onclick="compSearch(${i})"${d.phase?' disabled':''}>Find its data</button>`;
+  const o=d.searching===i&&d.phase===6?`<span class="muted">reading the state of its outputs… ${d.pct} %</span>`:
+   f.outputs===3?'<span class="muted">no output control (service 30)</span>':
+   f.outputs===4?`<span class="muted">output control there, every output refused alike: ${esc(nrcSay(f.out_all))}</span>`:
+   f.outputs===2?((f.outs||[]).length?(f.outs||[]).map(([id,c,st])=>`<span style="white-space:nowrap;margin-right:10px">output 30 ${h2(id)}: `+
+    (c?`<span class="warn">${esc(nrcSay(c))}</span>`:`state ${st.length?hexj(st):'–'}`)+'</span>').join(''):'<span class="muted">no outputs</span>'):
+   `<button class="b s" title="Asks each output its state (30 id 01) - switches nothing" onclick="compOutputs(${i})"${d.phase?' disabled':''}>Find its outputs</button>`;
   return`<div class="lr"><div class="lt"><span class="mono"><b>${compAddr(f.tx)}</b> → ${compAddr(f.rx)}</span></div>
-   <div style="white-space:normal">${compWho(f)}</div><div class="ls" style="justify-content:flex-start;flex-wrap:wrap">${s}</div></div>`}).join(''):
+   <div style="white-space:normal">${compWho(f)}</div><div class="ls" style="justify-content:flex-start;flex-wrap:wrap">${s}</div>
+   <div class="ls" style="justify-content:flex-start;flex-wrap:wrap">${o}</div></div>`}).join(''):
   `<p class="say" style="margin:0">${d.phase?'Asking…':d.scanned?'Nothing answered.':'Not looked yet.'}</p>`;
  $('#ccSay').innerHTML=(d.note?`<span class="warn">Stopped: ${esc(d.note)}</span>. `:'')+
   (d.scanned?`${d.skipped} address${d.skipped===1?'':'es'} left alone: the car's modules send on them. `:'')+
@@ -1682,6 +1689,13 @@ function renderComp(){
   '<p class="say" style="margin:0">None. <b>Read</b> a block a computer\'s search found.</p>'}
 async function compScan(){
  try{const r=await fetch('/api/computers/scan',{method:'POST'}),j=await r.json();toast(r.ok?'Asking every address…':j.error||'Failed')}
+ catch(e){toast('Failed')}
+ setTimeout(pollComp,500)}
+const NRC_SAY={0x12:'it does not report state that way',0x22:'conditions not right (engine running? doors?)',0x33:'needs security access',
+ 0x7F:'needs another diagnostic session',0x80:'needs another diagnostic session',0x31:'no such output'};
+const nrcSay=c=>(NRC_SAY[c]||'refused')+` (code ${h2(c)})`;
+async function compOutputs(i){
+ try{const r=await fetch('/api/computers/outputs?i='+i,{method:'POST'}),j=await r.json();toast(r.ok?'Asking each output its state…':j.error||'Failed')}
  catch(e){toast('Failed')}
  setTimeout(pollComp,500)}
 async function compSearch(i){
@@ -2398,7 +2412,7 @@ void WebPortal::setupRoutes() {
         d["skipped"]   = st.skipped;
         d["note"]      = st.note;
         JsonArray fa = d["found"].to<JsonArray>();
-        CompFound f;                           // ~180 B of the loop task's 12 KB, not static RAM
+        CompFound f;                           // ~350 B of the loop task's 12 KB, not static RAM
         for (size_t i = 0; compFoundAt(i, f); i++) {
             JsonObject o = fa.add<JsonObject>();
             o["tx"] = f.tx;
@@ -2414,6 +2428,16 @@ void WebPortal::setupRoutes() {
                 for (uint8_t k = 0; k < f.ans[q].len; k++) b.add(f.ans[q].d[k]);
             }
             o["search"] = f.search;
+            o["outputs"] = f.outputs;
+            if (f.outputs == OUT_ALL_REFUSED) o["out_all"] = f.outAll;
+            JsonArray oa = o["outs"].to<JsonArray>();
+            for (uint8_t k = 0; k < f.nOut; k++) {
+                JsonArray e = oa.add<JsonArray>();
+                e.add(f.outId[k]);
+                e.add(f.outCode[k]);
+                JsonArray sb = e.add<JsonArray>();
+                for (uint8_t b = 0; b < f.outLen[k] && b < 4; b++) sb.add(f.outState[k][b]);
+            }
             JsonArray la = o["lids"].to<JsonArray>();
             for (uint8_t k = 0; k < f.nLids; k++) {
                 JsonArray l = la.add<JsonArray>();
@@ -2440,6 +2464,14 @@ void WebPortal::setupRoutes() {
         if (compRequestScan(why, sizeof why)) { sendOk(); return; }
         JsonDocument d;
         d["error"] = why;
+        sendJson(d, 409);
+    });
+    s_server.on("/api/computers/outputs", HTTP_POST, []() {
+        char why[96] = "";
+        const long i = s_server.hasArg("i") ? s_server.arg("i").toInt() : -1;
+        if (i >= 0 && compRequestOutputs((size_t)i, why, sizeof why)) { sendOk(); return; }
+        JsonDocument d;
+        d["error"] = *why ? why : "which computer?";
         sendJson(d, 409);
     });
     s_server.on("/api/computers/search", HTTP_POST, []() {

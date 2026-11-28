@@ -501,6 +501,12 @@ double sim::timingNow() {
     static const double L[] = {10, 24, 16, 32, 12, 28, 20, 36};
     return elapsedS() < 8 ? 10 : profile(L, 8, 3.1, elapsedS());
 }
+double sim::battVolts() {
+    // Held at a level for 8 s at a time, as loads switch in and out.
+    static const double L[] = {12.8, 13.6, 14.4, 13.2, 14.0, 12.9, 14.3, 13.5,
+                               13.0, 14.2, 13.3, 12.7, 13.9, 13.4, 14.1, 13.7};
+    return L[(int)(elapsedS() / 8) & 15];
+}
 double sim::iatNow() {
     if (ecu.iatWithCoolantS <= 0) return 25;
     const double t = elapsedS(), warm = 0.4 * truth().coolant + 7;
@@ -754,7 +760,8 @@ static int obdData(uint8_t pid, uint8_t *d) {
         case 0x31: d[0] = 0x04; d[1] = 0xD2; return 2;
         case 0x33: d[0] = 101; return 1;
         case 0x3C: { const uint16_t c = (uint16_t)((500 + 40) * 10); d[0] = c >> 8; d[1] = c & 0xFF; return 2; }
-        case 0x42: { const uint16_t mv = (uint16_t)(14100 + 200 * std::sin(t)); d[0] = mv >> 8; d[1] = mv & 0xFF; return 2; }
+        case 0x42: { const uint16_t mv = sim::others.battRamp ? (uint16_t)std::lround(sim::battVolts() * 1000)
+                                                               : (uint16_t)(14100 + 200 * std::sin(t)); d[0] = mv >> 8; d[1] = mv & 0xFF; return 2; }
         case 0x43: { const uint16_t l = pct(v.throttle); d[0] = 0; d[1] = (uint8_t)l; return 2; }
         case 0x44: d[0] = 0x80; d[1] = 0x00; return 2;
         case 0x45: case 0x47: case 0x49: case 0x4A: case 0x4C: d[0] = pct(v.throttle); return 1;
@@ -855,7 +862,7 @@ static uint8_t ssmByte(uint32_t a) {
                                         : (uint8_t)((10 + v.rpm / 200) * 2 + 128);
         case 0x12: return (uint8_t)std::lround(iatNow() + 40);
         case 0x15: return (uint8_t)std::lround(v.throttle * 2.55);
-        case 0x1C: return (uint8_t)(14.1 / 0.08);
+        case 0x1C: return (uint8_t)std::lround((sim::others.battRamp ? sim::battVolts() : 14.1) / 0.08);
         case 0x20: return 20;
         case 0x22: return v.rpm > 3500 ? 125 : 128;           // knock correction
         case 0x23: return 101;
@@ -1023,6 +1030,15 @@ static void otherHandle(IsoNode &n, const std::vector<uint8_t> &req, bool functi
         nodeSend(n, r, at);
         return;
     }
+    if (req[0] == 0x30 && req.size() >= 3) {
+        o.ioAsked.push_back({req[1], req[2]});
+        if (!biu) { refuse(0x11); return; }                // no output control
+        if (req[1] != 0x01 && req[1] != 0x02 && req[1] != 0x10) { refuse(0x31); return; }
+        if (req[2] != 0x01) { o.actuated++; nodeSend(n, {0x70, req[1], req[2]}, at); return; }
+        const uint8_t st = req[1] == 0x10 ? (o.defogOn ? 1 : 0) : req[1] == 0x01 ? 0x03 : 0;
+        nodeSend(n, {0x70, req[1], 0x01, st}, at);
+        return;
+    }
     if (req[0] == 0x21 && req.size() == 2 && (biu || meter)) {
         if (biu && req[1] == 0x50) {
             std::vector<uint8_t> r = {0x61, 0x50};
@@ -1032,6 +1048,7 @@ static void otherHandle(IsoNode &n, const std::vector<uint8_t> &req, bool functi
                              (o.doorRL ? 8 : 0) | (o.boot ? 0x10 : 0));
             d[4] = (uint8_t)(o.handbrake ? 1 : 0);
             d[5] = 0x40;                                  // something that never moves
+            if (o.battRamp) d[8] = (uint8_t)std::lround(sim::battVolts() * 10);   // the battery, 0.1 V a count
             r.insert(r.end(), d.begin(), d.end());
             o.reads++;
             nodeSend(n, r, at);

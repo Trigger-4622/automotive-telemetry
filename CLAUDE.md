@@ -611,17 +611,33 @@ when it does not (`lamp_hazard_switch`).
   on the portal) through a queue the RX task drains: a signal mapped there
   publishes like a broadcast one, teach by doing takes the rows in, they
   are never missed frames (`idOnRequest`) or in the raw recording
-  (`comp_reader`); the learner leaves extended IDs alone. Only reading
-  services are sent (3E, 01, AA, 1A, 21, 22 and flow control). The scan's
-  tables come from the heap at the first scan (about 3 KB) and the reads'
+  (`comp_reader`). The learner learns from these rows as from any frame
+  (`learnable()` in Learner.cpp: 11-bit IDs and the computers' rows, no
+  other extended ID; `comp_learn`: the body computer's battery voltage found
+  and confirmed against SSM2 0x1C) - a value the ECU also reports can be
+  learned in a computer's block. "Find its outputs" (`/api/computers/outputs`,
+  `comp_outputs`): "30 <id> 01" to every id 0x01-0xFE, KWP2000
+  InputOutputControlByLocalIdentifier with reportCurrentState - the one
+  control parameter that only reads; each output that exists is listed with
+  its state, or with the refusal that says what it needs (0x12 not this way,
+  0x22 conditions, 0x33 security access, 0x7F/0x80 another session; the same
+  refusal for the first eight ids is the question's, not the outputs').
+  Only reading services are sent (3E, 01, AA, 1A, 21, 22, 30 with 01 only,
+  and flow control). The scan's
+  tables come from the heap at the first scan (about 6 KB with the outputs) and the reads'
   state at the first read (1 KB). The simulator has three other computers:
   a KWP2000 body computer at 0x750, a meter at 0x7C0 answering on 0x7D0 and
   a 29-bit UDS one at 0x18DA30F1 (`sim::others`). Not tried on the car: which
   of its computers answer on this bus at all, and what they speak. If the
   body computer does not answer, a raw recording while the owner's scan
   tool reads it (master's requests off) holds the tool's requests. Nothing
-  is ever written to a computer (no 2E, 2F, 30, 31, 3B - locking and
-  unlocking are not implemented).
+  is ever written to a computer and no output is switched (no 2E, 2F, 31,
+  3B, and 30 only with reportCurrentState - locking and unlocking are not
+  implemented). Switching an output is the next step and the owner's call:
+  the output list says which exist; what each does and the values it takes
+  come from a raw recording while a dealer tool runs the body computer's
+  "Function check" (Subaru's name for its active tests; the factory manual
+  lists them as images only, no bytes - searched 2026-11-28).
 - **Firmware update over Wi-Fi** (master only, `master/src/FwUpdate.*`;
   portal Settings > Device, `/api/update`): the upload goes into the spare
   app slot (app0/app1; a USB upload always writes app0 and resets otadata to

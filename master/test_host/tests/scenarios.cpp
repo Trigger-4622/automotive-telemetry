@@ -5410,6 +5410,72 @@ static void scBusOffStorm() {
           "Resume clears storm breaker and restores normal operation");
 }
 
+/** "Find its outputs": the body computer's outputs listed by "30 <id> 01"
+ *  (report current state) - 01 door locks, 02 horn, 10 rear defogger, each
+ *  with its state - and not one of them switched: no other control parameter
+ *  is ever sent. A computer without service 30 is left after its refusal;
+ *  never while moving. */
+static void scCompOutputs() {
+    sim::others.enabled = true;
+    sim::others.defogOn = true;
+    sim::speedOverride = [](double) { return 0.0; };
+    boot();
+    runUntil(15);
+    char why[96] = "";
+    compRequestScan(why, sizeof why);
+    compIdle(120);
+    const int biu = foundIndex(0x750), meter = foundIndex(0x7C0);
+    const double t0 = tNow();
+    check(biu >= 0 && compRequestOutputs((size_t)biu, why, sizeof why), "the output search starts", why);
+    compIdle(120);
+    CompFound f;
+    compFoundAt(biu, f);
+    std::string outs;
+    for (uint8_t k = 0; k < f.nOut; k++)
+        outs += fmt("%s%02X(%s%02X)", k ? " " : "", f.outId[k], f.outCode[k] ? "refused " : "state ",
+                    f.outCode[k] ? f.outCode[k] : f.outState[k][0]);
+    check(f.outputs == OUT_DONE && f.nOut == 3 && f.outId[0] == 0x01 && f.outId[1] == 0x02 && f.outId[2] == 0x10 &&
+          f.outCode[2] == 0 && f.outState[2][0] == 1, "its outputs: 01, 02 and 10, each with its state",
+          fmt("%s in %.0f s", outs.c_str(), tNow() - t0));
+    bool onlyReport = !sim::others.ioAsked.empty();
+    for (const auto &q : sim::others.ioAsked) onlyReport &= q.second == 0x01;
+    check(onlyReport && sim::others.actuated == 0, "nothing switched: only \"report current state\" asked",
+          fmt("%zu requests, %d actuations", sim::others.ioAsked.size(), sim::others.actuated));
+    const size_t before = sim::others.ioAsked.size();
+    check(meter >= 0 && compRequestOutputs((size_t)meter, why, sizeof why), "the meter's search starts", why);
+    compIdle(60);
+    compFoundAt(meter, f);
+    check(f.outputs == OUT_NO_SERVICE && sim::others.ioAsked.size() - before == 1, "it has no service 30: one request",
+          fmt("%zu requests", sim::others.ioAsked.size() - before));
+    sim::speedOverride = [](double) { return 40.0; };
+    runUntil(tNow() + 3);
+    check(!compRequestOutputs((size_t)biu, why, sizeof why) && std::strstr(why, "moving"), "refused while moving", why);
+    commonChecks();
+}
+
+/** The learner learns from a computer's read block as from a broadcast frame:
+ *  the body computer's block 0x50 carries the battery voltage (byte 8, 0.1 V
+ *  a count - the frame-table row "0x750 21 50 · 8-15"), and the ECU's own
+ *  figure (SSM2 0x1C) proposes it there and confirms it. Other extended
+ *  frames stay out of the learner. */
+static void scCompLearn() {
+    sim::others.enabled = true;
+    sim::others.battRamp = true;
+    storedConfig(R"({"reads":[{"tx":1872,"rx":1880,"lid":80,"ms":250}]})");
+    boot();
+    runUntil(260);
+    const SigInfo b = learnedFor(METRIC_ID_BATT_VOLTAGE);
+    const uint32_t row = compPseudo(0x750, 0x50, 1);
+    check(b.found && b.s.canId == row && b.s.extended && b.s.startBit == 0 && b.s.bitLength == 8 &&
+          std::fabs(b.s.scale - 0.1f) < 0.01f, "battery voltage learned in the body computer's block",
+          b.found ? sigStr(b) : "not found");
+    check(b.found && b.s.mode == SIG_VERIFIED, "...and confirmed against the ECU", b.found ? fmt("mode %u", b.s.mode) : "");
+    float v = 0; uint32_t age = 0; uint8_t src = 0;
+    const bool have = metricLookup(METRIC_ID_BATT_VOLTAGE, v, age, src);
+    check(have && std::fabs(v - sim::battVolts()) < 0.1f, "published from it", fmt("%.2f V (car %.2f V)", v, sim::battVolts()));
+    commonChecks();
+}
+
 /** Both guards off - the car's settings: bus-off after bus-off (the car had 200
  *  in five minutes, 2026-11-28) and the master never switches itself to
  *  listen-only nor pauses its requests: the storm breaker and the backoff are
@@ -5716,6 +5782,8 @@ static const Scenario SCENARIOS[] = {
     {"comp_reader", scCompReader, 0}, {"comp_off", scCompOff, 0},
     {"ecc_isr_capture", scEccIsrCapture, 0}, {"busoff_storm", scBusOffStorm, 0},
     {"busoff_guards_off", scBusOffGuardsOff, 0},
+    {"comp_learn", scCompLearn, 0},
+    {"comp_outputs", scCompOutputs, 0},
     {"ssm_nrc12_batch1", scSsmNrc12Batch1, 0}, {"comp_scan_dedup", scCompScanDedup, 0},
     {"learn_guards_and_arb", scLearnGuardsAndArb, 0},
     {"auto_disable_unsupported", scAutoDisableUnsupported, 0},

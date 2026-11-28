@@ -40,6 +40,7 @@
 #include "MasterConfig.h"
 #include "MasterPacket.h"
 #include "MasterTelemetry.h"
+#include "Computers.h"
 
 namespace {
 
@@ -209,13 +210,22 @@ struct Dead { uint32_t id; uint8_t start, len; bool be; };
 /** An active or confirming signal's bit mask, preventing a second metric from
  *  claiming the same (can_id, start, len) field. */
 struct Claim { uint32_t id; uint64_t mask; uint16_t metric; };
-/** An evicted candidate, in four bytes: the learner only looks at 11-bit
- *  identifiers (discover()), and a field is at most 16 bits long. 512 of them
- *  at eight bytes were 4 KB. */
+/** The learner looks at 11-bit identifiers and at the car's computers' read
+ *  blocks (compPseudoId: rows of the frame table, extended IDs no bus here
+ *  carries) - never at other extended frames. */
+static inline bool learnable(uint32_t id, bool extd) { return !extd || compPseudoId(id, true); }
+/** An identifier in 16 bits: an 11-bit one as it is, a computer's read block
+ *  folded to 0x8000 | 15 bits (a collision can only make an evicted candidate
+ *  look evicted for another field of a read block - never a wrong value). */
+static inline uint16_t id16(uint32_t id) {
+    return id <= 0x7FF ? (uint16_t)id : (uint16_t)(0x8000 | ((id ^ (id >> 15)) & 0x7FFF));
+}
+/** An evicted candidate, in four bytes: a field is at most 16 bits long. 512
+ *  of them at eight bytes were 4 KB. */
 struct Evicted {
     uint16_t id; uint8_t start, lenBe;
     bool is(uint32_t i, uint8_t s, uint8_t l, bool b) const {
-        return id == i && start == s && lenBe == (uint8_t)(l | (b ? 0x80 : 0));
+        return id == id16(i) && start == s && lenBe == (uint8_t)(l | (b ? 0x80 : 0));
     }
 };
 struct Sample { uint16_t metric; float value; };
@@ -442,10 +452,10 @@ int        Census::s_at = -1;
 
 const CensusView *lookup(Census &cen, uint32_t id, uint8_t &ci) {
     const CensusView *e = cen.row(ci);
-    if (e && e->id == id && !e->extd) return e;
+    if (e && e->id == id && learnable(e->id, e->extd)) return e;
     for (size_t i = 0; i < cen.size(); i++) {
         e = cen.row(i);
-        if (e && e->id == id && !e->extd) { ci = (uint8_t)i; return e; }
+        if (e && e->id == id && learnable(e->id, e->extd)) { ci = (uint8_t)i; return e; }
     }
     return nullptr;
 }
@@ -535,7 +545,7 @@ bool isDead(uint32_t id, uint8_t start, uint8_t len, bool be) {
 }
 
 void markDead(uint32_t id, uint8_t start, uint8_t len, bool be) {
-    s_dead[s_deadHead] = { (uint16_t)id, start, (uint8_t)(len | (be ? 0x80 : 0)) };
+    s_dead[s_deadHead] = { id16(id), start, (uint8_t)(len | (be ? 0x80 : 0)) };
     s_deadHead = (s_deadHead + 1) % MAX_DEAD;
     if (s_ndead < MAX_DEAD) s_ndead++;
 }
@@ -611,7 +621,7 @@ void discover(Census &cen) {
         const CensusView *row = cen.row(i);
         if (!row) continue;
         const CensusView &e = *row;
-        if (e.extd || e.dlc == 0 || e.count < 5 || e.ageMs > 10000) continue;
+        if (!learnable(e.id, e.extd) || e.dlc == 0 || e.count < 5 || e.ageMs > 10000) continue;
         if (e.id >= 0x7DF && e.id <= 0x7EF) continue;        // diagnostic replies
         const uint8_t ci = (uint8_t)i;
         for (uint8_t k = 0; k < e.dlc; k++) {
@@ -952,7 +962,7 @@ bool propose(uint16_t metric, uint32_t id, uint8_t start, uint8_t len, bool be,
     Cfg.lock();
     bool claimed = false;
     for (const auto &ex : Cfg.signals) {
-        if (!ex.extended && ex.canId == id && ex.metricId != metric &&
+        if (ex.extended == (id > 0x7FF) && ex.canId == id && ex.metricId != metric &&
             (ex.publishes() || ex.mode == SIG_AUTO) && (signalMask(ex) & mine)) {
             claimed = true;
             break;
@@ -961,7 +971,7 @@ bool propose(uint16_t metric, uint32_t id, uint8_t start, uint8_t len, bool be,
     if (!claimed) {
         if (Cfg.signals.size() < MAX_RT_SIGNALS) {
             RtSignal s;
-            s.canId = id; s.extended = false; s.startBit = start; s.bitLength = len;
+            s.canId = id; s.extended = id > 0x7FF; s.startBit = start; s.bitLength = len;
             s.bigEndian = be; s.isSigned = false; s.scale = scale; s.offset = offset;
             s.metricId = metric; s.mode = mode; s.refMetric = metric; s.learned = true;
             s.vtol = vtol; s.vspread = vspread;
@@ -1005,7 +1015,7 @@ void syncWithSignals(uint16_t *pending, size_t &nPending) {
             s_off[s_noff] = { s.canId, s.startBit, s.bitLength, s.bigEndian };
             s_offMetric[s_noff++] = s.metricId;
         }
-        if (!s.extended && (s.publishes() || s.mode == SIG_AUTO) && s_nClaims < MAX_RT_SIGNALS)
+        if (learnable(s.canId, s.extended) && (s.publishes() || s.mode == SIG_AUTO) && s_nClaims < MAX_RT_SIGNALS)
             s_claims[s_nClaims++] = { s.canId, signalMask(s), s.metricId };
         if (s.publishes()) { if (nl < MAX_LEARNED) s_learned[nl++] = s.metricId; }
         else if (s.mode == SIG_AUTO && s.learned) { if (nPending < MAX_RT_SIGNALS) pending[nPending++] = s.metricId; }
