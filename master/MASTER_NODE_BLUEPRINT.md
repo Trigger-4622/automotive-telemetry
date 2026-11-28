@@ -1,6 +1,8 @@
 # Master Node Blueprint — Automotive CAN → ESP-NOW Telemetry Bridge
 
-**Version 1.0 · Protocol v1 · Companion firmware to the ESP32-C3 Round Telemetry Display**
+**Version 1.0 · Protocol v1 · Companion firmware to the Wireless Telemetry Displays**
+
+> **Current Hardware & Feature Note:** This document captures the original architectural blueprint of the Master Node. The active production build in [`platformio.ini`](platformio.ini) targets an **ESP32-S3 DevKit (16 MB flash, dual OTA + 8 MB `logs` partition)** and includes **Subaru SSM2-over-CAN, autonomous signal learning, Teach-by-Doing, multi-ECU DTCs, DriveLog, and RawRec**. See [`../docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md) and [`../docs/FEATURES.md`](../docs/FEATURES.md) for the up-to-date hardware pinout and Verified vs. Experimental matrix.
 
 This document is the authoritative engineering blueprint for the **Master Node** ("Data
 Firehose"): a vehicle-mounted ESP32 that reads the CAN bus, parses raw frames into
