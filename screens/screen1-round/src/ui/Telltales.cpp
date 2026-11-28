@@ -569,7 +569,7 @@ bool Telltales::codeText(size_t i, uint32_t now, char *code, size_t cn, char *te
     dtcCode(raw, c);
     char of[12] = "";
     if (_nCodes > 1) snprintf(of, sizeof of, " %u/%d", k + 1, _nCodes);
-    snprintf(code, cn, "%s%s%s%s", c, mod == DTC_TRANSMISSION ? " TCM" : "",
+    snprintf(code, cn, "%s%s%s%s", c, dtcModuleTag(mod),
              kind == DTC_PENDING ? " PENDING" : kind == DTC_PERMANENT ? " PERM." : "", of);
     strlcpy(text, dtcText(raw), tn);
     return true;

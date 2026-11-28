@@ -477,6 +477,7 @@ static void levels(double *rpm, double *spd, double *thr) {
 }
 
 double (*sim::speedOverride)(double) = nullptr;
+double (*sim::rpmOverride)(double) = nullptr;
 
 Truth sim::truth() {
     const double t = elapsedS();
@@ -484,7 +485,7 @@ Truth sim::truth() {
     static bool init = false;
     if (!init) { levels(RPM, SPD, THR); init = true; }
     Truth r;
-    r.rpm = t < 8 ? 800 : profile(RPM, 8, 2.5, t);
+    r.rpm = rpmOverride ? rpmOverride(t) : t < 8 ? 800 : profile(RPM, 8, 2.5, t);
     r.speed = speedOverride ? speedOverride(t) : t < 8 ? 0 : profile(SPD, 8, 3.0, t);
     r.throttle = t < 8 ? 0 : profile(THR, 8, 2.2, t);
     r.coolant = 20 + std::min(70.0, t * 0.5);
@@ -834,7 +835,8 @@ struct IsoNode {
 };
 static IsoNode s_ecmNode{"ECM", 0x7E0, 0x7E8}, s_tcmNode{"TCM", 0x7E1, 0x7E9};
 static IsoNode s_biuNode{"BIU", 0x750, 0x758}, s_meterNode{"meter", 0x7C0, 0x7D0};
-static IsoNode s_vdcNode{"VDC", 0x7DE, 0x764};
+static IsoNode s_vdcNode{"VDC", 0x7DE, 0x764}, s_vdc7b0Node{"VDC7B0", 0x7B0, 0x7B8};
+static IsoNode s_srsNode{"SRS", 0x780, 0x788};
 static IsoNode s_epsNode{"EPS", 0x18DA30F1, 0x18DAF130};
 sim::OthersSim sim::others;
 std::map<uint32_t, int> sim::isoRequests;
@@ -979,6 +981,40 @@ static void obdIsoHandle(IsoNode &n, const std::vector<uint8_t> &req, bool funct
         nodeSend(n, {0x41, 0x00, d[0], d[1], d[2], d[3]}, at);
         return;
     }
+    if (tcm && !functional && (sim::others.bmLegacy || ecu.tcmUdsOnly)) {
+        if (svc == 0x22 && req.size() == 3) {
+            if (req[1] == 0x10 && req[2] == 0x17) {
+                nodeSend(n, {0x62, 0x10, 0x17, (uint8_t)std::clamp(ecu.cvtfTempC + 50, 0, 255)}, at);
+                return;
+            }
+            if (req[1] == 0xF1 && req[2] == 0x87) {
+                std::vector<uint8_t> r = {0x62, 0xF1, 0x87};
+                for (char ch : std::string("31711AJ250 CVT")) r.push_back((uint8_t)ch);
+                nodeSend(n, r, at);
+                return;
+            }
+            refuse(0x31);
+            return;
+        }
+        if (ecu.tcmUdsOnly && svc == 0x19 && req.size() >= 3 && req[1] == 0x02) {
+            std::vector<uint8_t> r = {0x59, 0x02, 0xFF};
+            for (uint16_t x : codesOf(true, 0x03)) { r.push_back(x >> 8); r.push_back(x & 0xFF); r.push_back(0x00); r.push_back(0x08); }
+            for (uint16_t x : codesOf(true, 0x07)) { r.push_back(x >> 8); r.push_back(x & 0xFF); r.push_back(0x00); r.push_back(0x04); }
+            nodeSend(n, r, at);
+            return;
+        }
+        if (ecu.tcmUdsOnly && svc == 0x14 && req.size() == 4) {
+            if (ecu.clearNeedsEngineOff && truth().rpm > 0) { refuse(0x22); return; }
+            ecu.tcmStored.clear(); ecu.tcmPending.clear(); T.p1718 = false;
+            sim::codesCleared++;
+            nodeSend(n, {0x54}, at);
+            return;
+        }
+        if (ecu.tcmUdsOnly && (svc == 0x03 || svc == 0x07 || svc == 0x0A || svc == 0x04)) {
+            refuse(0x11);
+            return;
+        }
+    }
     if (svc == 0x03 || svc == 0x07 || svc == 0x0A) {
         if (svc == 0x0A && !ecu.permanentCodes) { refuse(0x11); return; }
         const std::vector<uint16_t> c = codesOf(tcm, svc);
@@ -1022,32 +1058,157 @@ static void otherHandle(IsoNode &n, const std::vector<uint8_t> &req, bool functi
     auto refuse = [&](uint8_t code) { nodeSend(n, {0x7F, req[0], code}, at); };
     if (req[0] == 0x3E) { nodeSend(n, {0x7E, 0x00}, at); return; }
     if (functional) return;                      // the rest only to its own address
-    const bool biu = &n == &s_biuNode, meter = &n == &s_meterNode, vdc = &n == &s_vdcNode;
-    if (req[0] == 0x1A && req.size() == 2 && req[1] == 0x80 && (biu || meter || vdc)) {
+    const bool biu = &n == &s_biuNode, meter = &n == &s_meterNode,
+               vdc = (&n == &s_vdcNode || &n == &s_vdc7b0Node), srs = &n == &s_srsNode;
+
+    // DiagnosticSessionControl (10 <mode> -> 50 <mode>) in BM Legacy mode
+    if (o.bmLegacy && req[0] == 0x10 && req.size() >= 2) {
+        if (biu) o.biuExtSession = (req[1] != 0x01 && req[1] != 0x81);
+        nodeSend(n, {0x50, req[1]}, at);
+        return;
+    }
+    // KWP2000 ReadDTCByStatus (18 ...) on BIU, SRS, Meter in BM Legacy mode
+    if (o.bmLegacy && req[0] == 0x18 && (biu || srs || meter)) {
+        if (req.size() == 4 && req[1] != 0x00 && req[1] != 0x02) { refuse(0x12); return; }
+        const auto &dtcs = biu ? o.biuDtcs : srs ? o.srsDtcs : o.meterDtcs;
+        std::vector<uint8_t> r = {0x58, (uint8_t)dtcs.size()};
+        for (const auto &p : dtcs) { r.push_back(p.first >> 8); r.push_back(p.first & 0xFF); r.push_back(p.second); }
+        nodeSend(n, r, at);
+        return;
+    }
+    // UDS ReadDTCInformation (19 02 ...) on VDC (0x7B0) & EPS in BM Legacy mode
+    if (o.bmLegacy && req[0] == 0x19 && (vdc || &n == &s_epsNode)) {
+        if (req.size() < 3 || req[1] != 0x02) { refuse(0x12); return; }
+        std::vector<uint8_t> r = {0x59, 0x02, 0xFF};
+        if (vdc) {
+            for (const auto &p : o.vdcDtcs) {
+                r.push_back(p.first >> 8); r.push_back(p.first & 0xFF); r.push_back(0x00); r.push_back(p.second);
+            }
+        }
+        nodeSend(n, r, at);
+        return;
+    }
+    // DTC Clear (14 ...) in BM Legacy mode
+    if (o.bmLegacy && req[0] == 0x14) {
+        if ((vdc || &n == &s_epsNode) && req.size() == 4) {
+            if (vdc) { o.vdcDtcs.clear(); o.vdcCleared++; }
+            nodeSend(n, {0x54}, at);
+            return;
+        }
+        if ((biu || srs || meter) && req.size() == 3) {
+            // Simulate Subaru BIU accepting group 0x4000 (or 0xFF00 for SRS/Meter)
+            if (biu && req[1] == 0xFF && req[2] == 0x00) { refuse(0x31); return; } // forces fallback to 14 40 00!
+            if (biu)   { o.biuDtcs.clear();   o.biuCleared++; }
+            if (srs)   { o.srsDtcs.clear();   o.srsCleared++; }
+            if (meter) { o.meterDtcs.clear(); o.meterCleared++; }
+            nodeSend(n, {0x54, req[1], req[2]}, at);
+            return;
+        }
+        refuse(0x13);
+        return;
+    }
+
+    if (req[0] == 0x1A && req.size() == 2 && req[1] == 0x80 && (biu || meter || vdc || srs)) {
         std::vector<uint8_t> r = {0x5A, 0x80};
-        const char *tag = biu ? "88281AJ000 BIU" : meter ? "85002AJ000 METER" : "27596AJ000 VDC";
+        const char *tag = biu ? "88281AJ000 BIU" : meter ? "85002AJ000 METER" : srs ? "98221AJ000 SRS" : "27596AJ000 VDC";
         for (char ch : std::string(tag)) r.push_back((uint8_t)ch);
         nodeSend(n, r, at);
+        return;
+    }
+    // BIU Customization Write (3B 8A / 3B 8C) in BM Legacy mode
+    if (o.bmLegacy && biu && req[0] == 0x3B && req.size() >= 4) {
+        if (o.biuNeedsSession && !o.biuExtSession) { refuse(0x7F); return; }
+        if (req[1] == 0x8A && req.size() == 5) {
+            std::memcpy(o.biu52, &req[2], 3);
+            o.biuWrites++;
+            nodeSend(n, {0x7B, 0x8A}, at);
+            return;
+        }
+        if (req[1] == 0x8C && req.size() == 7) {
+            std::memcpy(o.biu53, &req[2], 5);
+            o.biuWrites++;
+            nodeSend(n, {0x7B, 0x8C}, at);
+            return;
+        }
+        refuse(0x31);
         return;
     }
     if (req[0] == 0x30 && req.size() >= 3) {
         o.ioAsked.push_back({req[1], req[2]});
         if (!biu) { refuse(0x11); return; }                // no output control
         if (req[1] != 0x01 && req[1] != 0x02 && req[1] != 0x10) { refuse(0x31); return; }
+        if (o.bmLegacy && req[2] == 0x07) {
+            if (o.biuNeedsSession && !o.biuExtSession) { refuse(0x7F); return; }
+            o.actuated++;
+            o.lastOutId  = req[1];
+            o.lastOutVal = req.size() >= 4 ? req[3] : 0;
+            o.outHolding = true;
+            nodeSend(n, {0x70, req[1], 0x07}, at);
+            return;
+        }
+        if (o.bmLegacy && req[2] == 0x00) {
+            o.outHolding = false;
+            o.outReleased++;
+            nodeSend(n, {0x70, req[1], 0x00}, at);
+            return;
+        }
         if (req[2] != 0x01) { o.actuated++; nodeSend(n, {0x70, req[1], req[2]}, at); return; }
         const uint8_t st = req[1] == 0x10 ? (o.defogOn ? 1 : 0) : req[1] == 0x01 ? 0x03 : 0;
         nodeSend(n, {0x70, req[1], 0x01, st}, at);
         return;
     }
     if (req[0] == 0x21 && req.size() == 2 && (biu || meter)) {
+        if (biu && o.bmLegacy) {
+            if (req[1] == 0x30) {
+                std::vector<uint8_t> r = {0x61, 0x30};
+                r.insert(r.end(), o.biu30, o.biu30 + 8);
+                o.reads++; nodeSend(n, r, at); return;
+            }
+            if (req[1] == 0x40) {
+                const uint8_t vBatt = (uint8_t)std::lround(13.8 / 0.0843);
+                const uint8_t vBack = (uint8_t)std::lround(12.6 / 0.0843);
+                const uint8_t vIgn  = (uint8_t)std::lround(13.7 / 0.0843);
+                const uint8_t vAcc  = (uint8_t)std::lround(13.6 / 0.0843);
+                const uint8_t amb   = (uint8_t)std::clamp((int)std::lround((o.ambientC + 40.0) * 2.0), 0, 255);
+                o.reads++;
+                nodeSend(n, {0x61, 0x40, vBatt, vBack, vIgn, vAcc, 100, 150, 120, amb, 80, 110, 160, 2}, at);
+                return;
+            }
+            if (req[1] == 0x41) {
+                const Truth tv = truth();
+                const uint16_t ws = (uint16_t)std::lround(tv.speed / 0.05625);
+                const uint16_t fc = 450;
+                o.reads++;
+                nodeSend(n, {0x61, 0x41, (uint8_t)(ws & 0xFF), (uint8_t)(ws >> 8), 0, 0, 3, 0, 0,
+                             (uint8_t)(fc & 0xFF), (uint8_t)(fc >> 8), (uint8_t)(tv.coolant + 40), 0, o.cvtStage, 4}, at);
+                return;
+            }
+            if (req[1] == 0x52) {
+                o.reads++;
+                nodeSend(n, {0x61, 0x52, o.biu52[0], o.biu52[1], o.biu52[2]}, at);
+                return;
+            }
+            if (req[1] == 0x53) {
+                std::vector<uint8_t> r = {0x61, 0x53};
+                r.insert(r.end(), o.biu53, o.biu53 + 5);
+                o.reads++; nodeSend(n, r, at); return;
+            }
+            if (req[1] == 0x54) {
+                o.reads++;
+                nodeSend(n, {0x61, 0x54, (uint8_t)(o.factoryMode ? 1 : 0)}, at);
+                return;
+            }
+        }
         if (biu && req[1] == 0x50) {
             std::vector<uint8_t> r = {0x61, 0x50};
             std::vector<uint8_t> d(16, 0);
             d[0] = (uint8_t)(o.lightsSw ? 0x10 : 0);
             d[1] = (uint8_t)((o.doorDriver ? 1 : 0) | (o.doorPass ? 2 : 0) | (o.doorRR ? 4 : 0) |
-                             (o.doorRL ? 8 : 0) | (o.boot ? 0x10 : 0));
+                             (o.doorRL ? 8 : 0) | (o.boot ? 0x10 : 0) |
+                             (o.cvtPaddleUp ? 0x20 : 0) | (o.cvtPaddleDown ? 0x40 : 0));
             d[4] = (uint8_t)(o.handbrake ? 1 : 0);
             d[5] = 0x40;                                  // something that never moves
+            d[7] = (uint8_t)(o.cvtfLamp ? 0x10 : 0);
             if (o.battRamp) d[8] = (uint8_t)std::lround(sim::battVolts() * 10);   // the battery, 0.1 V a count
             r.insert(r.end(), d.begin(), d.end());
             o.reads++;
@@ -1078,7 +1239,8 @@ static void otherHandle(IsoNode &n, const std::vector<uint8_t> &req, bool functi
 /** Does this node answer @p svc? */
 static void nodeHandle(IsoNode &n, const std::vector<uint8_t> &req, bool functional) {
     if (req.empty()) return;
-    if (&n == &s_biuNode || &n == &s_meterNode || &n == &s_vdcNode || &n == &s_epsNode) {
+    if (&n == &s_biuNode || &n == &s_meterNode || &n == &s_vdcNode || &n == &s_vdc7b0Node ||
+        &n == &s_srsNode || &n == &s_epsNode) {
         otherHandle(n, req, functional);
         return;
     }
@@ -1216,6 +1378,10 @@ esp_err_t twai_transmit(const twai_message_t *m, TickType_t) {
     } else if (sim::others.enabled) {
         if (!m->extd && m->identifier == s_biuNode.reqId)   nodeFrame(s_biuNode, *m, false);
         if (!m->extd && m->identifier == s_meterNode.reqId) nodeFrame(s_meterNode, *m, false);
+        if (!m->extd && sim::others.bmLegacy && m->identifier == s_vdc7b0Node.reqId)
+            nodeFrame(s_vdc7b0Node, *m, false);
+        if (!m->extd && sim::others.bmLegacy && m->identifier == s_srsNode.reqId)
+            nodeFrame(s_srsNode, *m, false);
         if (!m->extd && sim::others.func700 && m->identifier == s_vdcNode.reqId)
             nodeFrame(s_vdcNode, *m, false);
         if (!m->extd && sim::others.func700 && m->identifier == 0x700) {

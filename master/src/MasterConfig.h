@@ -411,6 +411,9 @@ public:
     /** Read the trouble codes this often while the car is on, seconds
      *  (0 = only when the portal asks). */
     uint16_t dtcPollS    = 60;
+    /** Also poll non-emissions computers (BIU, ABS/VDC, EPS, SRS, Meter, A/C)
+     *  for trouble codes alongside ECM and TCM (false = only on "Scan all ECUs"). */
+    bool     dtcAllEcus  = false;
     /** Data blocks of the car's computers read into the frame table
      *  (Computers.h): "21 <lid>" to tx, answered on rx, every ms. Empty =
      *  none read. IDs above 0x7FF are 29-bit. At most MAX_READS. */

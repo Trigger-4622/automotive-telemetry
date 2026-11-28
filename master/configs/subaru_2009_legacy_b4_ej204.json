@@ -52,6 +52,7 @@
   "ecu_cal_id": "D30Z4EC3",
   "vin": "",
   "dtc_poll_s": 60,
+  "dtc_all_ecus": true,
   "oil_every_km": 7500,
   "oil_at_km": -1,
   "log_on": true,

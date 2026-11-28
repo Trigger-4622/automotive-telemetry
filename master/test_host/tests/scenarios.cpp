@@ -20,6 +20,7 @@
 #include "esp_ota_ops.h"
 #include "DriveLog.h"
 #include "RawRec.h"
+#include "Biu.h"
 #include "Computers.h"
 #include <array>
 #include "DtcText.h"
@@ -5689,6 +5690,222 @@ static void scPresetLegacyB4() {
     check(gotLv && (int)lv == 'P', "0x253 decodes Gear Lever P", fmt("%.0f", lv));
 }
 
+/**
+ * Multi-ECU Trouble Code Scanner & Clearer across 5th-gen Subaru BM Legacy
+ * computers: ECM (0x7E0 OBD-II), Lineartronic CVT TCM (0x7E1 UDS 19 02 fallback),
+ * BIU (0x750 KWP2000 18 00 FF 00 & 14 40 00 group clear), ABS/VDC (0x7B0 UDS
+ * 19 02), and Airbag SRS (0x780 KWP2000, protected from wildcard Clear All).
+ */
+static void scMultiEcuDtc() {
+    sim::others.enabled  = true;
+    sim::others.bmLegacy = true;
+    sim::speedOverride   = [](double) { return 0.0; };
+    ecu.tcmUdsOnly       = true;                    // JDM CVT TCM: speaks UDS 19 02 / 14 FF FF FF
+    ecu.ecmStored        = {0x0700};                // P0700
+    ecu.tcmStored        = {0x0841};                // P0841 CVT fluid press. sensor A perf.
+    ecu.tcmPending       = {0x2764};                // P2764 Lock-up solenoid circuit low
+    sim::others.biuDtcs  = {{0x8221, 0x60}, {0xD222, 0x00}}; // B0221 stored, U1222 pending
+    sim::others.vdcDtcs  = {{0x4071, 0x08}};        // C0071 Steering angle sensor stored
+    sim::others.srsDtcs  = {{0x9101, 0x60}};        // B1101 stored in Airbag SRS
+
+    storedConfig(R"({"dtc_poll_s":0,"start_delay_s":0,"learn":false})");
+    boot();
+    runUntil(4.0);
+
+    // 1. Trigger "Scan all ECUs" (as from the portal's button)
+    codesRequestRead(true);
+    for (int i = 0; i < 60; i++) {
+        runUntil(tNow() + 0.25);
+        CodesStatus cs; codesGetStatus(cs);
+        if (cs.haveRead && !cs.busy) break;
+    }
+    runUntil(tNow() + 1.0);
+    CodesStatus cs; codesGetStatus(cs);
+    check(cs.haveRead && cs.allScanned && cs.n == 7, "all 7 codes discovered across 5 ECUs",
+          fmt("n=%u note='%s'", cs.n, cs.note));
+    check(shownValue(METRIC_ID_DTC_TOTAL) == 7, "all 7 codes published to displays",
+          fmt("%.0f", shownValue(METRIC_ID_DTC_TOTAL)));
+
+    // Verify 4-bit module packing on ESP-NOW display slots (stored codes come first)
+    bool sawCvt = false, sawBiu = false, sawVdc = false, sawSrs = false, sawPendU1222 = false;
+    for (int slot = 0; slot < 7; slot++) {
+        const std::string sc = shownCode(slot);
+        if (sc == "P0841 stored transmission") sawCvt = true;
+        if (sc == "B0221 stored body")         sawBiu = true;
+        if (sc == "C0071 stored abs/vdc")      sawVdc = true;
+        if (sc == "B1101 stored airbag")       sawSrs = true;
+        if (sc == "U1222 pending body")        sawPendU1222 = true;
+    }
+    check(sawCvt && sawBiu && sawVdc && sawSrs && sawPendU1222,
+          "CVT (UDS), BIU (KWP), VDC (UDS) and SRS (KWP) codes unpacked with exact module & kind");
+    check(!std::strcmp(dtcText(0x0841), "CVT fluid press. sensor A perf.") &&
+          !std::strcmp(dtcText(0x8221), "Wiper deicer / lighting circuit") &&
+          !std::strcmp(dtcText(0xD222), "BIU lost CAN from TCM/CVT"),
+          "Subaru BM/CVT/BIU code descriptions resolved");
+    check(cs.ecus[1].proto == DTC_PROTO_UDS && cs.ecus[2].proto == DTC_PROTO_KWP &&
+          cs.ecus[3].proto == DTC_PROTO_UDS && cs.ecus[5].proto == DTC_PROTO_KWP,
+          "each ECU's protocol (UDS vs KWP2000) detected and cached",
+          fmt("tcm=%u biu=%u vdc=%u srs=%u", cs.ecus[1].proto, cs.ecus[2].proto, cs.ecus[3].proto, cs.ecus[5].proto));
+
+    // 2. Per-ECU Clear: clear ONLY BIU (slot 2) -> uses fallback 14 40 00, leaves ECM/CVT/VDC/SRS intact
+    char why[64] = "";
+    check(codesRequestClearModule(2, why, sizeof why), "per-ECU clear queued for BIU (slot 2)", why);
+    runUntil(tNow() + 6.0);
+    codesGetStatus(cs);
+    check(sim::others.biuCleared == 1 && sim::others.vdcCleared == 0 && sim::others.srsCleared == 0 &&
+          sim::codesCleared == 0, "only BIU cleared (via KWP 14 40 00 fallback); other ECUs untouched",
+          fmt("biu=%d vdc=%d srs=%d obd=%d", sim::others.biuCleared, sim::others.vdcCleared,
+              sim::others.srsCleared, sim::codesCleared));
+    check(cs.n == 5 && std::strstr(cs.clearNote, "body cleared") != nullptr,
+          "BIU's 2 codes gone, remaining 5 codes still listed", fmt("n=%u '%s'", cs.n, cs.clearNote));
+
+    // 3. Wildcard Clear All (-1): clears ECM (04), CVT TCM (14 FF FF FF), VDC (14 FF FF FF),
+    //    and SAFELY SKIPS Airbag SRS (slot 5)!
+    check(codesRequestClear(why, sizeof why), "Clear All queued", why);
+    runUntil(tNow() + 7.0);
+    codesGetStatus(cs);
+    check(sim::codesCleared == 2 && sim::others.vdcCleared == 1 && sim::others.srsCleared == 0,
+          "Clear All cleared ECM, UDS CVT TCM & VDC while protecting Airbag SRS",
+          fmt("obd=%d vdc=%d srs=%d", sim::codesCleared, sim::others.vdcCleared, sim::others.srsCleared));
+    check(cs.n == 1 && shownCode(0) == "B1101 stored airbag",
+          "only SRS code remains after wildcard Clear All", shownCode(0));
+
+    // 4. Explicit SRS clear (slot 5) works when directly targeted by user
+    check(codesRequestClearModule(5, why, sizeof why), "explicit SRS clear queued", why);
+    runUntil(tNow() + 6.0);
+    codesGetStatus(cs);
+    check(sim::others.srsCleared == 1 && cs.n == 0 && shownValue(METRIC_ID_DTC_TOTAL) == 0,
+          "explicit SRS clear succeeded; 0 codes left anywhere", fmt("n=%u", cs.n));
+    commonChecks();
+}
+
+/**
+ * 5th-Gen Subaru BM Legacy BIU (0x750 -> 0x758) & Lineartronic CVT gateway:
+ * block discovery & decoding, live diff refresh, ISO-TP command console with
+ * safety blocks, KOEO-gated 3B 8A/8C customization read-modify-write with
+ * automatic extended-session negotiation, and bounded 30 output actuation with
+ * automatic timer release + engine-start abort!
+ */
+static void scBiuBmLegacy() {
+    sim::others.enabled    = true;
+    sim::others.bmLegacy   = true;
+    sim::others.ambientC   = 23.5;
+    sim::others.cvtStage   = 4;
+    sim::others.doorDriver = true;
+    sim::others.cvtPaddleUp = true;
+    sim::others.cvtfLamp   = true;
+    ecu.fewPids            = true;                   // Legacy BM: ambient sensor is on BIU, not OBD 0x46
+    ecu.cvtfTempC          = 73;
+    sim::speedOverride     = [](double) { return 0.0; };
+    sim::rpmOverride       = [](double) { return 850.0; };   // engine running initially
+
+    storedConfig(R"({"dtc_poll_s":0,"start_delay_s":0,"learn":false})");
+    boot();
+    runUntil(3.0);
+
+    auto waitBiuIdle = [&]() {
+        for (int i = 0; i < 80; i++) {
+            runUntil(tNow() + 0.15);
+            BiuStatus bs; biuGetStatus(bs);
+            if (!bs.busy && !bs.cmd.busy) return bs;
+        }
+        BiuStatus bs; biuGetStatus(bs);
+        return bs;
+    };
+
+    // 1. Connect & read BIU + Lineartronic CVT gateway
+    char why[96] = "";
+    check(biuRequestProbe(why, sizeof why), "BIU probe starts", why);
+    BiuStatus bs = waitBiuIdle();
+    check(bs.connected && !std::strcmp(bs.partId, "88281AJ000 BIU") && bs.nBlocks == 8,
+          "BIU connected, KWP part ID and 8 BM/SSM blocks read",
+          fmt("part='%s' blocks=%u", bs.partId, bs.nBlocks));
+    check(bs.dec.have40 && std::fabs(bs.dec.ctrlBattV - 13.8f) < 0.15f &&
+          std::fabs(bs.dec.ambientC - 23.5f) < 0.1f,
+          "21 40 decoded battery voltage & ambient temp",
+          fmt("batt=%.2fV amb=%.1fC", bs.dec.ctrlBattV, bs.dec.ambientC));
+    check(bs.dec.have41 && bs.dec.cvtStage == 4 && bs.dec.blowerStep == 3,
+          "21 41 decoded gateway CVT stage & blower", fmt("stage=%u blower=%u", bs.dec.cvtStage, bs.dec.blowerStep));
+    check(bs.dec.have50 && (bs.dec.swBits & (1u << 0)) && (bs.dec.swBits & (1u << 22)) &&
+          (bs.dec.swBits & (1u << 25)), "21 50 decoded Door FL, CVT Paddle + and CVTF Temp Lamp");
+    check(bs.dec.cvtTempOk && bs.dec.cvtTempC == 73 && !std::strcmp(bs.dec.cvtPart, "31711AJ250 CVT"),
+          "Lineartronic CVT 0x7E1 UDS 22 10 17 CVTF temp (73 C) & part ID read",
+          fmt("%d C '%s'", (int)bs.dec.cvtTempC, bs.dec.cvtPart));
+
+    float amb = 0, atf = 0; uint32_t age = 0; uint8_t src = 0;
+    check(metricLookup(METRIC_ID_AMBIENT_TEMP, amb, age, src) && std::fabs(amb - 23.5f) < 0.1f &&
+          metricLookup(METRIC_ID_ATF_TEMP, atf, age, src) && std::fabs(atf - 73.0f) < 0.1f,
+          "BIU ambient temp and CVT fluid temp published to telemetry store");
+
+    // 2. Refresh tracks previous block bytes for live diff
+    sim::others.biu30[2] = 0x99;
+    check(biuRequestRefresh(why, sizeof why), "BIU refresh starts", why);
+    bs = waitBiuIdle();
+    check(bs.blocks[0].lid == 0x30 && bs.blocks[0].reads == 2 &&
+          bs.blocks[0].prev[2] == 0x04 && bs.blocks[0].data[2] == 0x99,
+          "21 30 refresh captured previous vs changed byte for diffing");
+
+    // 3. Interactive Command Console: safety blocks + live TX/RX
+    const uint8_t badReset[2] = {0x11, 0x01};
+    check(!biuRequestSend(0x750, 0x758, badReset, 2, why, sizeof why) && std::strstr(why, "blocked"),
+          "dangerous ECUReset (0x11) command blocked", why);
+    const uint8_t tpReq[2] = {0x3E, 0x00};
+    check(!biuRequestSend(0x705, 0x70D, tpReq, 2, why, sizeof why) && std::strstr(why, "broadcasts"),
+          "command to broadcast CAN ID 0x705 blocked", why);
+    const uint8_t rd30[2] = {0x21, 0x30};
+    check(biuRequestSend(0x750, 0x758, rd30, 2, why, sizeof why), "21 30 command accepted", why);
+    bs = waitBiuIdle();
+    check(bs.cmd.done && bs.cmd.ok && bs.cmd.rspLen == 10 && bs.cmd.rsp[0] == 0x61 && bs.cmd.rsp[4] == 0x99,
+          "command console captured full 61 30 positive reply");
+
+    // 4. KOEO Safety Gate: writes & output tests refused while engine is running (RPM = 850)!
+    check(!biuRequestCustomWrite(BIU_CFG_TIME_TEMP, 2, 2, -3, why, sizeof why) &&
+          std::strstr(why, "engine off"), "3B 8A customization refused while engine running", why);
+    check(!biuRequestActuate(0x10, 0x01, 1500, why, sizeof why) &&
+          std::strstr(why, "engine off"), "30 output actuation refused while engine running", why);
+    check(sim::others.biuWrites == 0 && sim::others.actuated == 0, "nothing written or switched with engine running");
+
+    // 5. Switch to KOEO (RPM = 0, stationary): write 3B 8A & 3B 8C with auto session negotiation
+    sim::rpmOverride = [](double) { return 0.0; };
+    runUntil(tNow() + 0.5);
+    check(biuRequestCustomWrite(BIU_CFG_TIME_TEMP, 2, 2, -3, why, sizeof why),
+          "3B 8A customization accepted in KOEO", why);
+    bs = waitBiuIdle();
+    check(sim::others.biuWrites == 1 && !sim::others.biuExtSession &&
+          bs.dec.roomLampDelay == 2 && bs.dec.autoLockSec == 20 && bs.dec.tempOffsetHalfC == -3,
+          "3B 8A negotiated session 10 03, wrote Short/20s/-1.5C, verified via re-read, and closed session",
+          bs.writeNote);
+
+    check(biuRequestCustomWrite(BIU_CFG_OPTION_BIT, 1, 0, 0, why, sizeof why),
+          "3B 8C comfort option bit toggle accepted in KOEO", why);
+    bs = waitBiuIdle();
+    check(sim::others.biuWrites == 2 && (bs.dec.optBytes[1] & 0x01) == 0 &&
+          (bs.dec.optBytes[3] & 0x10) != 0,
+          "3B 8C cleared chirp bit while preserving AT/CVT vehicle coding bytes", bs.writeNote);
+
+    // 6. Bounded Output Actuation (1.5 s timer auto-release + engine-start immediate abort)
+    check(biuRequestActuate(0x10, 0x01, 1500, why, sizeof why), "output 0x10 test queued in KOEO", why);
+    runUntil(tNow() + 0.4);
+    biuGetStatus(bs);
+    check(bs.actActive && sim::others.outHolding && sim::others.lastOutId == 0x10,
+          "output 0x10 active on BIU");
+    runUntil(tNow() + 1.6);
+    biuGetStatus(bs);
+    check(!bs.actActive && !sim::others.outHolding && sim::others.outReleased == 1,
+          "output 0x10 automatically returned to BIU (30 10 00) after 1.5 s timer", bs.writeNote);
+
+    check(biuRequestActuate(0x02, 0x01, 4000, why, sizeof why), "output 0x02 4 s test queued", why);
+    runUntil(tNow() + 0.4);
+    check(sim::others.outHolding && sim::others.lastOutId == 0x02, "output 0x02 active");
+    sim::rpmOverride = [](double) { return 900.0; };   // driver starts engine mid-test!
+    runUntil(tNow() + 0.4);
+    biuGetStatus(bs);
+    check(!bs.actActive && !sim::others.outHolding && sim::others.outReleased == 2,
+          "starting engine immediately aborts active output test (30 02 00)", bs.writeNote);
+
+    commonChecks();
+}
+
 static const Scenario SCENARIOS[] = {
     {"auto", scAuto, 0}, {"silent", scSilent, 0}, {"mode_switch", scModeSwitch, 0},
     {"guard", scGuard, 0}, {"guard_off", scGuardOff, 0}, {"idle_errors", scIdleErrors, 0},
@@ -5788,6 +6005,8 @@ static const Scenario SCENARIOS[] = {
     {"learn_guards_and_arb", scLearnGuardsAndArb, 0},
     {"auto_disable_unsupported", scAutoDisableUnsupported, 0},
     {"preset_legacy_b4", scPresetLegacyB4, 0},
+    {"multi_ecu_dtc", scMultiEcuDtc, 0},
+    {"biu_bm_legacy", scBiuBmLegacy, 0},
 };
 
 static const Scenario *s_sc = nullptr;
