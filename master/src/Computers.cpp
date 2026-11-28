@@ -26,7 +26,7 @@ static constexpr uint8_t  FAILS_SLOW  = 5;           /**< Unanswered reads in a 
 static constexpr uint32_t SLOW_MS     = 10000;       /**< ...that block is asked only this often. */
 static constexpr uint8_t  MAX_PARTS   = 8;           /**< Eight bytes a frame-table row: 64 bytes. */
 
-enum Phase : uint8_t { PH_IDLE, PH_FIND11, PH_FIND29, PH_ASK, PH_SEARCH, PH_VERIFY };
+enum Phase : uint8_t { PH_IDLE, PH_FIND11, PH_FIND29, PH_ASK, PH_SEARCH, PH_VERIFY, PH_OUTPUTS };
 
 /** The questions of "who are you", in CompAsk order. */
 static const uint8_t ASK_REQ[ASK_N][3] = {
@@ -96,7 +96,11 @@ static const char *blocked() {
     return "";
 }
 
-static bool busyPhase() { return s_scanWanted || s_searchWanted >= 0 || s_phase != PH_IDLE; }
+static volatile int s_outputsWanted = -1;
+static uint8_t s_outRun = 0, s_outRunCode = 0;   /**< Same refusal in a row, from the first id. */
+static bool busyPhase() {
+    return s_scanWanted || s_searchWanted >= 0 || s_outputsWanted >= 0 || s_phase != PH_IDLE;
+}
 
 bool compRequestScan(char *why, size_t cap) {
     const char *b = blocked();
@@ -115,10 +119,21 @@ bool compRequestSearch(size_t i, char *why, size_t cap) {
     return true;
 }
 
+bool compRequestOutputs(size_t i, char *why, size_t cap) {
+    const char *b = blocked();
+    if (*b) { snprintf(why, cap, "%s", b); return false; }
+    if (busyPhase()) { snprintf(why, cap, "a scan or search is running"); return false; }
+    if (i >= s_foundN) { snprintf(why, cap, "no such computer - find them first"); return false; }
+    s_outputsWanted = (int)i;
+    return true;
+}
+
 static void stop(const char *note) {
     portENTER_CRITICAL(&s_mux);
     if (s_phase == PH_SEARCH && s_st.searching >= 0 && s_found[s_st.searching].search == SEARCH_RUNNING)
         s_found[s_st.searching].search = SEARCH_NONE;
+    if (s_phase == PH_OUTPUTS && s_st.searching >= 0 && s_found[s_st.searching].outputs == OUT_RUNNING)
+        s_found[s_st.searching].outputs = OUT_NONE;
     s_phase = PH_IDLE;
     s_st.phase = PH_IDLE;
     s_st.searching = -1;
@@ -386,6 +401,73 @@ static void searchStep() {
     }
 }
 
+/**
+ * "Find its outputs": "30 <id> 01" for id 0x01-0xFE - KWP2000
+ * InputOutputControlByLocalIdentifier with the control parameter
+ * reportCurrentState, the one that only reads. A positive answer
+ * ("70 <id> 01 state...") is an output and its state; "no such one" (0x31)
+ * is passed over; any other refusal is kept too - the identifier is there,
+ * the question was not welcome (see CompOutputs). No other control parameter
+ * is ever sent: nothing is switched (comp_outputs checks every request).
+ */
+static void outputsStep() {
+    const int i = s_st.searching;
+    const uint32_t tx = s_found[i].tx, rx = s_found[i].rx;
+    uint8_t rsp[32];
+    size_t got;
+    char why[48];
+    for (uint8_t k = 0; k < STEP_ASKS && s_lid <= 0xFE; k++) {
+        portENTER_CRITICAL(&s_mux);
+        s_st.at  = s_lid;
+        s_st.pct = (uint8_t)(s_lid * 100 / 0xFF);
+        portEXIT_CRITICAL(&s_mux);
+        const uint8_t req[3] = { 0x30, (uint8_t)s_lid, 0x01 };
+        const IsoResult r = isoExchange(tx, rx, tx, req, 3, rsp, sizeof rsp, got, READ_MS, why, sizeof why);
+        if (busy(r)) return;
+        uint8_t state = OUT_RUNNING;
+        const bool positive = r == ISO_OK && got >= 2 && rsp[0] == 0x70 && rsp[1] == s_lid;
+        const uint8_t code = (r == ISO_NRC && got >= 3) ? rsp[2] : 0;
+        if (positive || (code && code != 0x31 && code != 0x11)) {
+            portENTER_CRITICAL(&s_mux);
+            CompFound &f = s_found[i];
+            if (f.nOut < COMP_MAX_OUTS) {
+                const uint8_t o = f.nOut++;
+                f.outId[o] = (uint8_t)s_lid;
+                f.outCode[o] = positive ? 0 : code;
+                const size_t skip = positive ? (got >= 3 && rsp[2] == 0x01 ? 3 : 2) : got;
+                const size_t n = got > skip ? got - skip : 0;
+                f.outLen[o] = (uint8_t)(n > 255 ? 255 : n);
+                memcpy(f.outState[o], rsp + skip, n < 4 ? n : 4);
+            }
+            portEXIT_CRITICAL(&s_mux);
+        }
+        // The same refusal for every one from the first: the question, not
+        // the outputs, is refused - eight are enough to say so.
+        if (code && code != 0x31 && s_outRun == s_lid - 1 && (s_outRun == 0 || code == s_outRunCode)) {
+            s_outRunCode = code;
+            s_outRun++;
+        }
+        if (code == 0x11 || (r == ISO_NO_REPLY && ++s_lidSilent >= 3 && s_lid <= 3)) state = OUT_NO_SERVICE;
+        else if (s_outRun >= 8) state = OUT_ALL_REFUSED;
+        s_lid++;
+        if (state != OUT_RUNNING || s_lid > 0xFE) {
+            portENTER_CRITICAL(&s_mux);
+            CompFound &f = s_found[i];
+            f.outputs = state == OUT_RUNNING ? OUT_DONE : state;
+            if (state == OUT_ALL_REFUSED) { f.outAll = s_outRunCode; f.nOut = 0; }
+            s_phase = PH_IDLE;
+            s_st.phase = PH_IDLE;
+            s_st.searching = -1;
+            s_st.pct = 100;
+            portEXIT_CRITICAL(&s_mux);
+            log_i("computers: 0x%X outputs: %u%s", (unsigned)tx, (unsigned)f.nOut,
+                  state == OUT_NO_SERVICE ? " - it does not have service 30" :
+                  state == OUT_ALL_REFUSED ? " - every one refused alike" : "");
+            return;
+        }
+    }
+}
+
 /* ─────────────────────────────── the reader ─────────────────────────────── */
 
 /** An answer to "21 <lid>": into the frame table, eight bytes a row. */
@@ -461,10 +543,10 @@ static void readStep() {
 }
 
 void compStep() {
-    if (s_scanWanted || s_searchWanted >= 0) {
+    if (s_scanWanted || s_searchWanted >= 0 || s_outputsWanted >= 0) {
         if (!s_found) {
             CompFound *f = new (std::nothrow) CompFound[COMP_MAX];
-            if (!f) { s_scanWanted = false; s_searchWanted = -1; stop("out of memory"); return; }
+            if (!f) { s_scanWanted = false; s_searchWanted = -1; s_outputsWanted = -1; stop("out of memory"); return; }
             portENTER_CRITICAL(&s_mux);
             s_found = f;
             portEXIT_CRITICAL(&s_mux);
@@ -481,6 +563,25 @@ void compStep() {
             s_st.phase = PH_FIND11;
             portEXIT_CRITICAL(&s_mux);
             log_i("computers: asking 0x%03X-0x%03X and every 29-bit one", (unsigned)FIRST11, (unsigned)LAST11);
+        } else if (s_outputsWanted >= 0) {
+            const int i = s_outputsWanted;
+            s_outputsWanted = -1;
+            portENTER_CRITICAL(&s_mux);
+            CompFound &f = s_found[i];
+            f.nOut = 0;
+            f.outAll = 0;
+            f.outputs = OUT_RUNNING;
+            s_lid = 1;
+            s_lidSilent = 0;
+            s_outRun = 0;
+            s_outRunCode = 0;
+            s_phase = PH_OUTPUTS;
+            s_st.phase = PH_OUTPUTS;
+            s_st.searching = (int8_t)i;
+            s_st.pct = 0;
+            s_st.note[0] = '\0';
+            portEXIT_CRITICAL(&s_mux);
+            log_i("computers: asking 0x%X for the state of each of its outputs", (unsigned)f.tx);
         } else {
             const int i = s_searchWanted;
             s_searchWanted = -1;
@@ -508,6 +609,7 @@ void compStep() {
             case PH_VERIFY: verifyStep(); break;
             case PH_ASK:    askStep(); break;
             case PH_SEARCH: searchStep(); break;
+            case PH_OUTPUTS: outputsStep(); break;
             default: break;
         }
         return;                                    // the reader waits for it
@@ -522,6 +624,7 @@ void compGetStatus(CompStatus &out) {
     // Asked for, not yet begun (the codes task takes it within 100 ms).
     if (s_scanWanted) out.phase = PH_FIND11;
     else if (s_searchWanted >= 0) { out.phase = PH_SEARCH; out.searching = (int8_t)s_searchWanted; }
+    else if (s_outputsWanted >= 0) { out.phase = PH_OUTPUTS; out.searching = (int8_t)s_outputsWanted; }
     portEXIT_CRITICAL(&s_mux);
 }
 

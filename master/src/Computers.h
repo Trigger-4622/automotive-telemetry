@@ -58,6 +58,7 @@ static inline uint32_t compPseudo(uint32_t tx, uint8_t lid, uint8_t part) {
 
 static constexpr size_t COMP_MAX      = 16;   /**< Computers a scan keeps.          */
 static constexpr size_t COMP_MAX_LIDS = 24;   /**< Blocks a search keeps.           */
+static constexpr size_t COMP_MAX_OUTS = 24;   /**< Outputs an output search keeps.  */
 
 /** The ways a computer is asked who it is. */
 enum CompAsk : uint8_t { ASK_OBD, ASK_SSM, ASK_KWP, ASK_UDS_NAME, ASK_UDS_PART, ASK_N };
@@ -74,6 +75,12 @@ struct CompAnswer {
 
 /** Where a computer's data search is. */
 enum CompSearch : uint8_t { SEARCH_NONE, SEARCH_RUNNING, SEARCH_DONE, SEARCH_NO_SERVICE };
+/** Where a computer's output search is (KWP2000 0x30, "report current state"
+ *  only). OUT_ALL_REFUSED: the first identifiers were all refused with one
+ *  code (outAll) - the service is there, but not for this question in this
+ *  session (0x12: no "report current state"; 0x22: conditions; 0x33: security
+ *  access; 0x7F/0x80: another diagnostic session). */
+enum CompOutputs : uint8_t { OUT_NONE, OUT_RUNNING, OUT_DONE, OUT_NO_SERVICE, OUT_ALL_REFUSED };
 
 /** @brief One computer that answered. */
 struct CompFound {
@@ -84,13 +91,22 @@ struct CompFound {
     uint8_t    nLids = 0;
     uint8_t    lid[COMP_MAX_LIDS] = {};
     uint8_t    lidLen[COMP_MAX_LIDS] = {};  /**< Bytes of each block (after "61 lid"). */
+    uint8_t    outputs = OUT_NONE;          /**< @ref CompOutputs.                      */
+    uint8_t    outAll = 0;                  /**< OUT_ALL_REFUSED: the refusal code.      */
+    uint8_t    nOut = 0;
+    uint8_t    outId[COMP_MAX_OUTS] = {};   /**< Each output identifier that exists...   */
+    uint8_t    outCode[COMP_MAX_OUTS] = {}; /**< ...0 if it reported its state, else the
+                                                 refusal it gave (not "no such one").     */
+    uint8_t    outLen[COMP_MAX_OUTS] = {};  /**< Bytes of state reported (after 70 id 01).*/
+    uint8_t    outState[COMP_MAX_OUTS][4] = {};
 };
 
 /** @brief The scan, for the portal. */
 struct CompStatus {
     uint8_t  phase = 0;           /**< 0 idle, 1 finding (11-bit), 2 finding (29-bit),
                                        3 asking who they are, 4 searching one's data,
-                                       5 verifying direct replies. */
+                                       5 verifying direct replies, 6 searching one's
+                                       outputs. */
     uint32_t at = 0;              /**< The ID being asked.                       */
     uint8_t  pct = 0;
     bool     scanned = false;     /**< A scan has finished since boot.           */
@@ -119,6 +135,10 @@ void compStep();
 bool compRequestScan(char *why, size_t cap);
 /** @brief Search computer @p i's data blocks. @return false (and why). */
 bool compRequestSearch(size_t i, char *why, size_t cap);
+/** @brief Search computer @p i's outputs: "30 <id> 01" (KWP2000
+ *  InputOutputControlByLocalIdentifier, reportCurrentState) for every id -
+ *  each output's state read, none moved. @return false (and why). */
+bool compRequestOutputs(size_t i, char *why, size_t cap);
 void compGetStatus(CompStatus &out);
 /** @brief Computer @p i of the last scan. */
 bool compFoundAt(size_t i, CompFound &out);

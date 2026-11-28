@@ -315,6 +315,19 @@ struct OthersSim {
     bool     doorDriver = false, doorPass = false, doorRL = false, doorRR = false;
     bool     boot = false, lightsSw = false, handbrake = false;
     int      reads = 0;                  ///< Data blocks answered.
+    /** The battery between 12.8 and 14.4 V, a level every 8 s as loads switch
+     *  (the learner wants a value that moves both ways and holds still): the
+     *  ECU reports it (SSM2 0x1C, PID 0x42) and so does the body computer, in
+     *  block 0x50 byte 8 (0.1 V a count) - a value the learner can find
+     *  in a computer's read block (comp_learn). */
+    bool     battRamp = false;
+    /** Output control (KWP2000 0x30) as the body computer has it: outputs 0x01
+     *  (door locks), 0x02 (horn) and 0x10 (rear defogger) report their state to
+     *  "30 id 01"; every other id is "no such one" (31). Any other control
+     *  parameter would switch something: counted in `actuated`. */
+    int      actuated = 0;
+    bool     defogOn = false;
+    std::vector<std::pair<uint8_t, uint8_t>> ioAsked;   ///< (id, control parameter) of each 0x30
     /** Every single-frame request they were sent: request ID << 8 | service. */
     std::vector<uint64_t> asked;
 };
@@ -333,6 +346,8 @@ Truth truth();
  *  them (see EcuConfig::ownTiming, iatWithCoolantS). */
 double timingNow();
 double iatNow();
+/** The battery's voltage when OthersSim::battRamp is on. */
+double battVolts();
 
 /**
  * A body/transmission frame, 0x3D1 at 20 Hz, sent only while @ref enabled
