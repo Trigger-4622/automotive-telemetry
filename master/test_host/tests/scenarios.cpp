@@ -5367,12 +5367,12 @@ static void scEccIsrCapture() {
     check(std::string(txt) == "cleared/unavailable (0x00)", "ECC 0x00 renders as cleared/unavailable", txt);
 }
 
-/** Hard Bus-Off storm circuit-breaker & exponential TX backoff: even with both
- *  guard and rx_guard off, >= 3 bus-offs in 30 s latches listen-only, sets
+/** Bus-off storm circuit-breaker & exponential TX backoff, with the bus guard
+ *  on (rx_guard off): >= 3 bus-offs in 30 s latches listen-only, sets
  *  busOffStorm, logs EV_BUS_OFF with b=2, and exponential TX backoff pauses TX
  *  after the first two bus-offs. Resume clears the latch cleanly. */
 static void scBusOffStorm() {
-    simfs::files["/config.json"] = R"({"cfg_ver":5,"diag_mode":2,"guard":false,"rx_guard":false,"start_delay_s":0})";
+    simfs::files["/config.json"] = R"({"cfg_ver":5,"diag_mode":2,"guard":true,"guard_pause":0,"rx_guard":false,"start_delay_s":0})";
     boot();
     runUntil(5);
     // 1st bus-off -> 500 ms backoff
@@ -5408,6 +5408,44 @@ static void scBusOffStorm() {
     masterGetStats(st);
     check(!st.busOffStorm && controller().mode == TWAI_MODE_NORMAL && txCount(isObdReq, 27.0, 30.0) > 0,
           "Resume clears storm breaker and restores normal operation");
+}
+
+/** Both guards off - the car's settings: bus-off after bus-off (the car had 200
+ *  in five minutes, 2026-11-28) and the master never switches itself to
+ *  listen-only nor pauses its requests: the storm breaker and the backoff are
+ *  the guards' behaviour, not the owner's. Turning a guard on brings them back;
+ *  turning both off again ends a latch at once. */
+static void scBusOffGuardsOff() {
+    simfs::files["/config.json"] = R"({"cfg_ver":5,"diag_mode":2,"guard":false,"rx_guard":false,"start_delay_s":0})";
+    boot();
+    runUntil(5);
+    for (double t = 5; t < 20; t += 1.5) { faults.busOffNow = true; runUntil(t + 1.5); }
+    MasterStats st; masterGetStats(st);
+    const int offs = evCount(EVT_BUS_OFF);
+    check(offs >= 8 && !st.busOffStorm && !st.guardSilent && controller().mode == TWAI_MODE_NORMAL,
+          "ten bus-offs in 15 s: still in normal mode", fmt("%d bus-offs, storm %d, mode %d", offs,
+          (int)st.busOffStorm, (int)controller().mode));
+    check(st.busOffBackoffMs == 0, "no backoff", fmt("%u ms", st.busOffBackoffMs));
+    const uint64_t asked = txCount(isObdReq, 5, 20);
+    check(asked > 15 * 10, "the requests went on throughout", fmt("%llu in 15 s", (unsigned long long)asked));
+    // The owner turns the receive-error guard on: the guards' behaviour is back.
+    {
+        Cfg.lock(); Cfg.rxGuardEnabled = true; Cfg.unlock();
+    }
+    faults.busOffNow = true;
+    runUntil(23);
+    masterGetStats(st);
+    check(st.guardSilent && controller().mode == TWAI_MODE_LISTEN_ONLY, "with rx_guard on, a bus-off latches listen-only",
+          fmt("mode %d", (int)controller().mode));
+    // ...and off again: the latch ends without Resume.
+    {
+        Cfg.lock(); Cfg.rxGuardEnabled = false; Cfg.unlock();
+    }
+    runUntil(26);
+    masterGetStats(st);
+    check(!st.busOffStorm && controller().mode == TWAI_MODE_NORMAL && txCount(isObdReq, 25, 26) > 0,
+          "both off again: back to normal mode and asking", fmt("storm %d mode %d", (int)st.busOffStorm,
+          (int)controller().mode));
 }
 
 /** SSM2 multi-address 0xA8 rejected with NRC 0x12 (2009 Subaru 5B443C4107):
@@ -5677,6 +5715,7 @@ static const Scenario SCENARIOS[] = {
     {"comp_scan", scCompScan, 0}, {"comp_search", scCompSearch, 0},
     {"comp_reader", scCompReader, 0}, {"comp_off", scCompOff, 0},
     {"ecc_isr_capture", scEccIsrCapture, 0}, {"busoff_storm", scBusOffStorm, 0},
+    {"busoff_guards_off", scBusOffGuardsOff, 0},
     {"ssm_nrc12_batch1", scSsmNrc12Batch1, 0}, {"comp_scan_dedup", scCompScanDedup, 0},
     {"learn_guards_and_arb", scLearnGuardsAndArb, 0},
     {"auto_disable_unsupported", scAutoDisableUnsupported, 0},

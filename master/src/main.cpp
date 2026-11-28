@@ -505,8 +505,11 @@ static volatile bool     s_guardSilent  = false;
  *  so it protects even with the (transmit-side) bus guard turned off - which is
  *  how the car is configured - and clears on its own setting, not the guard's. */
 static volatile bool     s_rxGuardSilent = false;
-/** Hard bus-off storm circuit-breaker: >= BO_STORM_MAX bus-offs within
- *  BO_STORM_WIN_MS latches listen-only even when guard and rx_guard are off,
+/** Bus-off storm circuit-breaker: >= BO_STORM_MAX bus-offs within
+ *  BO_STORM_WIN_MS latches listen-only - only while the bus guard or the
+ *  receive-error guard is on. With both off the owner has taken the risk and
+ *  the master never stops asking by itself (no latch, no backoff:
+ *  `busoff_guards_off`),
  *  preventing hundreds of consecutive bus-offs (P1718 risk). Cleared by
  *  diagGuardReset() (portal Resume). */
 static volatile bool     s_busOffStorm   = false;
@@ -3070,6 +3073,15 @@ static void busGuardTask(void *) {
             boCount = 0;
             boLastMs = 0;
         }
+        // Both guards off: the owner's choice stands - a storm latch or a
+        // backoff from before the switch ends now, as a guard-imposed
+        // listen-only does below.
+        if (!Cfg.guardEnabled && !Cfg.rxGuardEnabled && (s_busOffStorm || s_boBackoffMs)) {
+            s_busOffStorm = false;
+            s_boBackoffMs = 0;
+            s_boBackoffStep = 0;
+            boCount = 0;
+        }
         // Reset backoff/storm history after 60 s of clean normal operation.
         if (boCount > 0 && ctrlRunning && !s_twaiSilentNow && millis() - boLastMs >= 60000) {
             boCount = 0;
@@ -3348,10 +3360,15 @@ static void busGuardTask(void *) {
                 for (uint8_t k = 1; k < BO_STORM_MAX; k++) boTimes[k - 1] = boTimes[k];
                 boTimes[BO_STORM_MAX - 1] = now;
             }
-            const bool storm = boCount >= BO_STORM_MAX && (now - boTimes[0]) <= BO_STORM_WIN_MS;
-            if (storm && !s_busOffStorm) {
-                // Hard circuit-breaker: applies even when guard and rx_guard
-                // are off, preventing hundreds of consecutive bus-offs.
+            // The breaker and the backoff are guard behaviour: with both
+            // guards off nothing here stops or slows the requests.
+            const bool guarded = Cfg.guardEnabled || Cfg.rxGuardEnabled;
+            const bool storm = guarded && boCount >= BO_STORM_MAX && (now - boTimes[0]) <= BO_STORM_WIN_MS;
+            if (!guarded) {
+                evLog(EV_BUS_OFF, (uint16_t)st.tx_error_counter, 0);
+            } else if (storm && !s_busOffStorm) {
+                // Circuit-breaker: hundreds of consecutive bus-offs are not
+                // carried on with while a guard is on.
                 s_busOffStorm = true;
                 evLog(EV_BUS_OFF, (uint16_t)st.tx_error_counter, 2);
                 log_e("bus-off storm: %u bus-offs in %u s - pausing TX and switching to "
