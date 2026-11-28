@@ -26,6 +26,7 @@ struct EcuConfig {
     int      ssmMaxAddrs     = 0;      ///< More addresses than this: NRC 0x31/ssmSizeNrc (0 = no limit).
     uint8_t  ssmSizeNrc      = 0x31;   ///< NRC returned when n > ssmMaxAddrs (0x12 on 2009 Legacy).
     bool     ssmPartialCaps  = false;  ///< Use 2009 Legacy partial capability bitmap (0x113 unsupported).
+    bool     psSwitch        = false;  ///< Power steering pressure switch (SSM2 0x62 bit 3): on at full lock.
     bool     skipTesterPresent = false;///< ECM/TCM ignore 3E 00 (must be found via 01 00).
     bool     dfco705         = false;  ///< 0x705 B3-B4 drops to raw 0 during high-RPM DFCO coast.
     uint8_t  ssmStmin        = 0;      ///< STmin in the ECU's flow control.

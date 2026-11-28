@@ -875,6 +875,7 @@ static uint8_t ssmByte(uint32_t a) {
         case 0x10E: return odo2 >> 8;                        // odometer, 2 km a count
         case 0x10F: return odo2 & 0xFF;
         case 0x113: return 95 + 40;
+        case 0x62: return ecu.psSwitch ? 0x04 : 0;            // bit 3 = power steering switch
         case 0x64: return v.lights ? 0x08 : 0;                // bit 4 = lights
         case 0x121: return v.brake ? 0x48 : 0;                // brake + stop light
         default: return 0;
