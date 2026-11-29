@@ -4698,6 +4698,10 @@ struct RecDecoded {
     std::vector<uint64_t> sessionStart;  ///< Each session's start time [us].
     std::vector<uint32_t> sessionAt;     ///< ...and where its record is (data offset).
     std::vector<uint16_t> sessionNo;     ///< ...and its number.
+    /** Each session's first record's time - its session record, or the sync a
+     *  recording that starts with the black box's minutes begins with (where
+     *  canrec.py starts the session's clock too). */
+    std::map<uint16_t, uint64_t> firstOf;
 };
 static uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
 static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
@@ -4708,6 +4712,7 @@ static RecDecoded decodeRec(const std::vector<uint8_t> &raw) {
     if (raw.size() < 8192 || std::memcmp(raw.data(), "CANREC1\0", 8)) return r;
     r.header = true;
     r.stopped = raw[64] == 0;
+    const uint32_t version = le16(&raw[8]);
     const uint32_t page = le16(&raw[10]), dataOff = le32(&raw[12]), size = le32(&raw[16]);
     struct Ref { uint32_t id; bool ext, tx; uint8_t dlc; uint8_t d[8]; };
     std::vector<Ref> refs;
@@ -4731,12 +4736,15 @@ static RecDecoded decodeRec(const std::vector<uint8_t> &raw) {
             if (tag == 0xE1) {
                 t = le64(&raw[pos]); session = le16(&raw[pos + 12]); pos += 15; r.syncs++;
                 if ((at - dataOff) % 4096) r.err = fmt("a sync record mid-sector at %u", at);
+                if (version >= 3) refs.clear();          // each sector reads on its own
+                r.firstOf.emplace(session, t);
             } else if (tag == 0xE2) {
                 t = le64(&raw[pos]); session = le16(&raw[pos + 8]); pos += 11; r.sessions++;
                 refs.clear();
                 r.sessionStart.push_back(t);
                 r.sessionAt.push_back(at - dataOff);
                 r.sessionNo.push_back(session);
+                r.firstOf.emplace(session, t);
             } else if (tag == 0xE3) {
                 uleb(dt); t += dt * 10;
                 (raw[pos + 2] == 1 ? r.lostBuf : r.lostCtrl) += le16(&raw[pos]);
@@ -4821,12 +4829,11 @@ static std::string recCandump(const RecDecoded &r) {
     double offset = 0, last = 0;
     int cur = -1;
     uint64_t first = 0;
-    size_t sess = 0;
     for (const auto &f : r.frames) {
         if (f.session != cur) {
             cur = f.session;
-            while (sess + 1 < r.sessionStart.size() && sess < f.session - 1u) sess++;
-            first = r.sessionStart.empty() ? f.tUs : r.sessionStart[f.session ? f.session - 1 : 0];
+            const auto it = r.firstOf.find(f.session);
+            first = it != r.firstOf.end() ? it->second : f.tUs;
             offset = out.empty() ? 0.0 : last + 1.0;
         }
         const double ts = offset + (double)(f.tUs - first) / 1e6;
@@ -4892,8 +4899,14 @@ static void scRawRecRoundtrip() {
     std::vector<const RecFrame *> rx, tx;
     for (const auto &f : r.frames) (f.tx ? tx : rx).push_back(&f);
     size_t j = 0, bad = 0, late = 0;
-    if (!rx.empty())
+    if (!rx.empty()) {
         while (j < sim::delivered.size() && sim::delivered[j].tUs + 2000 < rx[0]->tUs) j++;
+        // A frame received just before the recording's first can fall inside
+        // that window (with a black box it starts at the sync of the sector in
+        // hand): start at the received frame that is the recording's first.
+        for (size_t k = j; k < j + 16 && k < sim::delivered.size(); k++)
+            if (sameFrame(*rx[0], sim::delivered[k].msg)) { j = k; break; }
+    }
     const size_t j0 = j;
     for (const RecFrame *f : rx) {
         if (j >= sim::delivered.size() || !sameFrame(*f, sim::delivered[j].msg)) { bad++; j++; continue; }
@@ -6110,9 +6123,13 @@ static void scPsramLearner() {
     check(learnerInPsram() && logHas("learner started: 400 fields x 128 values, 400 bits x 48 switches") &&
           logHas("KB in PSRAM"), "the learner's tables in PSRAM, at their maximum, every value at once",
           fmt("%u KB of PSRAM in %zu blocks", sim::psramUsed / 1024, sim::psramBlocks));
-    check(sim::psramUsed > 1700 * 1024 && sim::psramUsed <= learnerPsramNeed() + 64 * 1024,
+    RawRecStatus rs;
+    rawRecStatus(rs);
+    const uint32_t learnerPs = sim::psramUsed - rs.bbSize;     // the black box has the rest
+    check(learnerPs > 1700 * 1024 && learnerPs <= learnerPsramNeed() + 64 * 1024,
           "about 1.9 MB of it (what learnerPsramNeed() says)",
-          fmt("%u KB, need %zu KB", sim::psramUsed / 1024, learnerPsramNeed() / 1024));
+          fmt("%u KB beside the black box's %u, need %zu KB", learnerPs / 1024, rs.bbSize / 1024,
+              learnerPsramNeed() / 1024));
     runUntil(150);
     const SigInfo rpm = learnedFor(METRIC_ID_RPM), thr = learnedFor(METRIC_ID_THROTTLE);
     check(rpm.found && rpm.s.canId == 0x231 && rpm.s.startBit == 16 && rpm.s.bitLength == 16 &&

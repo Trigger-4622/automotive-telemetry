@@ -702,8 +702,8 @@ static uint64_t carFrames(uint64_t now, std::map<uint32_t, uint64_t> &next) {
         valueLast = now;
         const int n = (int)std::min<uint64_t>(faults.valueIds, dt * faults.valueIds / 50000 + 1);
         for (int k = 0; k < n; k++, valueNext = (valueNext + 1) % faults.valueIds) {
-            const uint16_t v = (uint16_t)valueOf(valueNext);
-            deliver(frame(0x600 + valueNext, {(uint8_t)valueNext, 0, (uint8_t)v, (uint8_t)(v >> 8), 0, 0, 0, 0}));
+            const uint16_t val = (uint16_t)valueOf(valueNext);
+            deliver(frame(0x600 + valueNext, {(uint8_t)valueNext, 0, (uint8_t)val, (uint8_t)(val >> 8), 0, 0, 0, 0}));
         }
         soonest = std::min<uint64_t>(soonest, now + 50000 / faults.valueIds + 1);
     }

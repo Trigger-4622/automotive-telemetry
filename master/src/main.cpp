@@ -198,6 +198,7 @@ static void evLog(uint8_t type, uint16_t a = 0, uint16_t b = 0) {
     s_evDirty = true;
     portEXIT_CRITICAL(&s_evMux);
     rawRecEvent(type, a, b);         // in a raw recording too, where it happened
+    if (type == EV_BUS_OFF) rawRecTrigger(BBW_BUSOFF);   // the black box keeps it, if bb_events says so
 }
 
 /** Load the ring from flash at boot, oldest first, so history survives a reset. */
@@ -3479,6 +3480,7 @@ static void enterDeepSleep() {
     // Leave the bus and the radio cleanly rather than mid-transfer.
     canShutdown();
     rawRecFlush();                   // a raw recording's last frames, now that no more come
+    rawRecBeforeSleep();             // a held black box: to the flash now, the bus quiet
     esp_now_deinit();
     WiFi.mode(WIFI_OFF);
 
@@ -3851,6 +3853,7 @@ void masterBeforeRestart() {
     // restart leaves in place. Opt out with tx_hold, as for sleep.
     canShutdown();
     rawRecFlush();                   // a raw recording's last frames
+    rawRecBeforeSleep();             // a held black box: PSRAM does not outlast the restart
     if (Cfg.txRecessiveHold) gpio_hold_en((gpio_num_t)CAN_TX_GPIO);
 }
 

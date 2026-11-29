@@ -15,6 +15,9 @@ second after the last frame of the one before, as the master's clock
 restarted. Bus errors (error frames) and the moments the master could not hear
 the bus are in the summary and, with --events, in time.
 
+A black box downloaded from the portal (Bus tab, Black box: "Download it"
+or the saved one) is the same format and reads the same way.
+
 The format is described at the top of master/src/RawRec.h.
 """
 import argparse
@@ -25,6 +28,9 @@ import sys
 MAGIC = b"CANREC1\0"
 EVENTS = ["boot", "bus-up", "settled", "tx-guard-trip", "rx-guard-trip", "bus-off", "sleep", "resume"]
 LOST_WHY = {1: "the recorder's buffer was full", 2: "the controller dropped them"}
+# 0xE4 type 0x80 | why: the black box was held (RawRec.h, RawRecBbWhy).
+BB_WHY = {0: "kept from the portal", 1: "the check-engine light came on", 2: "a new trouble code",
+          4: "a bus-off"}
 ERR_KIND = ["BIT", "FORM", "STUFF", "OTHER"]
 # SJA1000 / ESP32 TWAI Error Code Capture (ECC[4:0]) segment names.
 ERR_WHERE = {0x03: "SOF", 0x02: "ID28-21", 0x06: "ID20-18", 0x04: "SRTR", 0x05: "IDE",
@@ -70,8 +76,8 @@ def decode(raw):
     firmware = raw[28:60].split(b"\0")[0].decode("ascii", "replace")
     info = dict(version=version, page=page, bitrate=bitrate, firmware=firmware,
                 stopped=len(raw) > 64 and raw[64] == 0, partition=part_size)
-    if version not in (1, 2):
-        raise Error("format version %d - this tool reads versions 1 and 2" % version)
+    if version not in (1, 2, 3):
+        raise Error("format version %d - this tool reads versions 1 to 3" % version)
     out = []
     refs = []
     t = 0
@@ -85,6 +91,8 @@ def decode(raw):
             if tag == 0xE1:                                   # sync
                 t, _frames, session, flags = struct.unpack_from("<QIHB", raw, pos)
                 pos += 15
+                if version >= 3:                              # each sector reads on its own
+                    refs = []
                 out.append(("sync", session, t, flags))
             elif tag == 0xE2:                                 # a session begins
                 t, session, reason = struct.unpack_from("<QHB", raw, pos)
@@ -334,7 +342,10 @@ def main():
             if r[0] == "session":
                 print("%12.6f  session %d (reset reason %d)" % (at(r), r[1], r[3]))
             elif r[0] == "event":
-                name = EVENTS[r[3]] if r[3] < len(EVENTS) else "event %d" % r[3]
+                if r[3] & 0x80:
+                    name = "black box held: " + BB_WHY.get(r[3] & 0x7F, "why %d" % (r[3] & 0x7F))
+                else:
+                    name = EVENTS[r[3]] if r[3] < len(EVENTS) else "event %d" % r[3]
                 extra = ""
                 if r[3] == 5 and r[5] == 2:
                     extra = " (storm -> listen-only)"

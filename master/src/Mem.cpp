@@ -19,6 +19,15 @@ void *memPsCalloc(size_t n, size_t size) {
     return heap_caps_calloc(n, size, PS_CAPS);
 }
 
+void *memPsMalloc(size_t size) {
+    if (!memPsram() || !size) return nullptr;
+    return heap_caps_malloc(size, PS_CAPS);
+}
+
+void *memIntMalloc(size_t size) {
+    return size ? heap_caps_malloc(size, INT_CAPS) : nullptr;
+}
+
 void memFree(void *p) {
     heap_caps_free(p);
 }

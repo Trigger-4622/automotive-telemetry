@@ -81,3 +81,18 @@ void driveLogStatus(DriveLogStatus &out);
 void driveLogRelease();
 /** @brief The partition back from the recorder: formatted, mounted, logging. */
 void driveLogReclaim();
+
+/* Files beside the drive logs on their own partition (the black box,
+ * RawRec.h) - never on the settings partition, never while a raw recording
+ * has the logs partition. */
+/** @brief The logs' own partition is the drive logs' and mounted. */
+bool driveLogAuxReady();
+/** @brief Create @p path (and its directory) for writing, with room made for
+ *         @p bytes - the oldest drives deleted first, as for a drive; it does
+ *         not count against log_max_kb. Not open: no room, or not ready. */
+File driveLogAuxCreate(const char *path, size_t bytes);
+bool driveLogAuxRemove(const char *path);
+bool driveLogAuxRename(const char *from, const char *to);
+/** @brief Its size, 0 if it is not there. */
+size_t driveLogAuxSize(const char *path);
+File driveLogAuxOpen(const char *path);

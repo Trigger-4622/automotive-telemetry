@@ -278,6 +278,15 @@ details summary{cursor:pointer;color:var(--muted);font-size:13px;margin-top:10px
    bus-off and sleep. Clear it before a test drive, read it after.</p>
   <p class="say" id="evSay"></p>
   <div class="wrap"><table><thead><tr><th>Uptime</th><th>Event</th><th>Detail</th><th>Master was</th></tr></thead><tbody id="evTab"></tbody></table></div></div>
+ <div class="card" id="bbCard" hidden><h2>Black box <small id="bbSub"></small></h2>
+  <p class="say" style="margin:0 0 8px">The bus's last minutes, kept in the master's PSRAM all the time: every frame, error and event,
+   as a raw recording has them. Nothing goes to the flash while nothing happens. When something does - the check-engine light coming
+   on, a new trouble code (each once a drive: Settings › Advanced › Black box), or <b>Keep</b> here - it keeps the minutes before and
+   the minute after, and saves them beside the drive logs the next time the car stands still, or before the master sleeps; then it
+   rolls on. A raw recording can start with its minutes.</p>
+  <div class="bar" id="bbBarBox" hidden><i id="bbBar" style="width:0"></i></div>
+  <p class="say" id="bbSay" style="margin:8px 0"></p>
+  <div class="row" id="bbBtns"></div></div>
  <div class="card"><h2>Raw recording <small id="rrSub"></small></h2>
   <p class="say" style="margin:0 0 8px">Every frame on the bus, and the master's own requests, to the 8 MB log space: a recording for
    analysis off the car (<b>canrec.py</b>, in the firmware's tools folder, turns the download into a candump log). Starting it
@@ -599,7 +608,7 @@ async function save(andReboot){
    on the Car tab. A row: [key, label, type, arg, about] - type 'bool', 'sel'
    (arg: [[value, text], ...]), 'num' (arg: [min, max, step]) or 'str' (arg:
    its longest, in bytes); about: the line under the label. */
-const REBOOT_KEYS=['bitrate_kbps','wifi_channel','ap_ssid','ap_pass','portal_on','can_sp875','can_timing'];
+const REBOOT_KEYS=['bitrate_kbps','wifi_channel','ap_ssid','ap_pass','portal_on','can_sp875','can_timing','bb_on'];
 const SET_MAIN=[
  ['Requests and learning',[
   ['diag_mode','What the master may ask','sel',[[0,'Auto: listen → OBD-II → SSM2'],[1,'SSM2 requests only'],[2,'OBD-II requests only'],[3,'Both, no preference'],[4,'Listen only - nothing is transmitted']],
@@ -662,7 +671,10 @@ const SET_ADV=[
   ['ldr_dark','Light sensor: night below','num',[0,4095],'ADC'],
   ['ldr_light','Light sensor: day above','num',[0,4095],'ADC']]],
  ['Wi-Fi',[
-  ['portal_on','Start this Wi-Fi at boot','bool',0,'off: only the BOOT button, held 3 s while the master runs, brings this page back']]]];
+  ['portal_on','Start this Wi-Fi at boot','bool',0,'off: only the BOOT button, held 3 s while the master runs, brings this page back']]],
+ ['Black box',[
+  ['bb_on','Keep the bus\'s last minutes in PSRAM','bool',0,'a module with PSRAM only'],
+  ['bb_events','Keep them by itself when','sel',[[3,'The check-engine light comes on, or a new trouble code'],[7,'…or the bus goes bus-off too'],[1,'The check-engine light comes on'],[0,'Never - only Keep on the Bus tab']]]]]];
 const SET_CAR=[
  ['Trouble codes',[
   ['dtc_all_ecus','Scan all computers automatically','bool',0,'also read BIU, ABS/VDC, EPS, airbag, cluster and A/C at every scheduled code poll (Scan all ECUs always asks everyone once)']]],
@@ -1619,7 +1631,7 @@ async function pollEvlogOnce(){
  $('#evSay').innerHTML=s}
 
 /* ───────────── the raw recording (Bus tab) ───────────── */
-let RR=null;
+let RR=null,RR_HIST=true;
 function pollRaw(){return solo('rr',pollRawOnce)}
 async function pollRawOnce(){
  if(TAB!=='bus'||TEACH||UPD)return;
@@ -1633,33 +1645,60 @@ function renderRaw(){
  $('#rrBar').style.width=(st==='erasing'?d.erase:d.cap?100*d.used/d.cap:0).toFixed(1)+'%';
  const counts=`${d.frames} frames since the master started (${d.tx} of them its own)`+
   (d.lost?`, <span class="warn">${d.lost} lost</span>`:', none lost')+(d.rate?` · ${kb(d.rate*60)} a minute`:'');
+ const tail=d.tail?` <span class="ok">${kb(d.tail)} more in the black box after it</span> (joined to the download; lost if the master loses power).`:'';
  $('#rrSay').innerHTML=
   st==='none'?'<span class="warn">This master\'s partition table has no log space</span>: a USB upload of this firmware adds it.':
   st==='off'?'Not recording: the log space is the drive logs\'.':
   st==='erasing'?`Erasing the log space: ${d.erase} %…`:
   st==='recording'?`<span class="ok">● Recording</span> whenever the car is on, session ${d.session}: ${counts}.`:
   `<span class="warn">${esc((d.note||st).replace(/^./,c=>c.toUpperCase()))}</span>`+(d.size>4096?` · ${kb(d.size)} to download.`:'.')+
-   (d.frames?`<br>${counts}.`:'');
+   tail+(d.frames?`<br>${counts}.`:'');
  const b=(t,f,c)=>`<button class="b${c?' '+c:''}" onclick="${f}">${t}</button>`;
- $('#rrBtns').innerHTML=st==='off'?b('Start recording…','rawArm()','p'):
+ const hist=d.bb?`<label class="say" style="margin:0 6px"><input type="checkbox" id="rrHist" ${RR_HIST?'checked':''} onchange="RR_HIST=this.checked"> start with the black box's ${dur(d.bb.span/1000)}</label>`:'';
+ $('#rrBtns').innerHTML=st==='off'?b('Start recording…','rawArm()','p')+hist:
   st==='recording'?b('Stop','rawStop()','d')+b('Download so far','rawGet()'):
-  st==='full'||st==='stopped'?b('Download','rawGet()','p')+b('Record again…','rawArm()')+b('Back to drive logs…','rawRelease()','d'):''}
+  st==='full'||st==='stopped'?b('Download','rawGet()','p')+b('Record again…','rawArm()')+hist+b('Back to drive logs…','rawRelease()','d'):'';
+ renderBb()}
+/* The black box (PSRAM), from the same /api/rawrec. */
+const BB_WHY={0:'kept from here',1:'the check-engine light came on',2:'a new trouble code',4:'a bus-off'};
+function renderBb(){
+ const d=RR,x=d&&d.bb;$('#bbCard').hidden=!x;if(!x)return;
+ const b=(t,f,c)=>`<button class="b${c?' '+c:''}" onclick="${f}">${t}</button>`;
+ $('#bbSub').textContent=`${kb(x.size)} of PSRAM`+(x.span?` · the last ${dur(x.span/1000)}`:'');
+ $('#bbBarBox').hidden=x.state!=='saving';$('#bbBar').style.width=(x.pct||0)+'%';
+ const why=esc(BB_WHY[x.why]||'an event'),ago=x.ago?` ${dur(x.ago/1000)} ago`:'';
+ $('#bbSay').innerHTML=
+  x.state==='rolling'?`<span class="ok">● Rolling</span>: ${kb(x.bytes)}${x.span?`, ${dur(x.span/1000)} of bus`:''}.`:
+  x.state==='window'?`<span class="warn">● Keeping</span> for ${why}${ago}: the minute after it, then it holds.`:
+  x.state==='held'?`<span class="warn">● Held</span> for ${why}${ago}: ${kb(x.bytes)}, ${dur(x.span/1000)} of bus - saved when the car next stands still or before the master sleeps.`+(x.note?` <span class="warn">${esc(x.note)}</span>`:''):
+  x.state==='saving'?`Saving to the log space: ${x.pct} %…`:'';
+ if(x.state!=='held'&&x.note)$('#bbSay').innerHTML+=`<br>${esc(x.note)}`;
+ $('#bbBtns').innerHTML=b('Download it','bbGet()','p')+
+  (x.state==='rolling'?b('Keep','rawAct(\'/api/rawrec/bb/keep\',\'Keeping the black box\')'):'')+
+  (x.state==='held'?b('Let it roll on','rawAct(\'/api/rawrec/bb/resume\',\'Rolling again\')','d'):'')+
+  (x.saved?b(`Download the saved one (${kb(x.saved)})`,'rawGet(\'/api/rawrec/bb/saved\',\'blackbox-saved\')')+
+   b('Delete it','if(confirm(\'Delete the saved black box?\'))rawAct(\'/api/rawrec/bb/delete\',\'Deleted\')','d'):'')}
+function bbGet(){rawGet('/api/rawrec/bb','blackbox')}
 async function rawAct(u,msg){
  try{const r=await fetch(u,{method:'POST'}),j=await r.json();toast(r.ok?msg:j.error||'Failed')}catch(e){toast('Failed')}
  setTimeout(pollRaw,500)}
 function rawArm(){
+ const hist=RR&&RR.bb&&RR_HIST;
  if(confirm('Erase the log space - every drive log in it - and record everything on the bus?\n\nThe erase takes up to a minute and '+
   'needs the car standing: the master hears little of the bus meanwhile. The recording then runs whenever the car is on, until '+
-  'you stop it or the 8 MB are full (roughly 20 minutes of this car\'s bus).'))rawAct('/api/rawrec/arm','Erasing the log space…')}
+  'you stop it or the 8 MB are full (roughly 20 minutes of this car\'s bus)'+
+  (RR&&RR.bb?' - then it goes on in the black box, joined to the download.':'.')+
+  (hist?'\n\nIt starts with the black box\'s minutes from before, written to the flash first.':'')))
+  rawAct('/api/rawrec/arm'+(hist?'?history=1':''),'Erasing the log space…')}
 function rawStop(){if(confirm('Stop the raw recording? It stays on the master for download until you record again.'))rawAct('/api/rawrec/stop','Stopped')}
 function rawRelease(){if(confirm('Erase the raw recording and give the log space back to the drive logs?'))rawAct('/api/rawrec/release','Drive logs back')}
 /* The download, read here as it comes (up to 8 MB over the master's Wi-Fi,
    half a minute or more), with nothing else polled meanwhile. */
-async function rawGet(){
+async function rawGet(url='/api/rawrec/file',name='canrec'){
  if(UPD)return;
  UPD=true;
  const c=new AbortController();let stall=setTimeout(()=>c.abort(),15000);
- try{const r=await fetch('/api/rawrec/file',{signal:c.signal});
+ try{const r=await fetch(url,{signal:c.signal});
   if(!r.ok)throw new Error('HTTP '+r.status);
   const total=+r.headers.get('Content-Length')||0,rd=r.body.getReader(),parts=[];let got=0,shown=0;
   for(;;){const {done,value}=await rd.read();if(done)break;
@@ -1668,7 +1707,7 @@ async function rawGet(){
    if(Date.now()-shown>300){shown=Date.now();$('#rrSay').textContent=`Downloading… ${kb(got)}${total?' of '+kb(total):''}`}}
   if(total&&got!==total)throw new Error('cut off');
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(parts,{type:'application/octet-stream'}));
-  a.download='canrec-'+new Date().toISOString().slice(0,16).replace(/[-:]/g,'').replace('T','-')+'.bin';a.click();
+  a.download=name+'-'+new Date().toISOString().slice(0,16).replace(/[-:]/g,'').replace('T','-')+'.bin';a.click();
   setTimeout(()=>URL.revokeObjectURL(a.href),1000);toast('Downloaded')}
  catch(e){toast('Download failed')}
  finally{clearTimeout(stall);UPD=false;pollRaw()}}
@@ -2902,11 +2941,26 @@ void WebPortal::setupRoutes() {
         d["erase"]   = st.erasePct;
         d["size"]    = rawRecSize();
         d["note"]    = st.note;
+        d["tail"]    = st.tailBytes;
+        if (st.bbOn) {
+            static const char *const BBST[] = {"off", "rolling", "window", "held", "saving"};
+            JsonObject b = d["bb"].to<JsonObject>();
+            b["size"]   = st.bbSize;
+            b["bytes"]  = st.bbBytes;
+            b["span"]   = st.bbSpanMs;
+            b["state"]  = BBST[st.bbState < 5 ? st.bbState : 0];
+            b["why"]    = st.bbWhy;
+            b["ago"]    = st.bbHeldAgoMs;
+            b["pct"]    = st.bbSavePct;
+            b["saved"]  = st.bbSavedBytes;
+            b["note"]   = st.bbNote;
+        }
         sendJson(d);
     });
     s_server.on("/api/rawrec/arm", HTTP_POST, []() {
         char why[120] = "";
-        if (rawRecArm(why, sizeof why)) { sendOk(); return; }
+        const bool history = s_server.hasArg("history") && s_server.arg("history") == "1";
+        if (rawRecArm(why, sizeof why, history)) { sendOk(); return; }
         JsonDocument d(memJson());
         d["error"] = why;
         sendJson(d, 409);
@@ -2940,6 +2994,43 @@ void WebPortal::setupRoutes() {
             at += n;
         }
         free(buf);
+    });
+    /*
+     * The black box (PSRAM): straight from PSRAM as a file of the recording's
+     * format; held from the portal; let roll again; the one saved on the logs
+     * partition, downloaded or deleted.
+     */
+    s_server.on("/api/rawrec/bb", HTTP_GET, []() {
+        const uint32_t size = rawRecBbSize();
+        uint8_t *buf = size ? (uint8_t *)malloc(2048) : nullptr;
+        if (!buf) {
+            s_server.send(size ? 503 : 404, "application/json",
+                          size ? "{\"error\":\"no memory for the download\"}" : "{\"error\":\"no black box\"}");
+            return;
+        }
+        s_server.sendHeader("Content-Disposition", "attachment; filename=\"blackbox.rec\"");
+        s_server.setContentLength(size);
+        s_server.send(200, "application/octet-stream", "");
+        WiFiClient client = s_server.client();
+        for (uint32_t at = 0; at < size && client.connected();) {
+            const size_t n = size - at < 2048 ? size - at : 2048;
+            if (!rawRecBbRead(at, buf, n) || client.write(buf, n) != n) break;
+            at += n;
+        }
+        free(buf);
+    });
+    s_server.on("/api/rawrec/bb/keep", HTTP_POST, []() { rawRecTrigger(BBW_MANUAL); sendOk(); });
+    s_server.on("/api/rawrec/bb/resume", HTTP_POST, []() { rawRecBbResume(); sendOk(); });
+    s_server.on("/api/rawrec/bb/saved", HTTP_GET, []() {
+        File f = driveLogAuxOpen(rawRecBbSavedPath());
+        if (!f) { s_server.send(404, "application/json", "{\"error\":\"no black box saved\"}"); return; }
+        s_server.sendHeader("Content-Disposition", "attachment; filename=\"blackbox-saved.rec\"");
+        s_server.streamFile(f, "application/octet-stream");
+        f.close();
+    });
+    s_server.on("/api/rawrec/bb/delete", HTTP_POST, []() {
+        driveLogAuxRemove(rawRecBbSavedPath());
+        sendOk();
     });
 
     s_server.on("/api/evlog/clear", HTTP_POST, []() { masterEventLogClear(); sendOk(); });

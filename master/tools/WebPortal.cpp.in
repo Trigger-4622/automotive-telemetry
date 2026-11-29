@@ -941,11 +941,26 @@ void WebPortal::setupRoutes() {
         d["erase"]   = st.erasePct;
         d["size"]    = rawRecSize();
         d["note"]    = st.note;
+        d["tail"]    = st.tailBytes;
+        if (st.bbOn) {
+            static const char *const BBST[] = {"off", "rolling", "window", "held", "saving"};
+            JsonObject b = d["bb"].to<JsonObject>();
+            b["size"]   = st.bbSize;
+            b["bytes"]  = st.bbBytes;
+            b["span"]   = st.bbSpanMs;
+            b["state"]  = BBST[st.bbState < 5 ? st.bbState : 0];
+            b["why"]    = st.bbWhy;
+            b["ago"]    = st.bbHeldAgoMs;
+            b["pct"]    = st.bbSavePct;
+            b["saved"]  = st.bbSavedBytes;
+            b["note"]   = st.bbNote;
+        }
         sendJson(d);
     });
     s_server.on("/api/rawrec/arm", HTTP_POST, []() {
         char why[120] = "";
-        if (rawRecArm(why, sizeof why)) { sendOk(); return; }
+        const bool history = s_server.hasArg("history") && s_server.arg("history") == "1";
+        if (rawRecArm(why, sizeof why, history)) { sendOk(); return; }
         JsonDocument d(memJson());
         d["error"] = why;
         sendJson(d, 409);
@@ -979,6 +994,43 @@ void WebPortal::setupRoutes() {
             at += n;
         }
         free(buf);
+    });
+    /*
+     * The black box (PSRAM): straight from PSRAM as a file of the recording's
+     * format; held from the portal; let roll again; the one saved on the logs
+     * partition, downloaded or deleted.
+     */
+    s_server.on("/api/rawrec/bb", HTTP_GET, []() {
+        const uint32_t size = rawRecBbSize();
+        uint8_t *buf = size ? (uint8_t *)malloc(2048) : nullptr;
+        if (!buf) {
+            s_server.send(size ? 503 : 404, "application/json",
+                          size ? "{\"error\":\"no memory for the download\"}" : "{\"error\":\"no black box\"}");
+            return;
+        }
+        s_server.sendHeader("Content-Disposition", "attachment; filename=\"blackbox.rec\"");
+        s_server.setContentLength(size);
+        s_server.send(200, "application/octet-stream", "");
+        WiFiClient client = s_server.client();
+        for (uint32_t at = 0; at < size && client.connected();) {
+            const size_t n = size - at < 2048 ? size - at : 2048;
+            if (!rawRecBbRead(at, buf, n) || client.write(buf, n) != n) break;
+            at += n;
+        }
+        free(buf);
+    });
+    s_server.on("/api/rawrec/bb/keep", HTTP_POST, []() { rawRecTrigger(BBW_MANUAL); sendOk(); });
+    s_server.on("/api/rawrec/bb/resume", HTTP_POST, []() { rawRecBbResume(); sendOk(); });
+    s_server.on("/api/rawrec/bb/saved", HTTP_GET, []() {
+        File f = driveLogAuxOpen(rawRecBbSavedPath());
+        if (!f) { s_server.send(404, "application/json", "{\"error\":\"no black box saved\"}"); return; }
+        s_server.sendHeader("Content-Disposition", "attachment; filename=\"blackbox-saved.rec\"");
+        s_server.streamFile(f, "application/octet-stream");
+        f.close();
+    });
+    s_server.on("/api/rawrec/bb/delete", HTTP_POST, []() {
+        driveLogAuxRemove(rawRecBbSavedPath());
+        sendOk();
     });
 
     s_server.on("/api/evlog/clear", HTTP_POST, []() { masterEventLogClear(); sendOk(); });

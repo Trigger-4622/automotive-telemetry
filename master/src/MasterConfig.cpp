@@ -230,6 +230,7 @@ void MasterConfig::loadDefaults() {
     oilEveryKm = 7500; oilAtKm = -1;
     logOn = false; logHz = 10; logMaxKb = 8000;
     defaultLogIds(logIds);
+    bbOn = true; bbEvents = 3;
 
     unlock();
     reseedPids();
@@ -621,6 +622,8 @@ void MasterConfig::toJson(JsonDocument &doc) const {
     doc["log_on"]       = logOn;
     doc["log_hz"]       = logHz;
     doc["log_max_kb"]   = logMaxKb;
+    doc["bb_on"]        = bbOn;
+    doc["bb_events"]    = bbEvents;
     JsonArray li = doc["log_ids"].to<JsonArray>();
     for (uint16_t id : logIds) li.add(id);
     JsonArray ra = doc["reads"].to<JsonArray>();
@@ -833,6 +836,8 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
     // Up to the logs' own 8 MB partition; on the settings partition (the
     // older partition table) the logger itself keeps them to 1200 KB.
     logMaxKb   = (uint16_t)jint(v["log_max_kb"], logMaxKb, 64, 8000);
+    bbOn       = v["bb_on"] | bbOn;
+    bbEvents   = (uint8_t)jint(v["bb_events"], bbEvents, 0, 7);
     if (v["log_ids"].is<JsonArrayConst>()) {
         logIds.clear();
         for (JsonVariantConst a : v["log_ids"].as<JsonArrayConst>()) {

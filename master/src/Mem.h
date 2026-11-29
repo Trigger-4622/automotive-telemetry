@@ -34,6 +34,15 @@ bool memPsram();
  *  for PSRAM must not take that much from inside. Free with memFree(). */
 void *memPsCalloc(size_t n, size_t size);
 
+/** @brief As memPsCalloc() for @p size bytes, not zeroed (a ring that is
+ *  written before it is read: the black box). */
+void *memPsMalloc(size_t size);
+
+/** @brief Internal RAM only, never PSRAM, whatever its size (with PSRAM,
+ *  ESP-IDF puts a plain malloc() above 4 KB there): for what must be fast
+ *  and readable while the flash is written - the recorder's first ring. */
+void *memIntMalloc(size_t size);
+
 /** @brief Free what memPsCalloc() or memJson() gave (any heap). */
 void memFree(void *p);
 
