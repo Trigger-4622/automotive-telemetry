@@ -66,17 +66,23 @@
 namespace {
 
 /** Values that hold a level for a few seconds, then step: what the learner
- *  fits on (steady samples at several levels, up and down). */
+ *  fits on (steady samples at several levels, up and down). Sixteen levels:
+ *  the learner proposes a field for a value only once it has shown twelve
+ *  different raw values (MIN_DISTINCT_RAW in Learner.cpp, 2026-11-28) - with
+ *  the eight this car had, nothing was ever learned. */
 struct Car {
     float rpm, speed, pedal, coolant;
 };
 
 Car carNow() {
-    static const float RPM[]   = {800, 1500, 2600, 3400, 2100, 1200, 3000, 900};
-    static const float SPEED[] = {0, 22, 47, 71, 38, 15, 60, 5};
-    static const float PEDAL[] = {0, 18, 42, 65, 30, 10, 55, 4};
+    static const float RPM[]   = {800, 1500, 2600, 3400, 2100, 1200, 3000, 900,
+                                  1800, 2900, 3700, 1300, 2400, 1000, 3200, 1650};
+    static const float SPEED[] = {0, 22, 47, 71, 38, 15, 60, 5, 30, 55, 80, 12, 44, 8, 66, 26};
+    static const float PEDAL[] = {0, 18, 42, 65, 30, 10, 55, 4, 24, 48, 72, 8, 36, 6, 60, 20};
+    static constexpr size_t LEVELS = sizeof(RPM) / sizeof(RPM[0]);
+    static_assert(sizeof(SPEED) == sizeof(RPM) && sizeof(PEDAL) == sizeof(RPM), "one level of each");
     const uint64_t ms = (uint64_t)(esp_timer_get_time() / 1000);
-    const size_t step = (size_t)((ms / 4000) % 8);
+    const size_t step = (size_t)((ms / 4000) % LEVELS);
     Car c;
     c.rpm     = RPM[step];
     c.speed   = SPEED[step];

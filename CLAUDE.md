@@ -229,7 +229,13 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   with more than one disagreement in eleven is a rejection; a field worth more
   a step than a quarter of the movement asked and three of the value's own
   steps is not proposed, nor taken by "Listen now" (`tooCoarse`); a value with
-  no figure of its own in `NEEDS` must cover eight of its own steps; and a
+  no figure of its own in `NEEDS` must cover eight of its own steps; a field
+  is proposed for a value only once it has shown twelve different raw values
+  (`MIN_DISTINCT_RAW`; not for a gear, the lever, an SSM mode, a switch or a
+  position), never on bits another value's signal holds (`fieldClaimedByOther`),
+  and not for MAF, RPM, MAP or the battery where it read 0 above 1000 rpm (the
+  QEMU test's car steps through sixteen levels for the first: with eight it
+  learned nothing); and a
   rejected field may be proposed once more with a different scale
   (`Excl::strikes`) - "Request instead" still excludes it for good, and so do
   two rejections and a learned row switched off by hand, for every field that

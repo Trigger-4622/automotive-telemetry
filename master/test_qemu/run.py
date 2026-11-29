@@ -334,11 +334,14 @@ def main():
               "with less free heap than the way it took it before",
               f"before: from {need.group(2)} KB" if need else "")
         check(re.search(r"\[upld \] after: \d+ signals, no upload left", log), "no upload left on the flash")
+    # "(319 KB in PSRAM, 232 KB internal left)"; a firmware from before PSRAM (--src) says
+    # "(76 KB, 87 KB left)", which is internal.
     m = re.search(r"learner started: (\d+) fields x \d+ values, (\d+) bits x \d+ switches "
-                  r"\((\d+) KB (in PSRAM|internal), (\d+) KB internal left\)", log)
-    check(m and (m.group(4) == "in PSRAM") == bool(a.psram), "the learner sized its tables "
+                  r"\((\d+) KB(?: (in PSRAM|internal))?, (\d+) KB (?:internal )?left\)", log)
+    where = (m.group(4) or "internal") if m else ""
+    check(m and (where == "in PSRAM") == bool(a.psram), "the learner sized its tables "
           + ("in PSRAM" if a.psram else "from the internal heap"),
-          f"{m.group(1)} fields, {m.group(2)} bits ({m.group(3)} KB {m.group(4)}, {m.group(5)} KB internal left)"
+          f"{m.group(1)} fields, {m.group(2)} bits ({m.group(3)} KB {where}, {m.group(5)} KB internal left)"
           if m else "")
     if a.psram:
         ps = re.search(r"boot: PSRAM (\d+) KB", log)
