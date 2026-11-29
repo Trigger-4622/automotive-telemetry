@@ -388,14 +388,15 @@ static void bbCopy(uint64_t pos, uint8_t *dst, size_t n) {
     }
 }
 
-/** The time of the sync or session record at @p pos (0 if it is neither). */
-static uint64_t bbTimeAt(uint64_t pos) {
+/** The time of the sync or session record at @p pos; false if it is neither.
+ *  (The boot's session record can say 0: the clock starts at the boot.) */
+static bool bbTimeAt(uint64_t pos, uint64_t &t) {
     uint8_t b[9];
     bbCopy(pos, b, sizeof b);
-    if (b[0] != T_SYNC && b[0] != T_SESSION) return 0;
-    uint64_t t = 0;
+    if (b[0] != T_SYNC && b[0] != T_SESSION) return false;
+    t = 0;
     for (int i = 8; i >= 1; i--) t = t << 8 | b[i];
-    return t;
+    return true;
 }
 
 /** A recording still has pages to take from the black box. */
@@ -496,7 +497,7 @@ static void saveStep(bool all) {
         s_saveFile = driveLogAuxCreate(BB_TMP, bytes);
         if (!s_saveFile) { saveAbort("no room on the logs partition"); return; }
         uint8_t h[STOP_OFF + 1];
-        headerBytes(h, (uint32_t)(s_holdHi - s_holdLo));
+        headerBytes(h, bytes);               // the space it had: the file, as a partition
         h[STOP_OFF] = 0x00;                  // complete
         masterBusStall();
         bool ok = s_saveFile.write(h, sizeof h) == sizeof h;
@@ -1019,8 +1020,9 @@ void rawRecStatus(RawRecStatus &out) {
         const bool held = s_hold == H_HELD || s_hold == H_SAVING;
         const uint64_t lo = held ? s_holdLo : bbLoLocked(), hi = held ? s_holdHi : s_mpos;
         out.bbBytes = hi > lo ? (uint32_t)(hi - lo) : 0;
-        const uint64_t t0 = hi > lo ? bbTimeAt(lo) : 0, t1 = held ? s_holdHiUs : nowUs();
-        out.bbSpanMs = t0 && t1 > t0 ? (uint32_t)((t1 - t0) / 1000) : 0;
+        uint64_t t0 = 0;
+        const uint64_t t1 = held ? s_holdHiUs : nowUs();
+        out.bbSpanMs = hi > lo && bbTimeAt(lo, t0) && t1 > t0 ? (uint32_t)((t1 - t0) / 1000) : 0;
         out.bbState = s_hold == H_WINDOW ? BB_WINDOW : s_hold == H_HELD ? BB_HELD
                     : s_hold == H_SAVING ? BB_SAVING : BB_ROLLING;
         out.bbWhy = s_holdWhy;
@@ -1156,7 +1158,7 @@ bool rawRecBbRead(uint32_t offset, uint8_t *buf, size_t n) {
     if (!s_bb) return false;
     while (n && offset < DATA_OFF) {
         uint8_t h[STOP_OFF + 1];
-        headerBytes(h, (uint32_t)(s_dlHi - s_dlLo));
+        headerBytes(h, DATA_OFF + (uint32_t)(s_dlHi - s_dlLo));
         h[STOP_OFF] = 0x00;                  // a whole file, not a recording going on
         *buf++ = offset < sizeof h ? h[offset] : 0xFF;
         offset++;

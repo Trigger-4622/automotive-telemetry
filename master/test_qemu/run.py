@@ -346,6 +346,9 @@ def main():
     if a.psram:
         ps = re.search(r"boot: PSRAM (\d+) KB", log)
         check(ps and int(ps.group(1)) >= 8000, "PSRAM found at boot", f"{ps.group(1)} KB" if ps else "not found")
+        bb = re.search(r"rawrec: black box (\d+) KB in PSRAM", log)
+        check(bb and int(bb.group(1)) >= 4096, "the black box in PSRAM beside the learner",
+              f"{bb.group(1)} KB" if bb else "none")
 
     ids = [int(x) for x in re.findall(r"\[bus \] (\d+) distinct IDs", log)]
     want = min(n_ids + 1, 128)                   # + the ECU's answers (0x7E8)

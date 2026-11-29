@@ -4727,7 +4727,10 @@ static RecDecoded decodeRec(const std::vector<uint8_t> &raw) {
             if (!(c & 0x80)) return;
         }
     };
-    while (pos + page <= size && raw[pos] != 0xFF && r.err.empty()) {
+    // Up to the end of what was read, as canrec.py does: a recording that ran
+    // on into the black box is longer than its partition.
+    (void)size;
+    while (pos + page <= raw.size() && raw[pos] != 0xFF && r.err.empty()) {
         const uint32_t end = pos + page;
         while (pos < end && raw[pos] != 0xFF && r.err.empty()) {
             const uint32_t at = pos;
@@ -6325,6 +6328,282 @@ static void scLearnAliasOrder() {
     commonChecks();
 }
 
+/* ───────────────────────── the black box (RawRec, PSRAM) ─────────────────── */
+
+/** What the portal downloads, read through @p sizeFn / @p readFn, as bytes. */
+static std::vector<uint8_t> readAll(uint32_t (*sizeFn)(), bool (*readFn)(uint32_t, uint8_t *, size_t)) {
+    const uint32_t n = sizeFn();
+    std::vector<uint8_t> raw(n < 8192 ? 8192 : n, 0xFF);
+    for (uint32_t at = 0; at < n;) {
+        const uint32_t k = std::min<uint32_t>(2048, n - at);
+        if (!readFn(at, raw.data() + at, k)) { raw.resize(at < 8192 ? 8192 : at); break; }
+        at += k;
+    }
+    return raw;
+}
+
+/** The recording's received frames against what the simulator delivered:
+ *  from its first on, in order, to the byte, to @p untilS (less 10 ms). */
+struct RxMatch { size_t n = 0, bad = 0, missing = 0; double fromS = 0, toS = 0; };
+static RxMatch rxAgainstDelivered(const RecDecoded &r, double untilS) {
+    RxMatch m;
+    std::vector<const RecFrame *> rx;
+    for (const auto &f : r.frames) if (!f.tx) rx.push_back(&f);
+    m.n = rx.size();
+    if (rx.empty()) return m;
+    m.fromS = tOf(rx.front()->tUs);
+    m.toS = tOf(rx.back()->tUs);
+    size_t j = 0;
+    while (j < sim::delivered.size() && sim::delivered[j].tUs + 2000 < rx[0]->tUs) j++;
+    for (size_t k = j; k < j + 16 && k < sim::delivered.size(); k++)
+        if (sameFrame(*rx[0], sim::delivered[k].msg)) { j = k; break; }
+    for (const RecFrame *f : rx) {
+        if (j >= sim::delivered.size() || !sameFrame(*f, sim::delivered[j].msg)) m.bad++;
+        j++;
+    }
+    for (size_t k = j; k < sim::delivered.size(); k++)
+        if (tOf(sim::delivered[k].tUs) < untilS - 0.01) m.missing++;
+    return m;
+}
+
+static const char *BB_FILE = "/bb/blackbox.rec";
+
+/**
+ * The black box (PSRAM): every frame first into the ring in internal RAM, then
+ * page by page on into PSRAM; the stream's last minutes are kept, the oldest
+ * let go a sector at a time (each reads on its own). Downloaded from the
+ * portal, it is the bus of those minutes - every frame, in order, to the
+ * byte, none lost - and meanwhile the logs partition was not touched.
+ */
+static void scBlackBoxRolls() {
+    sim::psramBytes = 3584u << 10;                  // a smaller one (~730 KB), round in two minutes
+    sim::keepDelivered = true;
+    boot();
+    runUntil(2);
+    const std::vector<uint8_t> partBefore = simfs::logsRawBytes();
+    const uint64_t erasedBefore = simfs::logsErasedBytes;
+    runUntil(300);
+    RawRecStatus st;
+    rawRecStatus(st);
+    check(st.bbOn && st.bbState == BB_ROLLING && st.state == RR_OFF, "a black box, rolling; no recording",
+          fmt("%u KB of PSRAM", st.bbSize / 1024));
+    const double atS = tNow();
+    const RecDecoded r = decodeRec(readAll(rawRecBbSize, rawRecBbRead));
+    check(r.header && r.err.empty() && r.frames.size() > 10000, "downloaded, it reads back",
+          r.err.empty() ? fmt("%zu frames", r.frames.size()) : r.err);
+    const RxMatch m = rxAgainstDelivered(r, atS);
+    check(m.fromS > 30 && m.toS > atS - 1, "the oldest let go: its last minutes, not since the boot",
+          fmt("%.0f s to %.0f s of %.0f", m.fromS, m.toS, atS));
+    check(m.bad == 0 && m.missing == 0, "every frame received in them, in order, to the byte",
+          fmt("%zu frames, %zu different, %zu missing", m.n, m.bad, m.missing));
+    check(r.lostBuf == 0 && r.lostCtrl == 0 && st.lost == 0, "none lost on the way to PSRAM");
+    check(simfs::logsRawBytes() == partBefore && simfs::logsErasedBytes == erasedBefore &&
+          !simfs::files.count(simfs::logKey(BB_FILE)), "the logs partition left alone");
+    commonChecks();
+}
+
+/**
+ * Armed with the black box's minutes: the recording on the flash starts with
+ * them (a sync of the black box, minutes before the arming), then the arming's
+ * session and the live stream - every frame from its first on, in order, to
+ * the byte. Written to the flash first, so a power cut loses only what is not
+ * there yet.
+ */
+static void scBlackBoxRecordHistory() {
+    sim::psramBytes = 4u << 20;
+    sim::keepDelivered = true;
+    sim::speedOverride = [](double) { return 0.0; };     // arming wants the car standing
+    boot();
+    runUntil(200);
+    char why[160] = "";
+    const double armS = tNow();
+    check(rawRecArm(why, sizeof why, true), "armed, with the black box's minutes", why);
+    check(recWait(RR_RECORDING, 30), "erased, recording");
+    runUntil(tNow() + 40);
+    const double stopS = tNow();
+    rawRecStop();
+    runUntil(stopS + 1);
+    const RecDecoded r = decodeRec(simfs::logsRawBytes());
+    check(r.header && r.stopped && r.err.empty() && r.stops == 1, "the recording reads back",
+          r.err.empty() ? fmt("%zu frames", r.frames.size()) : r.err);
+    const RxMatch m = rxAgainstDelivered(r, stopS);
+    check(m.n && m.fromS < armS - 60, "it starts with the black box's minutes",
+          fmt("from %.0f s, armed at %.0f s", m.fromS, armS));
+    check(!r.frames.empty() && r.frames.front().session < r.frames.back().session,
+          "then the arming's session", fmt("sessions %u to %u", r.frames.front().session, r.frames.back().session));
+    check(m.bad == 0 && m.missing == 0, "every frame received from its first to the stop, in order, to the byte",
+          fmt("%zu frames, %zu different, %zu missing", m.n, m.bad, m.missing));
+    check(r.lostBuf == 0, "none lost for room while the history went to the flash",
+          fmt("%u buffer, %u controller", r.lostBuf, r.lostCtrl));
+    commonChecks();
+}
+
+/**
+ * The partition full: the recording goes on in the black box ("after the flash
+ * is full, PSRAM"), and the download joins the two - one stream, every frame
+ * from the recording's first to the stop, none lost across the join.
+ */
+static void scBlackBoxFlashFull() {
+    sim::psramBytes = 4u << 20;
+    simfs::logsBytes = 600 * 1024;                  // a small partition, full in a minute
+    sim::keepDelivered = true;
+    sim::speedOverride = [](double) { return 0.0; };
+    boot();
+    runUntil(20);
+    char why[160] = "";
+    check(rawRecArm(why, sizeof why), "armed", why);
+    check(recWait(RR_RECORDING, 30), "recording");
+    check(recWait(RR_FULL, 300), "the partition full");
+    RawRecStatus st;
+    rawRecStatus(st);
+    check(std::strstr(st.note, "black box") != nullptr, "...and the recording goes on in the black box", st.note);
+    runUntil(tNow() + 30);
+    rawRecStatus(st);
+    check(st.tailBytes > 100 * 1024, "30 s more of it there", fmt("%u KB", st.tailBytes / 1024));
+    const double stopS = tNow();
+    rawRecStop();
+    runUntil(stopS + 1);
+    rawRecFlush();
+    const std::vector<uint8_t> raw = readAll(rawRecSize, rawRecRead);
+    const RecDecoded r = decodeRec(raw);
+    check(r.err.empty() && raw.size() > simfs::logsBytes && r.stops == 1,
+          "the download: the partition, then the black box, to the stop",
+          r.err.empty() ? fmt("%zu KB, %zu frames", raw.size() / 1024, r.frames.size()) : r.err);
+    const RxMatch m = rxAgainstDelivered(r, stopS);
+    check(m.bad == 0 && m.missing == 0, "one stream across the join: every frame, in order, to the byte",
+          fmt("%zu frames, %.0f s to %.0f s, %zu different, %zu missing", m.n, m.fromS, m.toS, m.bad, m.missing));
+    commonChecks();
+}
+
+static double s_bbStopAt = 1e9;
+/**
+ * An event keeps it: the check-engine light comes on while driving - the
+ * minute after it, then it holds (stops rolling); not saved while the car
+ * moves; standing still, saved to /bb/blackbox.rec beside the drive logs,
+ * which stay; then it rolls again. The file is the minutes before the lamp and
+ * the minute after, the lamp marked in it. A second lamp in the same drive is
+ * not kept again.
+ */
+static void scBlackBoxEventSaved() {
+    storedConfig(R"({"log_on":true,"log_hz":10,"log_ids":[268,269]})");
+    sim::psramBytes = 4u << 20;
+    s_bbStopAt = 1e9;
+    sim::speedOverride = [](double t) { return t < s_bbStopAt ? 40.0 : 0.0; };
+    boot();
+    runUntil(150);
+    LogFileInfo li[8];
+    const size_t drives = driveLogList(li, 8);
+    ecu.ecmMilOn = true;
+    double milS = tNow();
+    RawRecStatus st;
+    for (double until = milS + 30; tNow() < until; runUntil(tNow() + 0.5)) {
+        rawRecStatus(st);
+        if (st.bbState == BB_WINDOW) break;
+    }
+    milS = tNow();
+    check(st.bbState == BB_WINDOW && st.bbWhy == BBW_MIL, "the lamp came on: kept, the minute after it coming",
+          fmt("state %u why %u", st.bbState, st.bbWhy));
+    runUntil(milS + 70);
+    rawRecStatus(st);
+    const uint32_t heldBytes = st.bbBytes;
+    check(st.bbState == BB_HELD && heldBytes > 200 * 1024 && st.bbSpanMs > 120000, "then held, not rolling",
+          fmt("state %u, %u KB, %.0f s of bus", st.bbState, heldBytes / 1024, st.bbSpanMs / 1000.0));
+    check(!simfs::files.count(simfs::logKey(BB_FILE)), "not saved while the car moves");
+    s_bbStopAt = tNow();
+    for (double until = tNow() + 60; tNow() < until; runUntil(tNow() + 0.5)) {
+        rawRecStatus(st);
+        if (st.bbState == BB_ROLLING) break;
+    }
+    check(st.bbState == BB_ROLLING && simfs::files.count(simfs::logKey(BB_FILE)),
+          "standing still: saved beside the drive logs, and rolling again", st.bbNote);
+    const std::string &file = simfs::files[simfs::logKey(BB_FILE)];
+    check(file.size() == heldBytes + 4096, "the file is what it held, with the header",
+          fmt("%zu bytes for %u held", file.size(), heldBytes));
+    const RecDecoded r = decodeRec(std::vector<uint8_t>(file.begin(), file.end()));
+    bool lamp = false;
+    for (const auto &e : r.events) lamp |= e[0] == (0x80 | BBW_MIL);
+    const double from = r.frames.empty() ? 0 : tOf(r.frames.front().tUs);
+    const double to = r.frames.empty() ? 0 : tOf(r.frames.back().tUs);
+    check(r.err.empty() && lamp && from < milS - 60 && to > milS + 50 && to < milS + 75,
+          "the minutes before the lamp and the minute after, the lamp in it",
+          r.err.empty() ? fmt("%.0f s to %.0f s, lamp at %.0f s", from, to, milS) : r.err);
+    check(driveLogList(li, 8) >= drives && drives > 0, "the drive logs still there",
+          fmt("%zu before, %zu after", drives, driveLogList(li, 8)));
+    ecu.ecmMilOn = false;
+    runUntil(tNow() + 15);
+    ecu.ecmMilOn = true;
+    runUntil(tNow() + 15);
+    rawRecStatus(st);
+    check(st.bbState == BB_ROLLING, "a second lamp in the same drive is not kept again");
+    commonChecks();
+}
+
+/** A black box held, then the car switched off before it stood still: saved
+ *  before the master sleeps (PSRAM does not outlast it). */
+static void scBlackBoxSleepSaves() {
+    storedConfig(R"({"sleep_idle_s":10})");
+    sim::psramBytes = 4u << 20;
+    sim::speedOverride = [](double) { return 40.0; };   // never standing
+    boot();
+    runUntil(100);
+    rawRecTrigger(BBW_MANUAL);
+    runUntil(170);
+    RawRecStatus st;
+    rawRecStatus(st);
+    check(st.bbState == BB_HELD && st.bbWhy == BBW_MANUAL, "kept from the portal, held");
+    faults.silenceBus = true;                       // switched off: every module at once
+    ecu.obdEnabled = ecu.ssmEnabled = ecu.tcmEnabled = false;
+    runUntil(tNow() + 120);
+    check(sim::sleepEntered, "the master went to sleep");
+    check(simfs::files.count(simfs::logKey(BB_FILE)) && simfs::files[simfs::logKey(BB_FILE)].size() == st.bbBytes + 4096,
+          "the black box saved first", fmt("%zu bytes", simfs::files.count(simfs::logKey(BB_FILE))
+                                                       ? simfs::files[simfs::logKey(BB_FILE)].size() : 0));
+    commonChecks();
+}
+
+/** bb_on off: no black box - nothing taken from PSRAM for it. */
+static void scBlackBoxOff() {
+    storedConfig(R"({"bb_on":false})");
+    sim::psramBytes = 8u << 20;
+    boot();
+    runUntil(5);
+    RawRecStatus st;
+    rawRecStatus(st);
+    check(!st.bbOn && rawRecBbSize() == 0, "no black box");
+    check(sim::psramUsed <= learnerPsramNeed() + 128 * 1024, "PSRAM: the learner's",
+          fmt("%u KB used", sim::psramUsed / 1024));
+    commonChecks();
+}
+
+/** Held while a stopped raw recording has the partition: it cannot be saved
+ *  there - said - stays downloadable from PSRAM, and "Let it roll on" lets it
+ *  go. */
+static void scBlackBoxNoRoom() {
+    sim::psramBytes = 4u << 20;
+    sim::speedOverride = [](double) { return 0.0; };
+    boot();
+    runUntil(20);
+    char why[160] = "";
+    check(rawRecArm(why, sizeof why), "armed", why);
+    check(recWait(RR_RECORDING, 30), "recording");
+    runUntil(tNow() + 10);
+    rawRecStop();
+    runUntil(tNow() + 30);
+    rawRecTrigger(BBW_MANUAL);
+    runUntil(tNow() + 75);
+    RawRecStatus st;
+    rawRecStatus(st);
+    check(st.bbState == BB_HELD && std::strstr(st.bbNote, "raw recording") != nullptr,
+          "held: the logs partition holds a raw recording, said", st.bbNote);
+    const RecDecoded r = decodeRec(readAll(rawRecBbSize, rawRecBbRead));
+    check(r.err.empty() && r.frames.size() > 1000, "downloadable from PSRAM meanwhile",
+          r.err.empty() ? fmt("%zu frames", r.frames.size()) : r.err);
+    rawRecBbResume();
+    rawRecStatus(st);
+    check(st.bbState == BB_ROLLING, "let roll on");
+    commonChecks();
+}
+
 static const Scenario SCENARIOS[] = {
     {"auto", scAuto, 0}, {"silent", scSilent, 0}, {"mode_switch", scModeSwitch, 0},
     {"guard", scGuard, 0}, {"guard_off", scGuardOff, 0}, {"idle_errors", scIdleErrors, 0},
@@ -6427,6 +6706,10 @@ static const Scenario SCENARIOS[] = {
     {"psram_too_small", scPsramTooSmall, 0}, {"psram_look_alikes", scPsramLookAlikes, 0},
     {"learn_all_psram", scLearnAllPsram, 0}, {"learn_all_internal", scLearnAllInternal, 0},
     {"learn_alias_order", scLearnAliasOrder, 0},
+    {"blackbox_rolls", scBlackBoxRolls, 0}, {"blackbox_record_history", scBlackBoxRecordHistory, 0},
+    {"blackbox_flash_full", scBlackBoxFlashFull, 0}, {"blackbox_event_saved", scBlackBoxEventSaved, 0},
+    {"blackbox_sleep_saves", scBlackBoxSleepSaves, 0}, {"blackbox_off", scBlackBoxOff, 0},
+    {"blackbox_no_room", scBlackBoxNoRoom, 0},
     {"ssm_nrc12_batch1", scSsmNrc12Batch1, 0}, {"comp_scan_dedup", scCompScanDedup, 0},
     {"learn_guards_and_arb", scLearnGuardsAndArb, 0},
     {"auto_disable_unsupported", scAutoDisableUnsupported, 0},

@@ -28,7 +28,7 @@ python master/test_qemu/run.py --settings cfg.json --upload   # ...the portal's 
 python master/test_qemu/run.py --psram              # ...the PSRAM build on a machine with 8 MB of octal PSRAM
 python master/tools/build_portal.py           # after editing master/tools/portal_page.html or WebPortal.cpp.in
 python master/tools/known_catalogue.py        # after adding metric IDs to MasterPacket.h
-python master/tools/canrec.py canrec.bin [--events]   # a raw bus recording (portal Bus tab) -> candump log
+python master/tools/canrec.py canrec.bin [--events]   # a raw bus recording or a black box (portal Bus tab) -> candump log
 ```
 
 The harnesses are the only way to exercise the firmware's logic without
@@ -235,7 +235,15 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   position), never on bits another value's signal holds (`fieldClaimedByOther`),
   and not for MAF, RPM, MAP or the battery where it read 0 above 1000 rpm (the
   QEMU test's car steps through sixteen levels for the first: with eight it
-  learned nothing); and a
+  learned nothing); readings of one quantity - the throttle and pedal
+  channels (OBD-II's and SSM2's accelerator opening), MAP absolute and
+  relative, the barometer both ways - are ranked (`ALIASES`: the throttle,
+  then the pedal, first): one waits, at most 60 s, while a higher one is still
+  being looked for and has no good field of its own elsewhere
+  (`aliasDefers`; with every value looked for at once SSM2's accelerator
+  opening took 0x232 from the throttle, which went on being requested -
+  `learn_alias_order`; on this car the throttle, 0x232 byte 5, and the pedal,
+  bytes 0-1, have fields of their own); and a
   rejected field may be proposed once more with a different scale
   (`Excl::strikes`) - "Request instead" still excludes it for good, and so do
   two rejections and a learned row switched off by hand, for every field that
@@ -359,14 +367,18 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   `psramFound()` says true in this mode whether or not PSRAM was found: use
   `memPsram()` (the heap holds some). With PSRAM, ESP-IDF puts every
   allocation above 4 KB and Wi-Fi's buffers there by itself; on top of that
-  the learner's tables go there at their maximum (400 fields, 400 bits, 319
-  KB, `learnerInPsram()`; without, sized to the internal heap less
-  HEAP_RESERVE as before), and the big JSON documents - settings save, load
+  the learner's tables go there at their maximum (400 fields, 400 bits, each
+  with a slot for every value the pollers offer - 128 values, 48 switches -
+  1.9 MB, `learnerInPsram()`, `learnerPsramNeed()`; without, 20 values and 12
+  switches as before, sized to the internal heap less HEAP_RESERVE), the
+  black box takes the rest but 1 MB (about 5 MB on an N16R8 - see Codes,
+  ... below), and the big JSON documents - settings save, load
   and upload (`Cfg.jsonAlloc` still overrides, for tests), the evidence log,
   every portal page but the one-line errors - use `memJson()`, PSRAM first and
   the internal heap when it is full or absent (`psram_json`,
   `psram_too_small`). Nothing an interrupt, the TWAI driver or a stack uses
-  is there. The boot log says which ("boot: PSRAM 8191 KB" / "boot: no PSRAM
+  is there, nor the raw recorder's first ring (`memIntMalloc()`: a plain
+  malloc above 4 KB would go to PSRAM). The boot log says which ("boot: PSRAM 8191 KB" / "boot: no PSRAM
   on this module"), serial `[stats]` adds "PSRAM: ... KB free of ...",
   `/api/live` `psram` {size, free, min, block, learner}, the portal's Device
   card shows both. QEMU `--psram` (2026-11-29, 600 s): PSRAM found, the
@@ -568,7 +580,7 @@ before, once confirmed. The screens flash both arrows while `METRIC_ID_HAZARD`
 is on - following each side's own bit when it flashes, in step by themselves
 when it does not (`lamp_hazard_switch`).
 
-## Codes, oil change, G-meter, drive log, raw recording, body computer, timers, parking, car view, backlight
+## Codes, oil change, G-meter, drive log, raw recording, black box, body computer, timers, parking, car view, backlight
 
 - **Trouble codes** (`master/src/DiagCodes.*`): services 03/07/0A from the
   ECM (0x7E0) and TCM (0x7E1, through 0x7DF with flow control to 0x7E1 if it
@@ -616,12 +628,15 @@ when it does not (`lamp_hazard_switch`).
   interrupt off; `masterBusStall()` before each); drive logging is off while
   the recorder has the partition (`driveLogRelease`/`driveLogReclaim`; a boot
   then never mounts or formats it). Recording only programs 256-byte pages,
-  from a 12 KB ring, in its own task (started before `learnerBegin()`; ring
-  and the 224-entry index from the heap, 16 KB, only while it records):
-  records never cross a page, a sync record starts every 4 KB sector, a
-  frame is stored as the bytes that changed since its identifier's last (the
-  master's own too: 6.2 bytes a frame in the simulator, about 20 minutes of
-  this car's ~1,250 frames/s), the controller's drops and the ring's are
+  from a 12 KB ring in internal RAM, in its own task (started before
+  `learnerBegin()`; ring and the 224-entry index from the internal heap,
+  16 KB, only while it records - for good with a black box): records never
+  cross a page, a sync record starts every 4 KB sector and forgets the index
+  table (format version 3: each sector reads on its own), a frame is stored
+  as the bytes that changed since its identifier's last in that sector (the
+  master's own too: 6.55 bytes a frame in the simulator, 6.2 before the
+  sectors stood alone; about 20 minutes of this car's ~1,250 frames/s), the
+  controller's drops and the ring's are
   recorded where they happened, and so are the evidence log's events.
   Everything that comes over the line is in it, recognised or not (format
   version 2, `rawrec_everything`): every frame as the controller hands it
@@ -639,9 +654,49 @@ when it does not (`lamp_hazard_switch`).
   sleep or restart; a Save from the portal is made at once. The format is at
   the top of RawRec.h. Scenarios `rawrec_*`; run.py checks canrec.py against
   the firmware's own reading of `rawrec_roundtrip`'s and `rawrec_everything`'s
-  recordings, frame for frame; it reads versions 1 and 2. Not tried on the board: the frames a page program costs (the
+  recordings, frame for frame; it reads versions 1 to 3. Not tried on the board: the frames a page program costs (the
   simulator has no flash timing), the erase's minute, the download over the
   AP.
+- **Black box** (master, PSRAM; RawRec.*; portal Bus tab, Black box;
+  `/api/rawrec` `bb`, `/api/rawrec/bb`, `/bb/keep`, `/bb/resume`,
+  `/bb/saved`, `/bb/delete`; `bb_on`, `bb_events`): the raw recorder's
+  stream, always, kept in a ring in PSRAM - every record still lands first in
+  the 12 KB ring in internal RAM (written by the receive task in
+  microseconds, usable while the flash is written), and the recorder's task
+  moves each full page on into PSRAM (`movePages`). Sized at boot to the PSRAM
+  free less the learner's maximum and 1 MB, at most 6 MB (about 5.3 MB on an
+  N16R8, some 10 minutes of this car; 1.2 MB with 4 MB in the simulator).
+  The oldest goes a sector at a time; a reader starts at a sync clear of the
+  page being overwritten (`bbLoLocked`). While nothing happens the logs
+  partition is left alone (`blackbox_rolls`: not a byte written). An event -
+  `bb_events` 1 the check-engine light coming on (the codes task sees PID
+  01's lamp go 0 -> 1), 2 a trouble code the drive has not seen (not those of
+  its first read), 4 a bus-off (off by default: this car has them every
+  drive), each once a drive, or Keep on the portal - holds the ring and the
+  minute after (`BB_POST_MS`), then freezes it (nothing more placed) until
+  saved to /bb/blackbox.rec on the drive logs' own file system beside them
+  (`driveLogAux*`: room made oldest drive first, not counted in log_max_kb;
+  the previous one replaced; written as .tmp and renamed, a cut save kept):
+  when the car has stood still 5 s (`standing()`: the road speed), a sector a
+  step, or before a sleep or restart all at once (`rawRecBeforeSleep()` -
+  PSRAM does not outlast either); then it rolls again behind a session
+  record (`blackbox_event_saved`, `blackbox_sleep_saves`). With a raw
+  recording on the partition it cannot be saved there: held, said, and
+  downloadable until "Let it roll on" (`blackbox_no_room`). A recording armed
+  with `history` (the portal's tick box, on by default) starts at the black
+  box's oldest sync - written to the flash first, then the live stream, so a
+  power cut loses only what is not on the flash yet (`blackbox_record_history`);
+  without, at the sync of the sector in hand (up to 4 KB before the arming -
+  the partition's sectors stay the stream's). When the partition is full the
+  recording goes on in the black box (`RR_FULL`, "the recording goes on in
+  the black box") and `/api/rawrec/file` joins the two into one stream until
+  the stop (`blackbox_flash_full`). Frames are lost only where the flash is
+  erased (arming, a save while standing, the drive log, the settings): each
+  such moment is an E7 in the stream. The download from PSRAM is the
+  recording's format (`canrec.py` reads it); its oldest may go during a slow
+  download (it then ends early). `bb_on` off: no ring (`blackbox_off`). Not
+  tried on the board: the minutes this car's bus fills, the frames a save
+  while standing costs, the download over the AP.
 - **The car's computers** (master, `master/src/Computers.*`; portal Car
   tab, "The car's computers"; `/api/computers`, `/scan`, `/search?i=`).
   Nothing in it knows a computer, an address or a data layout in advance:
