@@ -173,6 +173,12 @@ struct BusFaults {
 extern EcuConfig ecu;
 extern BusFaults faults;
 extern uint32_t  heapFree;             ///< What ESP.getFreeHeap() reports.
+/** PSRAM on the module, bytes (0 = none, the default; SIM_PSRAM_KB in the
+ *  environment sets it for a whole run - run.py --psram). */
+extern uint32_t  psramBytes;
+/** PSRAM in use now, at most since boot, and the blocks in it. */
+extern uint32_t  psramUsed, psramPeak;
+extern size_t    psramBlocks;
 /** Every task the firmware created, in order (xTaskCreatePinnedToCore). */
 extern std::vector<std::string> tasksCreated;
 

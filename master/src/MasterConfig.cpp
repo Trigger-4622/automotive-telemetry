@@ -3,6 +3,7 @@
  * @brief LittleFS-backed runtime configuration.
  */
 #include "MasterConfig.h"
+#include "Mem.h"
 #include "MasterTelemetry.h"
 
 #include <LittleFS.h>
@@ -295,7 +296,7 @@ void MasterConfig::begin() {
         return;
     }
 
-    JsonDocument doc;
+    JsonDocument doc(jsonAlloc ? jsonAlloc : memJson());   // PSRAM when there is some (Mem.h)
     const DeserializationError err = deserializeJson(doc, f);
     f.close();
     if (err) {
@@ -463,7 +464,7 @@ bool MasterConfig::applyFile(const char *path, char *why, size_t whyLen) {
             snprintf(why, whyLen, "the upload was not stored on the master");
             return false;
         }
-        JsonDocument doc = jsonAlloc ? JsonDocument(jsonAlloc) : JsonDocument();
+        JsonDocument doc(jsonAlloc ? jsonAlloc : memJson());
         const DeserializationError e = deserializeJson(doc, f);
         f.close();
         if (e || !fromJson(doc.as<JsonVariantConst>(), true)) {
@@ -497,7 +498,7 @@ bool MasterConfig::save() {
 }
 
 bool MasterConfig::saveLocked() {
-    JsonDocument doc = jsonAlloc ? JsonDocument(jsonAlloc) : JsonDocument();
+    JsonDocument doc(jsonAlloc ? jsonAlloc : memJson());
     toJson(doc);
     // Out of memory part way through, ArduinoJson drops what does not fit
     // without a word: written, that would be a valid-looking file without

@@ -12,9 +12,10 @@ README.md for the layout. Three standalone PlatformIO projects:
 
 ```bash
 python scripts/test_all.py                    # everything: sync checks + the three harnesses
-python scripts/test_all.py sync master        # or any of: sync master screen1 screen2
+python scripts/test_all.py sync master        # or any of: sync master master-psram screen1 screen2
 python scripts/check_sync.py                  # just the copies-and-generated-files rules below
 python master/test_host/run.py [scenario] [-v]                 # master in a simulated car (device_config: every fixture)
+python master/test_host/run.py --psram                         # ...every scenario on a module with 8 MB of PSRAM
 python master/test_host/run.py portal_teach                    # the portal's teach-by-doing analysis, in Node
 python screens/screen1-round/test_host/run.py [scenario]       # screen renders -> test_host/shots/*.png
 python screens/screen1-round/test_host/run.py studio_page      # the studio page against the firmware, in Node
@@ -24,6 +25,7 @@ python master/test_qemu/run.py --replay drive.log [--settings cfg.json]   # ...f
 python master/test_qemu/run.py --replay d1.log --once --flash two.bin     # ...one drive, the car off; run d2.log on two.bin after: a power cycle between drives
 python master/test_qemu/run.py --ota                # ...a Wi-Fi firmware update, kept, a second one crashing, rolled back
 python master/test_qemu/run.py --settings cfg.json --upload   # ...the portal's settings upload at falling free heap, now and as it was
+python master/test_qemu/run.py --psram              # ...the PSRAM build on a machine with 8 MB of octal PSRAM
 python master/tools/build_portal.py           # after editing master/tools/portal_page.html or WebPortal.cpp.in
 python master/tools/known_catalogue.py        # after adding metric IDs to MasterPacket.h
 python master/tools/canrec.py canrec.bin [--events]   # a raw bus recording (portal Bus tab) -> candump log
@@ -48,7 +50,7 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
    - the latter is shared, so the same file goes in both screens).
 2. `python scripts/test_all.py` must pass before you finish.
 3. Open a pull request and explain what changed and how it was tested. CI
-   (`.github/workflows/ci.yml`) runs `Tests - sync/master/screen1/screen2` and
+   (`.github/workflows/ci.yml`) runs `Tests - sync/master/master-psram/screen1/screen2` and
    `Build - <project>`; all must be green. Screen renders are attached to the
    run as artifacts - look at them after any UI change.
 4. Say plainly what still needs the hardware: nothing here can flash a board.
@@ -256,7 +258,19 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   candidates that have been in it 20 s, have 150 samples against every value
   that moved, match none and are no value's best field - swapped out, not
   marked dead, so they come back later; discovery starts a row further on
-  each pass so no frame is always last in line.
+  each pass so no frame is always last in line. A candidate is verified only
+  when its agreements span `VERIFY_SPAN_MS` (30 s, the re-check's interval),
+  not just `verify_n` of them: a value asked fifteen times a second used to be
+  verified in two seconds, and with PSRAM's 400 fields engine speed was
+  verified on a look-alike (engine speed plus a 600 rpm wobble over 38 s, 43
+  agreements in 3 s - on the car, turbine speed equals engine speed while the
+  converter is locked; `psram_look_alikes`). `evict()` (a field that matches
+  none of the values that have moved, after 150 samples: dead until learning
+  starts over) runs only when the table is at least 90 % full - decided once a
+  pass, so a full table still sheds every failed field: with room to spare it
+  killed fields whose own value had not moved yet (after Forget, engine
+  speed's 0x231 for not following the throttle; `portal_actions`,
+  `clock_wrap`).
 - **Listen-only is NOT silent on this chip by itself.** Espressif erratum
   (ESP32/S2/S3/C3): a listen-only TWAI controller still sends ACTIVE error
   flags, and listen-only freezes its error counters, so one started with REC 0
@@ -329,6 +343,33 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   block: serial `[stats]` and `/api/live` (`heap`, `heap_min`, `heap_block`);
   the loop task's stack is in the `[ctrl ]` headroom figure. The sim's heap is
   a constant 180 KB, so it cannot show exhaustion itself.
+- **PSRAM** (`master/src/Mem.*`, 2026-11-29): the master builds with
+  `board_build.arduino.memory_type = qio_opi` (quad flash, octal PSRAM - the
+  N16R8 module, the cluster's setting). ESP-IDF sets the PSRAM up at boot and,
+  on a module without it, carries on (CONFIG_SPIRAM_IGNORE_NOTFOUND: the QEMU
+  run without PSRAM logs "PSRAM ID read error ... Bailing out" and runs on); a
+  module with QUAD PSRAM (N8R2, N16R2) runs without it here and wants
+  qio_qspi. The bootloader is byte-identical either way. Arduino's
+  `psramFound()` says true in this mode whether or not PSRAM was found: use
+  `memPsram()` (the heap holds some). With PSRAM, ESP-IDF puts every
+  allocation above 4 KB and Wi-Fi's buffers there by itself; on top of that
+  the learner's tables go there at their maximum (400 fields, 400 bits, 319
+  KB, `learnerInPsram()`; without, sized to the internal heap less
+  HEAP_RESERVE as before), and the big JSON documents - settings save, load
+  and upload (`Cfg.jsonAlloc` still overrides, for tests), the evidence log,
+  every portal page but the one-line errors - use `memJson()`, PSRAM first and
+  the internal heap when it is full or absent (`psram_json`,
+  `psram_too_small`). Nothing an interrupt, the TWAI driver or a stack uses
+  is there. The boot log says which ("boot: PSRAM 8191 KB" / "boot: no PSRAM
+  on this module"), serial `[stats]` adds "PSRAM: ... KB free of ...",
+  `/api/live` `psram` {size, free, min, block, learner}, the portal's Device
+  card shows both. QEMU `--psram` (2026-11-29, 600 s): PSRAM found, the
+  learner 400 x 400 in it, internal heap at the end 228 KB (lowest 223)
+  against 83 (lowest 51) without; no panic, stacks as before. The sim models
+  it (`sim::psramBytes`, SIM_PSRAM_KB, `run.py --psram`); every scenario
+  passes both ways - run both after touching the learner (`psram_*`). Not
+  tried on the board: which module it has (the boot line), the learner's CPU
+  with 400 fields.
 - **Static RAM is the learner's heap too** (2026-11-16: data + bss 84 KB, was
   123 KB; `pio run` prints it - check it after adding a table). Never keep a
   `static` copy of a table for a portal page or a task: read it a row at a

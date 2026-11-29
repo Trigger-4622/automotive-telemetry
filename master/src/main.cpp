@@ -48,6 +48,7 @@
 #include "MasterPacket.h"
 #include "CanDecoderConfig.h"
 #include "MasterConfig.h"
+#include "Mem.h"
 #include "MasterTelemetry.h"
 #include "Learner.h"
 #include "Ssm2.h"
@@ -204,7 +205,7 @@ static void evLoad() {
     File f = LittleFS.open(EV_PATH, "r");
     if (!f && LittleFS.exists(EV_TMP)) f = LittleFS.open(EV_TMP, "r");
     if (!f) return;
-    JsonDocument d;
+    JsonDocument d(memJson());
     const DeserializationError err = deserializeJson(d, f);
     f.close();
     if (err || !d.is<JsonArrayConst>()) return;
@@ -241,7 +242,7 @@ static void evSaveNow() {
     xSemaphoreTake(s_evSaveMutex, portMAX_DELAY);
     static EvRecord snap[EV_MAX];
     const size_t n = evSnapshot(snap, EV_MAX);
-    JsonDocument d;
+    JsonDocument d(memJson());
     JsonArray arr = d.to<JsonArray>();
     for (size_t i = 0; i < n; i++) {
         JsonArray r = arr.add<JsonArray>();
@@ -1121,6 +1122,7 @@ struct VerifyState {
     uint8_t  rcBad;          /**< Re-checks in a row that disagreed.        */
     float    heldRef, heldVal;
     uint32_t refStamp;       /**< When the reference in hand was written.   */
+    uint32_t firstMs;        /**< When it first agreed (VERIFY_SPAN_MS).    */
     /** @name Re-check of a learned signal in use (recheckSample)
      *  @{ */
     float    rcVal;          /**< Its value since it last moved...          */
@@ -1363,6 +1365,20 @@ static bool metricRequested(uint16_t id, float &value, uint32_t &stampMs) {
  */
 static constexpr uint32_t REF_CHAIN_MS = 4000;
 
+/**
+ * How long a candidate's agreements must span before it is verified. Thirty
+ * comparisons used to be enough however close together: a value asked for
+ * fifteen times a second was verified in two seconds, and a field that
+ * follows it with a slow drift of its own agrees for that long. With 8 MB of
+ * PSRAM the learner holds every field of a busy bus at once, and engine speed
+ * was verified on a look-alike (engine speed plus a 600 rpm wobble over 38 s,
+ * 43 agreements in 3 s; learn_late_field under run.py --psram) - on the car,
+ * the gearbox's turbine speed is engine speed exactly while the converter is
+ * locked up. Thirty seconds, the re-check's own interval: a slow value (one
+ * comparison every 1-4 s) takes that long anyway.
+ */
+static constexpr uint32_t VERIFY_SPAN_MS = 30000;
+
 /** @brief One decoded AUTO sample against its reference. */
 static void verifySample(size_t i, float val) {
     VerifyState &st = s_verify[i];
@@ -1432,7 +1448,10 @@ static void verifySample(size_t i, float val) {
      * was promoted that way (candidate_second_look).
      */
     if (agree) {
-        if (st.agree == 0) st.minVal = st.maxVal = val;
+        if (st.agree == 0) {
+            st.minVal = st.maxVal = val;
+            st.firstMs = millis() ? millis() : 1;
+        }
         else { st.minVal = min(st.minVal, val); st.maxVal = max(st.maxVal, val); }
         if (st.agree < 0xFFFF) st.agree++;
     } else {
@@ -1440,9 +1459,10 @@ static void verifySample(size_t i, float val) {
     }
 
     if (st.agree >= Cfg.verifyN && st.disagree * 10 <= st.agree &&
-        (st.maxVal - st.minVal) >= spread) {
-        log_i("signal '%s' (0x%03X) VERIFIED: %u agree, %u disagree, range %.1f..%.1f",
-              s.name, s.canId, st.agree, st.disagree, st.minVal, st.maxVal);
+        (st.maxVal - st.minVal) >= spread && millis() - st.firstMs >= VERIFY_SPAN_MS) {
+        log_i("signal '%s' (0x%03X) VERIFIED: %u agree, %u disagree, range %.1f..%.1f over %u s",
+              s.name, s.canId, st.agree, st.disagree, st.minVal, st.maxVal,
+              (unsigned)((millis() - st.firstMs) / 1000));
         setSignalMode(i, SIG_VERIFIED, true);
     } else if ((st.disagree >= Cfg.verifyN && st.disagree > st.agree * 2) ||
                ((uint32_t)st.agree + st.disagree >= 6u * Cfg.verifyN && st.disagree * 10 > st.agree)) {
@@ -4032,6 +4052,13 @@ void setup() {
     const esp_reset_reason_t rr = esp_reset_reason();
     evLog(EV_BOOT, (uint16_t)rr, MasterConfig::CFG_VERSION);
     log_i("boot: reset reason %d", (int)rr);
+    {
+        MemStats ms;
+        memStats(ms);
+        if (ms.psTotal) log_i("boot: PSRAM %u KB (%u free), internal heap %u KB free", (unsigned)(ms.psTotal / 1024),
+                              (unsigned)(ms.psFree / 1024), (unsigned)(ms.intFree / 1024));
+        else log_i("boot: no PSRAM on this module - internal heap only (%u KB free)", (unsigned)(ms.intFree / 1024));
+    }
     fwBootReport();                  // which firmware, and whether the last update was rolled back
 
     // Listen-only to begin with while there is a settle wait: it runs from
@@ -4138,13 +4165,19 @@ void loop() {
          * car is doing, not of how healthy the link is - metrics/s is the one
          * to watch.
          */
+        MemStats ms;
+        memStats(ms);
+        char psTxt[56] = "";
+        if (ms.psTotal)
+            snprintf(psTxt, sizeof psTxt, " | PSRAM: %u KB free of %u (lowest %u)", (unsigned)(ms.psFree / 1024),
+                     (unsigned)(ms.psTotal / 1024), (unsigned)(ms.psMin / 1024));
         Serial.printf("[stats] CAN rx: %u | OBD resp: %u | SSM2: %u ok/%u err "
                       "(%.0f/s, %u addr) | ESP-NOW: %.0f frame/s, %.0f metric/s "
-                      "(%u sent, %u fail) | night: %d | heap: %u (lowest %u, largest block %u)\n",
+                      "(%u sent, %u fail) | night: %d | heap: %u (lowest %u, largest block %u)%s\n",
                       s_canFramesRx, s_obdResponses, ss.responses, ss.errors,
                       ss.exchPerSec, ss.batch, fps, mps,
                       s_espnowFrames, s_espnowFailed,
-                      (int)s_night, ESP.getFreeHeap(), ESP.getMinFreeHeap(), ESP.getMaxAllocHeap());
+                      (int)s_night, ESP.getFreeHeap(), ESP.getMinFreeHeap(), ESP.getMaxAllocHeap(), psTxt);
         static const char *MODES[] = {"AUTO", "SSM2", "OBD-II", "BOTH", "SILENT"};
         char settleTxt[48] = "";
         const uint32_t settle = settleLeft();

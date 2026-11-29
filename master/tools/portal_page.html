@@ -1923,7 +1923,10 @@ async function fwInfo(){
   $('#fwInfo').innerHTML=`Version <b>${esc(d.version)}</b> · build ${esc(d.build.slice(0,8))} · slot ${esc(d.slot)}`+
    (d.trial?' · <b>new, on trial</b>: kept once it has run 30 s':'')+
    (d.rolled_back?' · <b>the last update did not run properly</b> - the master went back to this firmware':'')+
-   (d.allowed?'':` · updates refused now: ${esc(d.why)}`);
+   (d.allowed?'':` · updates refused now: ${esc(d.why)}`)+
+   (d.mem?'<br>Memory: '+(d.mem.ps_size?`<b>PSRAM ${(d.mem.ps_size/1048576).toFixed(1)} MB</b> (${(d.mem.ps_free/1048576).toFixed(1)} MB free`+
+     `${d.mem.learner_ps?', the learner\'s tables there':''})`:'<b>no PSRAM</b> on this module - everything in the internal memory, as before')+
+     ` · internal ${Math.round(d.mem.int_free/1024)} KB free, lowest ${Math.round(d.mem.int_min/1024)} KB`:'');
   return d}catch(e){return null}}
 async function fwUpload(){
  const f=$('#fwFile').files[0],say=m=>$('#fwSay').textContent=m;

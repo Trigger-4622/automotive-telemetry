@@ -25,6 +25,7 @@
 #include "Computers.h"
 #include "Learner.h"
 #include "MasterConfig.h"
+#include "Mem.h"
 #include "MasterTelemetry.h"
 #include "Ssm2.h"
 
@@ -2011,7 +2012,10 @@ async function fwInfo(){
   $('#fwInfo').innerHTML=`Version <b>${esc(d.version)}</b> · build ${esc(d.build.slice(0,8))} · slot ${esc(d.slot)}`+
    (d.trial?' · <b>new, on trial</b>: kept once it has run 30 s':'')+
    (d.rolled_back?' · <b>the last update did not run properly</b> - the master went back to this firmware':'')+
-   (d.allowed?'':` · updates refused now: ${esc(d.why)}`);
+   (d.allowed?'':` · updates refused now: ${esc(d.why)}`)+
+   (d.mem?'<br>Memory: '+(d.mem.ps_size?`<b>PSRAM ${(d.mem.ps_size/1048576).toFixed(1)} MB</b> (${(d.mem.ps_free/1048576).toFixed(1)} MB free`+
+     `${d.mem.learner_ps?', the learner\'s tables there':''})`:'<b>no PSRAM</b> on this module - everything in the internal memory, as before')+
+     ` · internal ${Math.round(d.mem.int_free/1024)} KB free, lowest ${Math.round(d.mem.int_min/1024)} KB`:'');
   return d}catch(e){return null}}
 async function fwUpload(){
  const f=$('#fwFile').files[0],say=m=>$('#fwSay').textContent=m;
@@ -2262,7 +2266,7 @@ void WebPortal::setupRoutes() {
     });
 
     s_server.on("/api/config", HTTP_GET, []() {
-        JsonDocument doc;
+        JsonDocument doc(memJson());
         Cfg.toJson(doc);
         sendJson(doc);
     });
@@ -2286,7 +2290,7 @@ void WebPortal::setupRoutes() {
         s_up = UP_NONE;
         if (ok) { sendOk(); return; }
         log_w("portal: settings not saved: %s", why);
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["error"] = why;
         sendJson(d, 400);
     }, []() {
@@ -2313,13 +2317,25 @@ void WebPortal::setupRoutes() {
         Ssm2Status ss;
         ssm2GetStatus(ss);
 
-        JsonDocument doc;
+        JsonDocument doc(memJson());
         doc["uptime"] = millis() / 1000;
         doc["heap"]   = ESP.getFreeHeap();
         // The lowest it has been since boot, and the largest single block: a
         // save needs ~30 KB of the car's settings at once.
         doc["heap_min"]   = ESP.getMinFreeHeap();
         doc["heap_block"] = ESP.getMaxAllocHeap();
+        // PSRAM (Mem.h), when the module has it: the learner's tables and the
+        // big documents live there; the figures above are the internal heap.
+        MemStats ms;
+        memStats(ms);
+        if (ms.psTotal) {
+            JsonObject ps = doc["psram"].to<JsonObject>();
+            ps["size"]    = ms.psTotal;
+            ps["free"]    = ms.psFree;
+            ps["min"]     = ms.psMin;
+            ps["block"]   = ms.psBlock;
+            ps["learner"] = learnerInPsram();
+        }
         // The least stack any CAN-side task has had left: an overflow is a
         // panic, and a panic restarts the master mid-drive.
         doc["stack"]      = st.stackMinFree;
@@ -2462,7 +2478,7 @@ void WebPortal::setupRoutes() {
 
     /* The Bus tab's frame list, polled only while that tab is open. */
     s_server.on("/api/bus", HTTP_GET, []() {
-        JsonDocument doc;
+        JsonDocument doc(memJson());
         JsonArray ca = doc["census"].to<JsonArray>();
         // ?e=1 (teach by doing): each bit's flip counter as well, 128 hex digits.
         const bool edges = s_server.arg("e") == "1";
@@ -2495,7 +2511,7 @@ void WebPortal::setupRoutes() {
      * flash, so one drive can say which fault it is.
      */
     s_server.on("/api/evlog", HTTP_GET, []() {
-        JsonDocument doc;
+        JsonDocument doc(memJson());
         static EvView ev[48];
         const size_t n = masterEventLog(ev, 48);
         doc["now"] = millis();
@@ -2521,7 +2537,7 @@ void WebPortal::setupRoutes() {
         codesGetStatus(*cs);
         Ssm2Status ss;
         ssm2GetStatus(ss);
-        JsonDocument doc;
+        JsonDocument doc(memJson());
         doc["read"]  = cs->haveRead;
         doc["all"]   = cs->allScanned;
         doc["age"]   = cs->readAgeMs / 1000;
@@ -2577,14 +2593,14 @@ void WebPortal::setupRoutes() {
         char why[80];
         const int slot = s_server.hasArg("slot") ? (int)s_server.arg("slot").toInt() : -1;
         if (codesRequestClearModule(slot, why, sizeof why)) { sendOk(); return; }
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["error"] = (const char *)why;
         sendJson(d, 409);
     });
     s_server.on("/api/service/reset", HTTP_POST, []() {
         char why[80];
         if (masterServiceReset(why, sizeof why)) { sendOk(); return; }
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["error"] = why;
         String out;
         serializeJson(d, out);
@@ -2599,7 +2615,7 @@ void WebPortal::setupRoutes() {
         static constexpr size_t MAX_LIST = 64;
         LogFileInfo *li = (LogFileInfo *)malloc(MAX_LIST * sizeof(LogFileInfo));
         const size_t n = li ? driveLogList(li, MAX_LIST) : 0;
-        JsonDocument doc;
+        JsonDocument doc(memJson());
         doc["on"]      = st.on;
         doc["rec"]     = st.recording;
         doc["file"]    = st.file;
@@ -2651,7 +2667,7 @@ void WebPortal::setupRoutes() {
     s_server.on("/api/computers", HTTP_GET, []() {
         CompStatus st;
         compGetStatus(st);
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["phase"]     = st.phase;
         d["at"]        = st.at;
         d["pct"]       = st.pct;
@@ -2722,7 +2738,7 @@ void WebPortal::setupRoutes() {
     s_server.on("/api/computers/scan", HTTP_POST, []() {
         char why[96] = "";
         if (compRequestScan(why, sizeof why)) { sendOk(); return; }
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["error"] = why;
         sendJson(d, 409);
     });
@@ -2730,14 +2746,14 @@ void WebPortal::setupRoutes() {
         char why[96] = "";
         const long i = s_server.hasArg("i") ? s_server.arg("i").toInt() : -1;
         if (i >= 0 && compRequestOutputs((size_t)i, why, sizeof why)) { sendOk(); return; }
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["error"] = *why ? why : "which computer?";
         sendJson(d, 409);
     });
     s_server.on("/api/computers/learn", HTTP_POST, []() {
         char why[96] = "";
         if (compRequestLearn(why, sizeof why)) { sendOk(); return; }
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["error"] = why;
         sendJson(d, 409);
     });
@@ -2745,7 +2761,7 @@ void WebPortal::setupRoutes() {
         char why[96] = "";
         const long i = s_server.hasArg("i") ? s_server.arg("i").toInt() : -1;
         if (i >= 0 && compRequestDids((size_t)i, why, sizeof why)) { sendOk(); return; }
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["error"] = *why ? why : "which computer?";
         sendJson(d, 409);
     });
@@ -2754,7 +2770,7 @@ void WebPortal::setupRoutes() {
         const uint32_t tx = (uint32_t)strtoul(s_server.arg("tx").c_str(), nullptr, 0);
         const uint32_t rx = (uint32_t)strtoul(s_server.arg("rx").c_str(), nullptr, 0);
         if (compAdd(tx, rx, why, sizeof why)) { sendOk(); return; }
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["error"] = why;
         sendJson(d, 409);
     });
@@ -2762,7 +2778,7 @@ void WebPortal::setupRoutes() {
         char why[96] = "";
         const long i = s_server.hasArg("i") ? s_server.arg("i").toInt() : -1;
         if (i >= 0 && compRequestSearch((size_t)i, why, sizeof why)) { sendOk(); return; }
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["error"] = *why ? why : "which computer?";
         sendJson(d, 409);
     });
@@ -2775,7 +2791,7 @@ void WebPortal::setupRoutes() {
         BiuStatus *bs = (BiuStatus *)malloc(sizeof(BiuStatus));
         if (!bs) { s_server.send(503, "application/json", "{\"error\":\"out of memory\"}"); return; }
         biuGetStatus(*bs);
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["conn"]       = bs->connected;
         d["busy"]       = bs->busy;
         d["pct"]        = bs->pct;
@@ -2874,7 +2890,7 @@ void WebPortal::setupRoutes() {
         static const char *const STATE[] = {"none", "off", "erasing", "recording", "full", "stopped"};
         RawRecStatus st;
         rawRecStatus(st);
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["state"]   = STATE[st.state < 6 ? st.state : 0];
         d["used"]    = st.used;
         d["cap"]     = st.cap;
@@ -2891,7 +2907,7 @@ void WebPortal::setupRoutes() {
     s_server.on("/api/rawrec/arm", HTTP_POST, []() {
         char why[120] = "";
         if (rawRecArm(why, sizeof why)) { sendOk(); return; }
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["error"] = why;
         sendJson(d, 409);
     });
@@ -2899,7 +2915,7 @@ void WebPortal::setupRoutes() {
     s_server.on("/api/rawrec/release", HTTP_POST, []() {
         char why[120] = "";
         if (rawRecRelease(why, sizeof why)) { sendOk(); return; }
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["error"] = why;
         sendJson(d, 409);
     });
@@ -2976,7 +2992,7 @@ void WebPortal::setupRoutes() {
     s_server.on("/api/update", HTTP_GET, []() {
         FwStatus fs;
         fwStatus(fs);
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["version"]     = fs.version;
         d["build"]       = fs.build;
         d["slot"]        = fs.slot;
@@ -2988,13 +3004,21 @@ void WebPortal::setupRoutes() {
         char why[48] = "";
         d["allowed"]     = fwUpdateAllowed(why, sizeof why);
         d["why"]         = why;
+        MemStats ms;
+        memStats(ms);
+        JsonObject mo = d["mem"].to<JsonObject>();
+        mo["int_free"]   = ms.intFree;
+        mo["int_min"]    = ms.intMin;
+        mo["ps_size"]    = ms.psTotal;
+        mo["ps_free"]    = ms.psFree;
+        mo["learner_ps"] = learnerInPsram();
         sendJson(d);
     });
     static bool s_updOk = false;
     static char s_updWhy[96] = "";
     s_server.on("/api/update", HTTP_POST, []() {
         if (!s_updOk) {
-            JsonDocument d;
+            JsonDocument d(memJson());
             d["error"] = s_updWhy[0] ? s_updWhy : "no firmware received";
             String out;
             serializeJson(d, out);

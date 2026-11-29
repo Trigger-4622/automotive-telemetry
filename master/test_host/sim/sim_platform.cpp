@@ -30,6 +30,11 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "sim.h"
+#include <esp_heap_caps.h>
+#include <map>
+#include <algorithm>
+#include <cstdint>
+#include <cstdlib>
 
 /* ═════════════════════════════ FreeRTOS ═════════════════════════════════ */
 
@@ -194,6 +199,85 @@ size_t HardwareSerialMock::printf(const char *fmt, ...) {
 }
 size_t HardwareSerialMock::println(const char *s) { if (sim::verbose) std::printf("%s\n", s); return 0; }
 size_t HardwareSerialMock::print(const char *s) { if (sim::verbose) std::printf("%s", s); return 0; }
+
+/* ═════════════════════════════ PSRAM ═══════════════════════════════════
+ * heap_caps_*: the internal heap is the C heap (its size is sim::heapFree, a
+ * constant); PSRAM is sim::psramBytes, each block counted so a scenario sees
+ * how much went there and nothing can take more than the module has. */
+namespace sim {
+uint32_t psramBytes = []() -> uint32_t {
+    const char *e = std::getenv("SIM_PSRAM_KB");
+    return e ? (uint32_t)std::strtoul(e, nullptr, 10) * 1024u : 0u;
+}();
+uint32_t psramUsed = 0, psramPeak = 0;
+size_t psramBlocks = 0;
+}
+static std::map<void *, size_t> s_psBlocks;
+
+static void *psTake(size_t size, bool zero) {
+    if (!sim::psramBytes || !size || sim::psramUsed + size > sim::psramBytes) return nullptr;
+    void *p = zero ? std::calloc(1, size) : std::malloc(size);
+    if (!p) return nullptr;
+    s_psBlocks[p] = size;
+    sim::psramUsed += (uint32_t)size;
+    sim::psramPeak = std::max(sim::psramPeak, sim::psramUsed);
+    sim::psramBlocks = s_psBlocks.size();
+    return p;
+}
+void *heap_caps_malloc(size_t size, uint32_t caps) {
+    if (caps & MALLOC_CAP_SPIRAM) return psTake(size, false);
+    return std::malloc(size);
+}
+void *heap_caps_calloc(size_t n, size_t size, uint32_t caps) {
+    if (caps & MALLOC_CAP_SPIRAM) return n && size <= SIZE_MAX / n ? psTake(n * size, true) : nullptr;
+    return std::calloc(n, size);
+}
+void *heap_caps_realloc(void *ptr, size_t size, uint32_t caps) {
+    if (!ptr) return heap_caps_malloc(size, caps);
+    auto it = s_psBlocks.find(ptr);
+    if (it == s_psBlocks.end()) {                         // an internal block
+        if (!(caps & MALLOC_CAP_SPIRAM)) return std::realloc(ptr, size);
+        return nullptr;                                   // (not moved out: the callers fall back inside)
+    }
+    const size_t old = it->second;
+    if (caps & MALLOC_CAP_SPIRAM) {                       // grows or shrinks in PSRAM
+        if (sim::psramUsed - old + size > sim::psramBytes) return nullptr;
+        void *q = std::realloc(ptr, size);
+        if (!q) return nullptr;
+        s_psBlocks.erase(it);
+        s_psBlocks[q] = size;
+        sim::psramUsed = (uint32_t)(sim::psramUsed - old + size);
+        sim::psramPeak = std::max(sim::psramPeak, sim::psramUsed);
+        return q;
+    }
+    void *q = std::malloc(size);                          // moved inside
+    if (!q) return nullptr;
+    std::memcpy(q, ptr, std::min(old, size));
+    heap_caps_free(ptr);
+    return q;
+}
+void heap_caps_free(void *ptr) {
+    if (!ptr) return;
+    auto it = s_psBlocks.find(ptr);
+    if (it != s_psBlocks.end()) {
+        sim::psramUsed -= (uint32_t)it->second;
+        s_psBlocks.erase(it);
+        sim::psramBlocks = s_psBlocks.size();
+    }
+    std::free(ptr);
+}
+size_t heap_caps_get_total_size(uint32_t caps) {
+    return (caps & MALLOC_CAP_SPIRAM) ? sim::psramBytes : sim::heapFree + 140000;
+}
+size_t heap_caps_get_free_size(uint32_t caps) {
+    return (caps & MALLOC_CAP_SPIRAM) ? sim::psramBytes - sim::psramUsed : sim::heapFree;
+}
+size_t heap_caps_get_minimum_free_size(uint32_t caps) {
+    return (caps & MALLOC_CAP_SPIRAM) ? sim::psramBytes - sim::psramPeak : sim::heapFree;
+}
+size_t heap_caps_get_largest_free_block(uint32_t caps) {
+    return (caps & MALLOC_CAP_SPIRAM) ? sim::psramBytes - sim::psramUsed : sim::heapFree / 2;
+}
 
 EspClassMock ESP;
 uint32_t EspClassMock::getFreeHeap() { return sim::heapFree; }

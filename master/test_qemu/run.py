@@ -98,13 +98,13 @@ def convert_log(path, out):
     return n, tick / 20000, len(index), 8 + 4 * len(index) + len(body)
 
 
-def build(project, extra_ids, readers, replay, settings, ota=False, once=False, upload=False):
+def build(project, extra_ids, readers, replay, settings, ota=False, once=False, upload=False, psram=False):
     env = dict(os.environ)
     env["QEMU_SHIM_FLAGS"] = (f"-DQEMU_EXTRA_IDS={extra_ids} -DQEMU_READERS={1 if readers else 0} "
                               f"-DQEMU_REPLAY={1 if replay else 0} -DQEMU_SETTINGS={1 if settings else 0} "
                               f"-DQEMU_OTA={1 if ota else 0} -DQEMU_REPLAY_ONCE={1 if once else 0} "
                               f"-DQEMU_UPLOAD={1 if upload else 0}")
-    pio_env = "master-qemu-ota" if ota else "master-qemu"
+    pio_env = "master-qemu-ota" if ota else "master-qemu-psram" if psram else "master-qemu"
     r = subprocess.run([sys.executable, "-m", "platformio", "run", "-d", project, "-e", pio_env],
                        capture_output=True, text=True, env=env)
     if r.returncode:
@@ -210,6 +210,8 @@ def main():
     ap.add_argument("--settings", default=None, metavar="JSON",
                     help="a settings file (the car's own, e.g. test_host/fixtures/...) applied at boot "
                          "as the portal's upload does")
+    ap.add_argument("--psram", action="store_true",
+                    help="the PSRAM build on a machine with 8 MB of octal PSRAM (Mem.h)")
     ap.add_argument("--ota", action="store_true",
                     help="the firmware update over Wi-Fi as the portal does it, with the board's own "
                          "partition table: update, kept after its trial, update again, a crash before "
@@ -262,13 +264,15 @@ def main():
     # The shim embeds replay.bin and settings.json (.incbin), which the build does
     # not see as inputs, and PlatformIO goes by content, not file times: the shim
     # is compiled afresh every time, or a run would quietly use the last files.
-    for env in ("master-qemu", "master-qemu-ota"):
+    for env in ("master-qemu", "master-qemu-ota", "master-qemu-psram"):
         obj = os.path.join(project, ".pio", "build", env, "test_qemu", "shim", "qemu_shim.cpp.o")
         if os.path.exists(obj):
             os.remove(obj)
     if a.ota:
         print("   the firmware update test, on the board's partition table")
-    build_dir = build(project, a.extra_ids, a.readers, a.replay, a.settings, a.ota, a.once, a.upload)
+    if a.psram:
+        print("   the PSRAM build, with 8 MB of octal PSRAM")
+    build_dir = build(project, a.extra_ids, a.readers, a.replay, a.settings, a.ota, a.once, a.upload, a.psram)
     work = tempfile.mkdtemp(prefix="qemu_master_")
     flash = os.path.abspath(a.flash) if a.flash else os.path.join(work, "flash.bin")
     kept = bool(a.flash) and os.path.exists(flash)
@@ -285,7 +289,7 @@ def main():
     for attempt in range(1, tries + 1):
         image(build_dir, flash, keep_copy if kept else None, project)
         try:
-            q = subprocess.run([qemu, "-nographic", "-machine", "esp32s3",
+            q = subprocess.run([qemu, "-nographic", "-machine", "esp32s3", *(["-m", "8M", "-global", "ssi_psram.is_octal=true"] if a.psram else []),
                                 "-drive", f"file={flash},if=mtd,format=raw",
                                 "-serial", f"file:{uart}", "-monitor", "none", "-display", "none"],
                                timeout=a.seconds, capture_output=True, text=True)
@@ -331,9 +335,14 @@ def main():
               f"before: from {need.group(2)} KB" if need else "")
         check(re.search(r"\[upld \] after: \d+ signals, no upload left", log), "no upload left on the flash")
     m = re.search(r"learner started: (\d+) fields x \d+ values, (\d+) bits x \d+ switches "
-                  r"\((\d+) KB, (\d+) KB left\)", log)
-    check(m, "the learner sized its tables from the heap",
-          f"{m.group(1)} fields, {m.group(2)} bits ({m.group(3)} KB, {m.group(4)} KB left)" if m else "")
+                  r"\((\d+) KB (in PSRAM|internal), (\d+) KB internal left\)", log)
+    check(m and (m.group(4) == "in PSRAM") == bool(a.psram), "the learner sized its tables "
+          + ("in PSRAM" if a.psram else "from the internal heap"),
+          f"{m.group(1)} fields, {m.group(2)} bits ({m.group(3)} KB {m.group(4)}, {m.group(5)} KB internal left)"
+          if m else "")
+    if a.psram:
+        ps = re.search(r"boot: PSRAM (\d+) KB", log)
+        check(ps and int(ps.group(1)) >= 8000, "PSRAM found at boot", f"{ps.group(1)} KB" if ps else "not found")
 
     ids = [int(x) for x in re.findall(r"\[bus \] (\d+) distinct IDs", log)]
     want = min(n_ids + 1, 128)                   # + the ECU's answers (0x7E8)

@@ -41,6 +41,7 @@
 #include "MasterPacket.h"
 #include "MasterTelemetry.h"
 #include "Computers.h"
+#include "Mem.h"
 
 namespace {
 
@@ -52,6 +53,9 @@ constexpr size_t MAX_LEARNED = MAX_RT_SIGNALS;  /**< Metrics on the bus.   */
 constexpr size_t MAX_WATCH   = 160;   /**< Values waiting for a slot.      */
 constexpr uint32_t STILL_MS  = 30000; /**< Unmoving this long: slot freed. */
 constexpr size_t HEAP_RESERVE = 95 * 1024;   /**< Left for Wi-Fi + portal. */
+constexpr size_t PS_LEAVE    = 1024 * 1024;  /**< PSRAM left to the rest.   */
+constexpr size_t MAX_C       = 400;   /**< Fields at most, wherever they live. */
+constexpr size_t MAX_B       = 400;   /**< Bits at most.                    */
 constexpr size_t SWAP_MAX    = 8;     /**< Waiting fields swapped in per pass. */
 constexpr uint32_t SWAP_MIN_MS = 20000; /**< In the table this long first.  */
 constexpr float  SWAP_MIN_N  = 150;   /**< ...and judged on this many samples. */
@@ -237,6 +241,7 @@ enum : uint8_t { CMD_ACCEPT = 1, CMD_UNLEARN = 2 };
 
 QueueHandle_t s_q = nullptr, s_cmdQ = nullptr;
 size_t   s_maxC = 0, s_maxB = 0;
+bool     s_inPsram = false;   /**< The tables are in PSRAM (Mem.h).          */
 Cand    *s_c = nullptr;  Acc    *s_acc  = nullptr;  size_t s_nc = 0;
 BitCand *s_b = nullptr;  BitAcc *s_bacc = nullptr;  size_t s_nb = 0;
 Ref      s_ar[NA_MAX] = {}, s_br[NB_MAX] = {};
@@ -840,10 +845,25 @@ bool moved(const Ref &r) {
     return range >= needFor(r.metric, r.ymin, r.ymax);
 }
 
-/** @brief Free the slots of candidates that had a fair chance and match
- *         nothing, so later-moving bytes always find room. */
+/**
+ * @brief Free the slots of candidates that had a fair chance and match
+ *        nothing, so later-moving bytes always find room - when room is
+ *        wanted: the table at least 90 % full.
+ *
+ * "Had a fair chance" means against the values that have moved so far, and
+ * an evicted field is dead until learning starts over. With room to spare
+ * that cost a value its own field for nothing: after Forget the table held
+ * 50 fields of a possible 96, the two values that had moved by then were
+ * throttle readings, and engine speed's field (0x231) was evicted for not
+ * following them - engine speed was never learned again (portal_actions,
+ * clock_wrap; it had only won a race before the verifier's span). With the
+ * learner's tables in PSRAM (400 fields) the table is rarely that full.
+ */
 void evict() {
-    for (size_t i = 0; i < s_nc;) {
+    // Decided once a pass: a full table sheds every field that has failed,
+    // as it always did, not just enough to dip under the line.
+    const bool fieldsFull = s_nc * 10 >= s_maxC * 9, bitsFull = s_nb * 10 >= s_maxB * 9;
+    for (size_t i = 0; fieldsFull && i < s_nc;) {
         bool tested = false, promising = false;
         for (size_t ai = 0; ai < NA_MAX; ai++) {
             if (!moved(s_ar[ai])) continue;
@@ -865,7 +885,7 @@ void evict() {
         }
         i++;
     }
-    for (size_t i = 0; i < s_nb;) {
+    for (size_t i = 0; bitsFull && i < s_nb;) {
         bool tested = false, promising = false;
         for (size_t bi = 0; bi < NB_MAX; bi++) {
             if (!s_br[bi].metric || s_br[bi].toggles < 3) continue;
@@ -1276,50 +1296,85 @@ void task(void *) {
     }
 }
 
+/** Free the tables, from whichever heap they came. */
+void freeTables() {
+    memFree(s_c); memFree(s_acc); memFree(s_px); memFree(s_b); memFree(s_bacc); memFree(s_pbx); memFree(s_pbv);
+    s_c = nullptr; s_acc = nullptr; s_px = nullptr; s_b = nullptr; s_bacc = nullptr;
+    s_pbx = s_pbv = nullptr;
+}
+
+/** The tables at s_maxC / s_maxB: in PSRAM (@p ps), or the internal heap.
+ *  @return false (and nothing kept) if one would not fit. */
+bool allocTables(bool ps) {
+    auto take = [ps](size_t n, size_t size) { return ps ? memPsCalloc(n, size) : calloc(n, size); };
+    s_bBytes = (s_maxB + 7) / 8;
+    s_c    = (Cand *)   take(s_maxC, sizeof(Cand));
+    s_acc  = (Acc *)    take(s_maxC * NA_MAX, sizeof(Acc));
+    s_px   = (float *)  take(s_maxC * NA_MAX, sizeof(float));
+    s_b    = (BitCand *)take(s_maxB, sizeof(BitCand));
+    s_bacc = (BitAcc *) take(s_maxB * NB_MAX, sizeof(BitAcc));
+    s_pbx  = (uint8_t *)take(s_bBytes * NB_MAX, 1);
+    s_pbv  = (uint8_t *)take(s_bBytes * NB_MAX, 1);
+    if (s_c && s_acc && s_px && s_b && s_bacc && s_pbx && s_pbv) return true;
+    freeTables();
+    return false;
+}
+
 }  // namespace
 
 /* ─────────────────────────────── public API ────────────────────────────── */
 
 void learnerBegin() {
-    /*
-     * Size the tables to the heap that is really free, keeping a reserve
-     * for Wi-Fi and the portal: about 80 % to value fields, 20 % to bits.
-     */
-    const size_t freeH  = ESP.getFreeHeap();
-    const size_t budget = freeH > HEAP_RESERVE + 30 * 1024 ? freeH - HEAP_RESERVE : 30 * 1024;
     // Per field: its sums for every value, and its value in each held sample;
     // per bit the same, the held values as two bits per switch.
-    const size_t perC   = sizeof(Cand) + NA_MAX * (sizeof(Acc) + sizeof(float));
-    const size_t perB   = sizeof(BitCand) + NB_MAX * sizeof(BitAcc) + (NB_MAX * 2 + 7) / 8;
-    s_maxC = constrain((budget * 8 / 10) / perC, (size_t)48, (size_t)400);
-    s_maxB = constrain((budget * 2 / 10) / perB, (size_t)48, (size_t)400);
-    s_bBytes = (s_maxB + 7) / 8;
-
-    s_c    = (Cand *)   calloc(s_maxC, sizeof(Cand));
-    s_acc  = (Acc *)    calloc(s_maxC * NA_MAX, sizeof(Acc));
-    s_px   = (float *)  calloc(s_maxC * NA_MAX, sizeof(float));
-    s_b    = (BitCand *)calloc(s_maxB, sizeof(BitCand));
-    s_bacc = (BitAcc *) calloc(s_maxB * NB_MAX, sizeof(BitAcc));
-    s_pbx  = (uint8_t *)calloc(s_bBytes * NB_MAX, 1);
-    s_pbv  = (uint8_t *)calloc(s_bBytes * NB_MAX, 1);
+    const size_t perC = sizeof(Cand) + NA_MAX * (sizeof(Acc) + sizeof(float));
+    const size_t perB = sizeof(BitCand) + NB_MAX * sizeof(BitAcc) + (NB_MAX * 2 + 7) / 8;
+    /*
+     * With PSRAM (Mem.h) the tables go there, at their own maximum - 400
+     * fields and 400 bits, about 330 KB - leaving 1 MB of it to the rest, and
+     * the internal heap keeps all it has. Without (or if PSRAM will not take
+     * them), as before: sized to the internal heap that is really free less a
+     * reserve for Wi-Fi and the portal, about 80 % to value fields, 20 % to
+     * bits.
+     */
+    bool inPs = false;
+    MemStats ms;
+    memStats(ms);
+    if (ms.psFree) {
+        const size_t budget = ms.psFree > 2 * PS_LEAVE ? ms.psFree - PS_LEAVE : ms.psFree / 2;
+        s_maxC = constrain((budget * 8 / 10) / perC, (size_t)48, MAX_C);
+        s_maxB = constrain((budget * 2 / 10) / perB, (size_t)48, MAX_B);
+        inPs = allocTables(true);
+        if (!inPs) log_w("learner: PSRAM would not take %u KB - sizing to the internal heap",
+                         (unsigned)((s_maxC * perC + s_maxB * perB) / 1024));
+    }
+    if (!inPs) {
+        const size_t freeH  = ESP.getFreeHeap();
+        const size_t budget = freeH > HEAP_RESERVE + 30 * 1024 ? freeH - HEAP_RESERVE : 30 * 1024;
+        s_maxC = constrain((budget * 8 / 10) / perC, (size_t)48, MAX_C);
+        s_maxB = constrain((budget * 2 / 10) / perB, (size_t)48, MAX_B);
+        allocTables(false);
+    }
     s_q    = xQueueCreate(96, sizeof(Sample));
     s_cmdQ = xQueueCreate(8, sizeof(Cmd));
-    if (!s_c || !s_acc || !s_px || !s_b || !s_bacc || !s_pbx || !s_pbv || !s_q || !s_cmdQ) {
+    if (!s_c || !s_q || !s_cmdQ) {
         log_e("learner: out of memory - automatic learning disabled");
-        free(s_c); free(s_acc); free(s_px); free(s_b); free(s_bacc); free(s_pbx); free(s_pbv);
-        s_c = nullptr; s_acc = nullptr; s_px = nullptr; s_b = nullptr; s_bacc = nullptr;
-        s_pbx = s_pbv = nullptr;
+        freeTables();
         if (s_q)    vQueueDelete(s_q);
         if (s_cmdQ) vQueueDelete(s_cmdQ);
         s_q = s_cmdQ = nullptr;
         return;
     }
+    s_inPsram = inPs;
     resetAll();
     xTaskCreatePinnedToCore(task, "learner", 6144, nullptr, 2, nullptr, 0);
-    log_i("learner started: %u fields x %u values, %u bits x %u switches (%u KB, %u KB left)",
+    log_i("learner started: %u fields x %u values, %u bits x %u switches (%u KB %s, %u KB internal left)",
           (unsigned)s_maxC, (unsigned)NA_MAX, (unsigned)s_maxB, (unsigned)NB_MAX,
-          (unsigned)((s_maxC * perC + s_maxB * perB) / 1024), (unsigned)(ESP.getFreeHeap() / 1024));
+          (unsigned)((s_maxC * perC + s_maxB * perB) / 1024), inPs ? "in PSRAM" : "internal",
+          (unsigned)(ESP.getFreeHeap() / 1024));
 }
+
+bool learnerInPsram() { return s_inPsram; }
 
 void learnerOnRef(uint16_t metric, float value) {
     if (!s_q || !learnable(metric) || alreadyLearned(metric)) return;

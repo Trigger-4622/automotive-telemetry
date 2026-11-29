@@ -6093,6 +6093,132 @@ static void scBiuBmLegacy() {
     commonChecks();
 }
 
+/* ─────────────────────────────── PSRAM (Mem.h) ─────────────────────────── */
+
+/**
+ * With 8 MB of PSRAM the learner's tables go there at their own maximum -
+ * 400 fields and 400 bits, about 330 KB, where the internal heap gave the car
+ * about 120 fields - and learning goes on as `auto` has it: RPM on 0x231 and
+ * the throttle on 0x232, learned and verified.
+ */
+static void scPsramLearner() {
+    sim::psramBytes = 8u << 20;
+    boot();
+    runUntil(3);
+    check(logHas("boot: PSRAM 8192 KB"), "PSRAM found at boot");
+    check(learnerInPsram() && logHas("learner started: 400 fields x 20 values, 400 bits x 12 switches") &&
+          logHas("KB in PSRAM"), "the learner's tables in PSRAM, at their maximum",
+          fmt("%u KB of PSRAM in %zu blocks", sim::psramUsed / 1024, sim::psramBlocks));
+    check(sim::psramUsed > 300 * 1024, "about 330 KB of it", fmt("%u KB", sim::psramUsed / 1024));
+    runUntil(150);
+    const SigInfo rpm = learnedFor(METRIC_ID_RPM), thr = learnedFor(METRIC_ID_THROTTLE);
+    check(rpm.found && rpm.s.canId == 0x231 && rpm.s.startBit == 16 && rpm.s.bitLength == 16 &&
+          rpm.s.mode == SIG_VERIFIED, "RPM learned on 0x231 and verified, as without PSRAM", sigStr(rpm));
+    check(thr.found && thr.s.canId == 0x232 && thr.s.startBit == 0 && thr.s.bitLength == 8,
+          "the throttle learned on 0x232", sigStr(thr));
+    commonChecks();
+}
+
+/**
+ * PSRAM's 400 fields hold every field of a busy bus at once - forty frames
+ * that follow the engine (its speed plus a slow wobble of 600 rpm, each on
+ * its own period) among them. The verifier used to promote a candidate after
+ * thirty agreeing comparisons however close together: engine speed was
+ * verified on one of those look-alikes, 43 agreements in 3 s of its 38 s
+ * wobble. Agreements must now span VERIFY_SPAN_MS (30 s): the look-alikes are
+ * rejected, engine speed is learned from its own frame, and nothing from the
+ * look-alikes is kept.
+ */
+static void scPsramLookAlikes() {
+    sim::psramBytes = 8u << 20;
+    faults.extraIds = 40;
+    faults.extraEngine = true;
+    ecu.fewPids = true;
+    simfs::files["/config.json"] = fmt(R"({"cfg_ver":%d,"diag_mode":2})", (int)MasterConfig::CFG_VERSION);
+    boot();
+    runUntil(300);
+    check(learnerInPsram(), "the learner's tables in PSRAM");
+    const SigInfo rpm = learnedFor(METRIC_ID_RPM);
+    check(rpm.found && rpm.s.canId == 0x231 && rpm.s.startBit == 16 && rpm.s.mode == SIG_VERIFIED,
+          "engine speed learned from its own frame", sigStr(rpm));
+    bool lookAlike = false;
+    Cfg.lock();
+    for (const auto &sg : Cfg.signals) lookAlike |= sg.learned && sg.canId >= 0x500 && sg.canId < 0x528;
+    Cfg.unlock();
+    check(!lookAlike, "nothing kept from the frames that only follow the engine");
+    int verified = 0, shortest = 1 << 30;
+    for (const std::string &l : sim::logLines) {
+        const size_t v = l.find("VERIFIED"), o = l.find(" over ");
+        if (v == std::string::npos || o == std::string::npos) continue;
+        verified++;
+        shortest = std::min(shortest, std::atoi(l.c_str() + o + 6));
+    }
+    check(verified > 0 && shortest >= 30, "every verification spans 30 s or more",
+          fmt("%d verified, the shortest over %d s", verified, verified ? shortest : 0));
+    commonChecks();
+}
+
+/** A module without PSRAM: everything as it was - the learner sized to the
+ *  internal heap less its reserve, nothing asked of PSRAM, saves as before. */
+static void scPsramAbsent() {
+    sim::psramBytes = 0;
+    loadCarConfig();
+    boot();
+    runUntil(3);
+    check(logHas("boot: no PSRAM on this module"), "no PSRAM found, and said so");
+    check(!learnerInPsram() && logHas("KB internal, "), "the learner sized to the internal heap, as before");
+    check(portalPost(R"({"broadcast_ms":41})"), "a save");
+    JsonDocument d; deserializeJson(d, simfs::files["/config.json"]);
+    check(d["signals"].size() == 18 && d["broadcast_ms"] == 41, "...with every signal and the new value",
+          fmt("%zu signals", d["signals"].size()));
+    check(sim::psramPeak == 0 && sim::psramBlocks == 0, "nothing asked of PSRAM", fmt("%u bytes", sim::psramPeak));
+    commonChecks();
+}
+
+/**
+ * The settings save, load and upload build their document in PSRAM (memJson):
+ * a save's whole document - about 30 KB for the car's settings - comes from
+ * there and goes back, the file the same as ever. With PSRAM too small for the
+ * learner's tables they stay inside, sized as before, and a document PSRAM
+ * cannot hold finishes in the internal heap.
+ */
+static void scPsramJson() {
+    sim::psramBytes = 8u << 20;
+    loadCarConfig();
+    boot();
+    runUntil(3);
+    const uint32_t used0 = sim::psramUsed;
+    sim::psramPeak = sim::psramUsed;
+    check(portalPost(R"({"broadcast_ms":41})"), "a save");
+    const uint32_t doc = sim::psramPeak - used0;
+    check(doc > 8 * 1024, "its document built in PSRAM", fmt("%u KB at its largest", doc / 1024));
+    check(sim::psramUsed == used0, "and given back after", fmt("%d bytes left behind", (int)(sim::psramUsed - used0)));
+    JsonDocument d; deserializeJson(d, simfs::files["/config.json"]);
+    check(d["signals"].size() == 18 && d["ssm"].size() == 72 && d["broadcast_ms"] == 41,
+          "every signal, every SSM parameter and the new value saved",
+          fmt("%zu signals, %zu ssm", d["signals"].size(), d["ssm"].size()));
+    commonChecks();
+}
+
+/** PSRAM too small for even the smallest tables (32 KB): the learner sizes to
+ *  the internal heap as without PSRAM; a save's document starts in PSRAM, goes
+ *  on inside when PSRAM is full, and the file is whole. */
+static void scPsramTooSmall() {
+    sim::psramBytes = 32 * 1024;
+    loadCarConfig();
+    boot();
+    runUntil(3);
+    check(!learnerInPsram() && logHas("PSRAM would not take") && logHas("KB internal, "),
+          "the learner's tables inside, sized as without PSRAM");
+    check(portalPost(R"({"broadcast_ms":41})"), "a save");
+    JsonDocument d; deserializeJson(d, simfs::files["/config.json"]);
+    check(d["signals"].size() == 18 && d["ssm"].size() == 72 && d["broadcast_ms"] == 41,
+          "the file whole: PSRAM full, the document went on inside",
+          fmt("%zu signals, %zu ssm; PSRAM peak %u of %u KB", d["signals"].size(), d["ssm"].size(),
+              sim::psramPeak / 1024, sim::psramBytes / 1024));
+    commonChecks();
+}
+
 static const Scenario SCENARIOS[] = {
     {"auto", scAuto, 0}, {"silent", scSilent, 0}, {"mode_switch", scModeSwitch, 0},
     {"guard", scGuard, 0}, {"guard_off", scGuardOff, 0}, {"idle_errors", scIdleErrors, 0},
@@ -6191,6 +6317,8 @@ static const Scenario SCENARIOS[] = {
     {"comp_outputs", scCompOutputs, 0},
     {"comp_dids", scCompDids, 0}, {"comp_did_read", scCompDidRead, 0}, {"comp_add", scCompAdd, 0},
     {"comp_tool_hello", scCompToolHello, 0}, {"comp_learn_all", scCompLearnAll, 0},
+    {"psram_learner", scPsramLearner, 0}, {"psram_absent", scPsramAbsent, 0}, {"psram_json", scPsramJson, 0},
+    {"psram_too_small", scPsramTooSmall, 0}, {"psram_look_alikes", scPsramLookAlikes, 0},
     {"ssm_nrc12_batch1", scSsmNrc12Batch1, 0}, {"comp_scan_dedup", scCompScanDedup, 0},
     {"learn_guards_and_arb", scLearnGuardsAndArb, 0},
     {"auto_disable_unsupported", scAutoDisableUnsupported, 0},

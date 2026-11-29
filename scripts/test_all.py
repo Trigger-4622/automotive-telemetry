@@ -3,7 +3,7 @@
 screens rendering real LVGL into PNG screenshots.
 
     python scripts/test_all.py                   # everything
-    python scripts/test_all.py master screen2    # some of: sync master screen1 screen2
+    python scripts/test_all.py master screen2    # some of: sync master master-psram screen1 screen2
 
 The harnesses build the unmodified firmware sources for the PC first, so the
 first run takes a few minutes and later ones far less. They need g++ and the
@@ -21,6 +21,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SUITES = {
     "sync": ["scripts", "check_sync.py"],
     "master": ["master", "test_host", "run.py"],
+    # The same scenarios on a module with 8 MB of PSRAM (master/src/Mem.h):
+    # the learner's tables there hold 400 fields, not the internal heap's ~100.
+    "master-psram": ["master", "test_host", "run.py", "--psram"],
     "screen1": ["screens", "screen1-round", "test_host", "run.py"],
     "screen2": ["screens", "screen2-cluster", "test_host", "run.py"],
 }
@@ -28,7 +31,9 @@ SUITES = {
 
 def run(script):
     """Run one suite, echoing its output as it comes, and keep the lines."""
-    p = subprocess.Popen([sys.executable, "-u", os.path.join(ROOT, *script)], stdout=subprocess.PIPE,
+    args = [a for a in script if a.startswith("--")]
+    path = [a for a in script if not a.startswith("--")]
+    p = subprocess.Popen([sys.executable, "-u", os.path.join(ROOT, *path), *args], stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
     lines = []
     for line in p.stdout:
@@ -49,7 +54,7 @@ def tally(name, lines):
                 ran += 1
                 if m.group(1) == "FAIL":
                     failed.append(m.group(2))
-        elif name == "master":                                      # "=== name (t s) ===" per scenario
+        elif name.startswith("master"):                             # "=== name (t s) ===" per scenario
             if re.match(r"^=== \S+ \(", line):
                 ran += 1
             m = re.match(r"^FAILED: (.+)$", line)
@@ -88,7 +93,7 @@ def main():
         extra = notes + (["failed: " + ", ".join(failed)] if failed else [])
         if not ok and not failed:
             extra.append("exit code %d - see the log" % code)
-        print("  %-8s %-7s %-8s %s  (%.0f s)" % (name, "passed" if ok else "FAILED", counts,
+        print("  %-12s %-7s %-8s %s  (%.0f s)" % (name, "passed" if ok else "FAILED", counts,
                                                  "; ".join(extra), dt))
         md.append("| %s | %s | %s | %s |" % (name, "✅ passed" if ok else "❌ FAILED", counts,
                                             "<br>".join(extra)))

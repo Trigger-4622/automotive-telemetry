@@ -57,6 +57,8 @@ struct LearnView {
 
 /** @brief Allocate the tables and start the learner task. */
 void learnerBegin();
+/** @brief True when the learner's tables are in PSRAM (sized to their maximum). */
+bool learnerInPsram();
 
 /**
  * @brief A requested value just arrived. Called from publishMetric() for
