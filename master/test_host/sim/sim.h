@@ -94,6 +94,12 @@ struct BusFaults {
      *  that the learner never drops them as useless, never close enough to be
      *  a match - a bus full of such frames fills the learner's field table. */
     bool     extraEngine = false;
+    /** More identifiers (0x600 + k, 20 Hz each), each carrying a value of its
+     *  own in bytes 2-3, little-endian: 110 to 490 in steps of 10, up and down,
+     *  a level every 1.3 to 4 s at its own pace and phase - unrelated to the
+     *  others and to the car. sim::valueOf(k) is what an ECU would answer for
+     *  it (learn_all_*). */
+    int      valueIds = 0;
     int      burstFramesPerMs = 0;     ///< Flood: this many extra frames every ms.
     /**
      * A marginal link: the master's controller misreads this fraction of the
@@ -367,6 +373,8 @@ extern double (*rpmOverride)(double t);
 
 /** Seconds since the simulation began (the clock may not start at 0). */
 double elapsedS();
+/** The value faults.valueIds frame @p k carries now (see BusFaults). */
+double valueOf(int k);
 
 /** The car's true values right now (what the gauges should show). */
 struct Truth { double rpm, speed, throttle, coolant, gear; bool brake, lights; };

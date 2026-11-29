@@ -8,7 +8,8 @@
  * and speed, but also MAF, timing, every temperature, fuel rate, torque,
  * pedal and throttle channels, the ECU's switch inputs, the check-engine
  * lamp. Whatever the car also happens to broadcast gets found. Up to
- * NA_MAX values and NB_MAX switches are worked on at once; a slot is
+ * NA_INT values and NB_INT switches are worked on at once (NA_PS / NB_PS,
+ * every value the pollers offer, with the tables in PSRAM); a slot is
  * recycled as soon as its value is learned or goes quiet - or, when another
  * value is moving and waiting for one, once its own value has sat still for
  * half a minute. Every value arrives continuously, so without that the first
@@ -45,8 +46,13 @@
 
 namespace {
 
-constexpr size_t NA_MAX      = 20;    /**< Analog values learned at once.  */
-constexpr size_t NB_MAX      = 12;    /**< Switches learned at once.       */
+constexpr size_t NA_INT      = 20;    /**< Values learned at once, tables in the internal heap. */
+constexpr size_t NB_INT      = 12;    /**< Switches learned at once, likewise.                   */
+/** With the tables in PSRAM: every value the pollers offer at once - this
+ *  car's OBD-II and SSM2 lists come to about a hundred values and thirty
+ *  switches; the rest of MAX_WATCH waits for a slot as before. */
+constexpr size_t NA_PS       = 128;
+constexpr size_t NB_PS       = 48;
 constexpr size_t MAX_EX      = MasterConfig::MAX_LEARN_EXCL;  /**< Rejected (field, value) pairs, saved. */
 constexpr size_t MAX_DEAD    = 512;   /**< Evicted candidates remembered.  */
 constexpr size_t MAX_LEARNED = MAX_RT_SIGNALS;  /**< Metrics on the bus.   */
@@ -200,6 +206,7 @@ struct Ref {
     float    quantum;               /**< Its smallest step seen (0 = none yet). */
     float    levelY;                /**< The level it last settled at...         */
     uint32_t levelSince;            /**< ...and since when (millis).             */
+    uint32_t waitMs;                /**< Waiting for a preferred alias since (0 = not). */
 };
 
 /**
@@ -244,7 +251,11 @@ size_t   s_maxC = 0, s_maxB = 0;
 bool     s_inPsram = false;   /**< The tables are in PSRAM (Mem.h).          */
 Cand    *s_c = nullptr;  Acc    *s_acc  = nullptr;  size_t s_nc = 0;
 BitCand *s_b = nullptr;  BitAcc *s_bacc = nullptr;  size_t s_nb = 0;
-Ref      s_ar[NA_MAX] = {}, s_br[NB_MAX] = {};
+/** The values (s_ar) and switches (s_br) being worked on: s_slotsA and
+ *  s_slotsB of them, NA_INT / NB_INT with the tables in the internal heap and
+ *  NA_PS / NB_PS in PSRAM - taken with the tables, never given back. */
+size_t   s_slotsA = 0, s_slotsB = 0;
+Ref     *s_ar = nullptr, *s_br = nullptr;
 Excl     s_ex[MAX_EX];       size_t s_nex = 0, s_exHead = 0;
 bool     s_exDirty = false;  /**< Changed since last written to the settings. */
 /** Learned rows switched off by hand (rebuilt from the table at every
@@ -282,8 +293,8 @@ uint32_t s_swapped = 0;       /**< Fields swapped in so far (the portal's log). 
  * sample before or after it depends on how frame and reading line up.
  */
 struct Pend { bool valid; bool yb; float yc; uint32_t band; bool settled; };
-Pend     s_apend[NA_MAX] = {}, s_bpend[NB_MAX] = {};
-float   *s_px  = nullptr;   /**< [cand * NA_MAX + slot]: field, NAN = frame missing. */
+Pend    *s_apend = nullptr, *s_bpend = nullptr;   /**< One per slot, as s_ar / s_br. */
+float   *s_px  = nullptr;   /**< [cand * s_slotsA + slot]: field, NAN = frame missing. */
 uint8_t *s_pbx = nullptr;   /**< [slot * s_bBytes + bit/8]: bit value held.       */
 uint8_t *s_pbv = nullptr;   /**< ...and whether it was there to hold.             */
 size_t   s_bBytes = 0;
@@ -311,7 +322,7 @@ int findSlot(Ref *arr, size_t n, uint16_t m) {
  */
 int allocSlot(bool bit, uint16_t m, bool moving) {
     Ref *arr = bit ? s_br : s_ar;
-    const size_t n = bit ? NB_MAX : NA_MAX;
+    const size_t n = bit ? s_slotsB : s_slotsA;
     int victim = -1;
     uint32_t worst = 0;
     const uint32_t now = millis();
@@ -333,8 +344,8 @@ int allocSlot(bool bit, uint16_t m, bool moving) {
     arr[victim].best = -1;
     arr[victim].allocMs = arr[victim].lastMoveMs = now;
     (bit ? s_bpend : s_apend)[victim].valid = false;      // the old value's sample
-    if (bit) for (size_t i = 0; i < s_nb; i++) memset(&s_bacc[i * NB_MAX + victim], 0, sizeof(BitAcc));
-    else     for (size_t i = 0; i < s_nc; i++) memset(&s_acc[i * NA_MAX + victim], 0, sizeof(Acc));
+    if (bit) for (size_t i = 0; i < s_nb; i++) memset(&s_bacc[i * s_slotsB + victim], 0, sizeof(BitAcc));
+    else     for (size_t i = 0; i < s_nc; i++) memset(&s_acc[i * s_slotsA + victim], 0, sizeof(Acc));
     return victim;
 }
 
@@ -504,6 +515,37 @@ bool fieldClaimedByOther(uint32_t id, uint8_t start, uint8_t len, bool be, uint1
 }
 
 /**
+ * Readings of one quantity, in the order a field they all fit is given to
+ * them - the one the displays show first: the throttle and pedal channels
+ * (OBD-II's, and SSM2's accelerator opening), the manifold pressure absolute
+ * and relative, the barometer through either service. A field serves one
+ * value (fieldClaimedByOther) and the first proposed takes it. With 20 slots
+ * the throttle got there first because it got a slot first; with every value
+ * looked for at once (PSRAM) whichever settled first won - SSM2's accelerator
+ * opening took 0x232 from the throttle, which went on being requested. So a
+ * reading waits (aliasDefers) while one ranked before it fits the same bits
+ * and is still being looked for. On this car the throttle (0x232 byte 5) and
+ * the pedal (bytes 0-1) have fields of their own and both are learned.
+ */
+struct Alias { uint16_t metric; uint8_t group; };
+const Alias ALIASES[] = {
+    { METRIC_ID_THROTTLE, 1 },       { METRIC_ID_ACCEL_PEDAL_D, 1 },  { METRIC_ID_ABS_THROTTLE_B, 1 },
+    { METRIC_ID_REL_THROTTLE, 1 },   { METRIC_ID_CMD_THROTTLE, 1 },   { METRIC_ID_ABS_THROTTLE_C, 1 },
+    { METRIC_ID_ACCEL_PEDAL_E, 1 },  { METRIC_ID_ACCEL_PEDAL_F, 1 },  { METRIC_ID_REL_PEDAL, 1 },
+    { METRIC_ID_SSM_ACCEL_ANGLE, 1 },
+    { METRIC_ID_MAP, 2 },            { METRIC_ID_SSM_MAP_REL, 2 },
+    { METRIC_ID_BARO, 3 },           { METRIC_ID_SSM_ATMOS, 3 },
+};
+constexpr uint32_t ALIAS_WAIT_MS = 60000;   /**< Longest a reading waits for a preferred one. */
+
+/** @return its place in ALIASES (lower goes first), or -1. */
+int aliasRank(uint16_t m) {
+    for (size_t i = 0; i < sizeof(ALIASES) / sizeof(ALIASES[0]); i++)
+        if (ALIASES[i].metric == m) return (int)i;
+    return -1;
+}
+
+/**
  * @return true when this field must not be proposed for this value with
  *         slope @p k. Rejected once: not with this same slope (2 %). For good
  *         - rejected twice, put back to requests by the user, or a learned row
@@ -557,10 +599,10 @@ void markDead(uint32_t id, uint8_t start, uint8_t len, bool be) {
 
 void resetAll() {
     s_nc = s_nb = 0;
-    memset(s_ar, 0, sizeof(s_ar));
-    memset(s_br, 0, sizeof(s_br));
-    memset(s_apend, 0, sizeof(s_apend));
-    memset(s_bpend, 0, sizeof(s_bpend));
+    memset(s_ar, 0, sizeof(Ref) * s_slotsA);
+    memset(s_br, 0, sizeof(Ref) * s_slotsB);
+    memset(s_apend, 0, sizeof(Pend) * s_slotsA);
+    memset(s_bpend, 0, sizeof(Pend) * s_slotsB);
     s_nex = s_exHead = s_ndead = s_deadHead = s_nWatch = 0;
     s_fullLogged = s_tableFullLogged = false;
     loadExclusions();       // rejections are not progress: they outlast a restart of learning
@@ -591,8 +633,8 @@ void addCand(const CensusView &e, uint8_t ci, uint8_t start, uint8_t len, bool b
         return;
     }
     initCand(s_c[s_nc], e.id, start, len, be, ci, masterExtract(e.data, e.dlc, start, len, be), millis());
-    memset(&s_acc[s_nc * NA_MAX], 0, sizeof(Acc) * NA_MAX);
-    for (size_t ai = 0; ai < NA_MAX; ai++) s_px[s_nc * NA_MAX + ai] = NAN;  // nothing held yet
+    memset(&s_acc[s_nc * s_slotsA], 0, sizeof(Acc) * s_slotsA);
+    for (size_t ai = 0; ai < s_slotsA; ai++) s_px[s_nc * s_slotsA + ai] = NAN;  // nothing held yet
     s_nc++;
 }
 
@@ -602,8 +644,8 @@ void addBit(const CensusView &e, uint8_t ci, uint8_t bit) {
         if (s_b[i].id == e.id && s_b[i].bit == bit) return;
     if (s_nb >= s_maxB) return;
     s_b[s_nb] = { e.id, bit, ci };
-    memset(&s_bacc[s_nb * NB_MAX], 0, sizeof(BitAcc) * NB_MAX);
-    for (size_t bi = 0; bi < NB_MAX; bi++) putBit(&s_pbv[bi * s_bBytes], s_nb, false);
+    memset(&s_bacc[s_nb * s_slotsB], 0, sizeof(BitAcc) * s_slotsB);
+    for (size_t bi = 0; bi < s_slotsB; bi++) putBit(&s_pbv[bi * s_bBytes], s_nb, false);
     s_nb++;
 }
 
@@ -678,9 +720,9 @@ void trackSwing(Ref &r, float y) {
 void commitAnalog(size_t ai) {
     const Pend &p = s_apend[ai];
     for (size_t i = 0; i < s_nc; i++) {
-        const float x = s_px[i * NA_MAX + ai];
+        const float x = s_px[i * s_slotsA + ai];
         if (isnan(x)) continue;                       // frame was not there
-        Acc &a = s_acc[i * NA_MAX + ai];
+        Acc &a = s_acc[i * s_slotsA + ai];
         a.n += 1;
         const float dx = x - a.mx, dy = p.yc - a.my;
         a.mx += dx / a.n;
@@ -739,7 +781,7 @@ void sampleAnalog(size_t ai, float y, Census &cen) {
         Cand &c = s_c[i];
         const CensusView *e = lookup(cen, c.id, c.ci);
         if (!e || e->ageMs > 5000 || e->ageMs > settled) {
-            s_px[i * NA_MAX + ai] = NAN;
+            s_px[i * s_slotsA + ai] = NAN;
             continue;
         }
         const uint64_t raw64 = masterExtract(e->data, e->dlc, c.start, c.len, c.be);
@@ -754,7 +796,7 @@ void sampleAnalog(size_t ai, float y, Census &cen) {
         if (zbit && raw64 == 0 && highRpm &&
             y > max(2.0f, need * Cfg.learnSteady * 2.0f))
             c.zeroHighRpmMask |= zbit;
-        s_px[i * NA_MAX + ai] = (float)raw64 - c.x0;
+        s_px[i * s_slotsA + ai] = (float)raw64 - c.x0;
     }
 }
 
@@ -765,7 +807,7 @@ void commitBits(size_t bi, bool yb) {
     for (size_t i = 0; i < s_nb; i++) {
         if (!getBit(vv, i)) continue;
         const bool xb = getBit(vx, i);
-        BitAcc &a = s_bacc[i * NB_MAX + bi];
+        BitAcc &a = s_bacc[i * s_slotsB + bi];
         if (a.n == 0) a.tog0 = r.toggles;
         a.n++; if (xb == yb) a.agree++; if (yb) a.ones++; if (xb) a.xones++;
         if (a.n >= 60000) { a.n /= 2; a.agree /= 2; a.ones /= 2; a.xones /= 2; }
@@ -865,9 +907,9 @@ void evict() {
     const bool fieldsFull = s_nc * 10 >= s_maxC * 9, bitsFull = s_nb * 10 >= s_maxB * 9;
     for (size_t i = 0; fieldsFull && i < s_nc;) {
         bool tested = false, promising = false;
-        for (size_t ai = 0; ai < NA_MAX; ai++) {
+        for (size_t ai = 0; ai < s_slotsA; ai++) {
             if (!moved(s_ar[ai])) continue;
-            const Acc &a = s_acc[i * NA_MAX + ai];
+            const Acc &a = s_acc[i * s_slotsA + ai];
             if (a.n < 150) { promising = true; continue; }
             tested = true;
             double r2, k, cc;
@@ -878,8 +920,8 @@ void evict() {
             const size_t last = --s_nc;
             if (i != last) {
                 s_c[i] = s_c[last];
-                memcpy(&s_acc[i * NA_MAX], &s_acc[last * NA_MAX], sizeof(Acc) * NA_MAX);
-                memcpy(&s_px[i * NA_MAX], &s_px[last * NA_MAX], sizeof(float) * NA_MAX);
+                memcpy(&s_acc[i * s_slotsA], &s_acc[last * s_slotsA], sizeof(Acc) * s_slotsA);
+                memcpy(&s_px[i * s_slotsA], &s_px[last * s_slotsA], sizeof(float) * s_slotsA);
             }
             continue;
         }
@@ -887,9 +929,9 @@ void evict() {
     }
     for (size_t i = 0; bitsFull && i < s_nb;) {
         bool tested = false, promising = false;
-        for (size_t bi = 0; bi < NB_MAX; bi++) {
+        for (size_t bi = 0; bi < s_slotsB; bi++) {
             if (!s_br[bi].metric || s_br[bi].toggles < 3) continue;
-            const BitAcc &a = s_bacc[i * NB_MAX + bi];
+            const BitAcc &a = s_bacc[i * s_slotsB + bi];
             if (a.n < 150) { promising = true; continue; }
             tested = true;
             if (fabsf(phi(a)) >= 0.3f) promising = true;
@@ -899,8 +941,8 @@ void evict() {
             const size_t last = --s_nb;
             if (i != last) {
                 s_b[i] = s_b[last];
-                memcpy(&s_bacc[i * NB_MAX], &s_bacc[last * NB_MAX], sizeof(BitAcc) * NB_MAX);
-                for (size_t bi = 0; bi < NB_MAX; bi++) {
+                memcpy(&s_bacc[i * s_slotsB], &s_bacc[last * s_slotsB], sizeof(BitAcc) * s_slotsB);
+                for (size_t bi = 0; bi < s_slotsB; bi++) {
                     uint8_t *vx = &s_pbx[bi * s_bBytes], *vv = &s_pbv[bi * s_bBytes];
                     putBit(vx, i, getBit(vx, last));
                     putBit(vv, i, getBit(vv, last));
@@ -937,7 +979,7 @@ void swapIn(Census &cen) {
             if (now - s_c[i].bornMs < SWAP_MIN_MS) continue;
             bool judged = false, keep = false;
             double best = 0;
-            for (size_t ai = 0; ai < NA_MAX && !keep; ai++) {
+            for (size_t ai = 0; ai < s_slotsA && !keep; ai++) {
                 const Ref &r = s_ar[ai];
                 // Only values still sampled can judge: a learned one is no
                 // longer sent to the learner, and a candidate that came after
@@ -948,7 +990,7 @@ void swapIn(Census &cen) {
                     now - r.lastMs > 15000) continue;
                 if (r.best == (int16_t)i) { keep = true; break; }   // a value's best field
                 if (!moved(r)) continue;
-                const Acc &a = s_acc[i * NA_MAX + ai];
+                const Acc &a = s_acc[i * s_slotsA + ai];
                 if (a.n < SWAP_MIN_N) { keep = true; break; }        // not judged on it yet
                 judged = true;
                 double r2, k, cc;
@@ -965,8 +1007,8 @@ void swapIn(Census &cen) {
             log_i("learner: fields that started moving late take turns with ones that match nothing");
         initCand(s_c[victim], f.id, f.start, f.len, f.be, s_want[w].ci,
                  masterExtract(e->data, e->dlc, f.start, f.len, f.be), now);
-        memset(&s_acc[victim * NA_MAX], 0, sizeof(Acc) * NA_MAX);
-        for (size_t ai = 0; ai < NA_MAX; ai++) s_px[victim * NA_MAX + ai] = NAN;
+        memset(&s_acc[victim * s_slotsA], 0, sizeof(Acc) * s_slotsA);
+        for (size_t ai = 0; ai < s_slotsA; ai++) s_px[victim * s_slotsA + ai] = NAN;
         s_swapped++;
     }
     s_nWant = 0;
@@ -1059,13 +1101,46 @@ bool contains(const uint16_t *a, size_t n, uint16_t m) {
     return false;
 }
 
+/**
+ * @return true when value slot @p ai should not take its best field yet: a
+ *         reading of the same quantity ranked before it (aliasRank) is still
+ *         being looked for and has not found a good field of its own
+ *         elsewhere - it may yet want these bits (on the simulator the
+ *         throttle, asked less often than SSM2's accelerator opening, had no
+ *         fit yet when the opening was ready). It waits at most
+ *         ALIAS_WAIT_MS, then takes the field all the same.
+ */
+bool aliasDefers(size_t ai, uint32_t now) {
+    Ref &r = s_ar[ai];
+    const int rank = aliasRank(r.metric);
+    if (rank < 0 || r.best < 0) { r.waitMs = 0; return false; }
+    const Cand &mine = s_c[r.best];
+    const uint64_t mask = fieldMask(mine.start, mine.len, mine.be);
+    for (size_t j = 0; j < s_slotsA; j++) {
+        const Ref &o = s_ar[j];
+        if (j == ai || !o.metric || (o.state != LS_NEED_MOVE && o.state != LS_SEARCHING)) continue;
+        const int theirs = aliasRank(o.metric);
+        if (theirs < 0 || theirs >= rank || ALIASES[theirs].group != ALIASES[rank].group) continue;
+        if (o.best >= 0 && o.bestFit >= Cfg.learnR2) {
+            const Cand &c = s_c[o.best];
+            if (c.id != mine.id || !(fieldMask(c.start, c.len, c.be) & mask)) continue;   // its own field
+        }
+        if (!r.waitMs) r.waitMs = now ? now : 1;
+        return now - r.waitMs < ALIAS_WAIT_MS;
+    }
+    r.waitMs = 0;
+    return false;
+}
+
 void evaluate() {
     static uint16_t pending[MAX_RT_SIGNALS]; size_t nPending;
     syncWithSignals(pending, nPending);
     evict();
     const uint32_t now = millis();
 
-    for (size_t ai = 0; ai < NA_MAX; ai++) {
+    // First every value's state and best field, then the proposals: a value
+    // may wait for another one's (aliasDefers), which needs them all.
+    for (size_t ai = 0; ai < s_slotsA; ai++) {
         Ref &r = s_ar[ai];
         if (!r.metric) continue;
         uint8_t st;
@@ -1076,11 +1151,11 @@ void evaluate() {
         else if (!moved(r))                             st = LS_NEED_MOVE;
         else                                            st = LS_SEARCHING;
 
-        double bk = 0, bcc = 0, br2 = 0; int best = -1;
+        double br2 = 0; int best = -1;
         const float need = needFor(r.metric, r.ymin, r.ymax);
         for (size_t i = 0; i < s_nc; i++) {
             const Cand &c = s_c[i];
-            const Acc &a = s_acc[i * NA_MAX + ai];
+            const Acc &a = s_acc[i * s_slotsA + ai];
             double r2, k, cc;
             if (!fit(a, r2, k, cc)) continue;
             if (excluded(c.id, c.start, c.len, c.be, r.metric, k)) continue;
@@ -1098,27 +1173,35 @@ void evaluate() {
             if (__builtin_popcount(a.levels) < 3 || fabs(k) > need || tooCoarse(k, need, r)) continue;
             // A wider field wins only if it halves the residual: the high byte
             // of a 16-bit value also fits well, but coarsely.
-            if (best < 0 || (1.0 - r2) < (1.0 - br2) * 0.5) { best = (int)i; br2 = r2; bk = k; bcc = cc; }
+            if (best < 0 || (1.0 - r2) < (1.0 - br2) * 0.5) { best = (int)i; br2 = r2; }
         }
-        if (best >= 0) { r.best = best; r.bestFit = (float)br2; r.bestN = (uint16_t)s_acc[best * NA_MAX + ai].n; }
+        if (best >= 0) { r.best = best; r.bestFit = (float)br2; r.bestN = (uint16_t)s_acc[best * s_slotsA + ai].n; }
+        r.state = st;
+    }
 
-        if (st == LS_SEARCHING && best >= 0 && br2 >= Cfg.learnR2) {
-            const Cand &c = s_c[best];
+    for (size_t ai = 0; ai < s_slotsA; ai++) {
+        Ref &r = s_ar[ai];
+        if (!r.metric || r.state != LS_SEARCHING) continue;
+        if (r.best >= 0 && r.bestFit >= Cfg.learnR2) {
+            if (aliasDefers(ai, now)) continue;
+            const Cand &c = s_c[r.best];
+            double br2, bk, bcc;
+            fit(s_acc[r.best * s_slotsA + ai], br2, bk, bcc);
+            const float need = needFor(r.metric, r.ymin, r.ymax);
             const float range = r.ymax - r.ymin;
             if (propose(r.metric, c.id, c.start, c.len, c.be, (float)bk,
                         (float)(r.y0 + bcc - bk * c.x0),
                         max(need * 0.2f, 0.03f * range), need)) {
                 log_i("learner: 0x%04X found in 0x%03X start %u len %u %s (r2 %.4f, n %u) - confirming",
                       r.metric, c.id, c.start, c.len, c.be ? "BE" : "LE", br2, r.bestN);
-                st = LS_CONFIRM;
+                r.state = LS_CONFIRM;
             }
-        } else if (st == LS_SEARCHING && r.samples > 1500 && r.swings >= 6) {
-            st = LS_NOT_FOUND;
+        } else if (r.samples > 1500 && r.swings >= 6) {
+            r.state = LS_NOT_FOUND;
         }
-        r.state = st;
     }
 
-    for (size_t bi = 0; bi < NB_MAX; bi++) {
+    for (size_t bi = 0; bi < s_slotsB; bi++) {
         Ref &r = s_br[bi];
         if (!r.metric) continue;
         uint8_t st;
@@ -1132,7 +1215,7 @@ void evaluate() {
 
         int best = -1; float bq = 0; bool binv = false;
         for (size_t i = 0; i < s_nb; i++) {
-            const BitAcc &a = s_bacc[i * NB_MAX + bi];
+            const BitAcc &a = s_bacc[i * s_slotsB + bi];
             if (a.n < Cfg.learnMinN || a.ones < 8 || a.n - a.ones < 8) continue;
             // The switch must have flipped three times while this bit was
             // watched: one flip that a status bit happened to share is not a
@@ -1143,7 +1226,7 @@ void evaluate() {
             if (fieldClaimedByOther(s_b[i].id, s_b[i].bit, 1, false, r.metric)) continue;
             if (fabsf(p) > bq) { bq = fabsf(p); best = (int)i; binv = p < 0; }
         }
-        if (best >= 0) { r.best = best; r.bestFit = bq; r.bestN = s_bacc[best * NB_MAX + bi].n; }
+        if (best >= 0) { r.best = best; r.bestFit = bq; r.bestN = s_bacc[best * s_slotsB + bi].n; }
         if (st == LS_SEARCHING && best >= 0 && bq >= Cfg.learnPhi) {
             const BitCand &b = s_b[best];
             if (propose(r.metric, b.id, b.bit, 1, false, binv ? -1.0f : 1.0f, binv ? 1.0f : 0.0f,
@@ -1186,12 +1269,12 @@ void doAccept(uint16_t m) {
     Cfg.unlock();
 
     const bool bit = isBitMetric(m);
-    const int slot = findSlot(bit ? s_br : s_ar, bit ? NB_MAX : NA_MAX, m);
+    const int slot = findSlot(bit ? s_br : s_ar, bit ? s_slotsB : s_slotsA, m);
     if (slot < 0) { log_w("learner: 0x%04X has no learning data to accept", m); return; }
     if (bit) {
         int best = -1; float bq = 0; bool inv = false;
         for (size_t i = 0; i < s_nb; i++) {
-            const BitAcc &a = s_bacc[i * NB_MAX + slot];
+            const BitAcc &a = s_bacc[i * s_slotsB + slot];
             if (a.n < 10 || !a.ones || a.ones == a.n) continue;
             const float p = phi(a);
             // Not a bit the user or the verifier has turned down for this switch.
@@ -1212,7 +1295,7 @@ void doAccept(uint16_t m) {
     for (size_t i = 0; i < s_nc; i++) {
         const Cand &c = s_c[i];
         double r2, k, cc;
-        if (!fit(s_acc[i * NA_MAX + slot], r2, k, cc, 10)) continue;   // the user decides: 10 is enough
+        if (!fit(s_acc[i * s_slotsA + slot], r2, k, cc, 10)) continue;   // the user decides: 10 is enough
         if (excluded(c.id, c.start, c.len, c.be, m, k)) continue;
         if (fieldClaimedByOther(c.id, c.start, c.len, c.be, m)) continue;
         if (c.zeroHighRpmMask & nonZeroHighRpmBit(m)) continue;
@@ -1285,7 +1368,7 @@ void task(void *) {
         for (size_t i = 0; i < n; i++) {
             const uint16_t m = buf[i].metric;
             const bool bit = isBitMetric(m);
-            int slot = findSlot(bit ? s_br : s_ar, bit ? NB_MAX : NA_MAX, m);
+            int slot = findSlot(bit ? s_br : s_ar, bit ? s_slotsB : s_slotsA, m);
             if (slot < 0) slot = allocSlot(bit, m, watchMoving(m, bit, buf[i].value));
             if (slot < 0) continue;                 // all slots busy; next time
             if (bit) sampleBit(slot, buf[i].value, cen);
@@ -1299,23 +1382,38 @@ void task(void *) {
 /** Free the tables, from whichever heap they came. */
 void freeTables() {
     memFree(s_c); memFree(s_acc); memFree(s_px); memFree(s_b); memFree(s_bacc); memFree(s_pbx); memFree(s_pbv);
+    memFree(s_ar); memFree(s_br); memFree(s_apend); memFree(s_bpend);
     s_c = nullptr; s_acc = nullptr; s_px = nullptr; s_b = nullptr; s_bacc = nullptr;
     s_pbx = s_pbv = nullptr;
+    s_ar = s_br = nullptr; s_apend = s_bpend = nullptr;
 }
 
-/** The tables at s_maxC / s_maxB: in PSRAM (@p ps), or the internal heap.
- *  @return false (and nothing kept) if one would not fit. */
+/** Per field: its sums for every value, and its value in each held sample;
+ *  per bit the same, the held values as two bits per switch; per slot its
+ *  value's state and the sample it holds. */
+size_t perField(size_t slotsA) { return sizeof(Cand) + slotsA * (sizeof(Acc) + sizeof(float)); }
+size_t perBit(size_t slotsB)   { return sizeof(BitCand) + slotsB * sizeof(BitAcc) + (slotsB * 2 + 7) / 8; }
+size_t slotBytes(size_t slotsA, size_t slotsB) { return (slotsA + slotsB) * (sizeof(Ref) + sizeof(Pend)); }
+
+/** The tables at s_maxC / s_maxB and the s_slotsA / s_slotsB slots: in PSRAM
+ *  (@p ps), or the internal heap. @return false (and nothing kept) if one
+ *  would not fit. */
 bool allocTables(bool ps) {
     auto take = [ps](size_t n, size_t size) { return ps ? memPsCalloc(n, size) : calloc(n, size); };
     s_bBytes = (s_maxB + 7) / 8;
-    s_c    = (Cand *)   take(s_maxC, sizeof(Cand));
-    s_acc  = (Acc *)    take(s_maxC * NA_MAX, sizeof(Acc));
-    s_px   = (float *)  take(s_maxC * NA_MAX, sizeof(float));
-    s_b    = (BitCand *)take(s_maxB, sizeof(BitCand));
-    s_bacc = (BitAcc *) take(s_maxB * NB_MAX, sizeof(BitAcc));
-    s_pbx  = (uint8_t *)take(s_bBytes * NB_MAX, 1);
-    s_pbv  = (uint8_t *)take(s_bBytes * NB_MAX, 1);
-    if (s_c && s_acc && s_px && s_b && s_bacc && s_pbx && s_pbv) return true;
+    s_c     = (Cand *)   take(s_maxC, sizeof(Cand));
+    s_acc   = (Acc *)    take(s_maxC * s_slotsA, sizeof(Acc));
+    s_px    = (float *)  take(s_maxC * s_slotsA, sizeof(float));
+    s_b     = (BitCand *)take(s_maxB, sizeof(BitCand));
+    s_bacc  = (BitAcc *) take(s_maxB * s_slotsB, sizeof(BitAcc));
+    s_pbx   = (uint8_t *)take(s_bBytes * s_slotsB, 1);
+    s_pbv   = (uint8_t *)take(s_bBytes * s_slotsB, 1);
+    s_ar    = (Ref *)    take(s_slotsA, sizeof(Ref));
+    s_br    = (Ref *)    take(s_slotsB, sizeof(Ref));
+    s_apend = (Pend *)   take(s_slotsA, sizeof(Pend));
+    s_bpend = (Pend *)   take(s_slotsB, sizeof(Pend));
+    if (s_c && s_acc && s_px && s_b && s_bacc && s_pbx && s_pbv && s_ar && s_br && s_apend && s_bpend)
+        return true;
     freeTables();
     return false;
 }
@@ -1324,35 +1422,43 @@ bool allocTables(bool ps) {
 
 /* ─────────────────────────────── public API ────────────────────────────── */
 
+size_t learnerPsramNeed() {
+    return MAX_C * perField(NA_PS) + MAX_B * perBit(NB_PS) + slotBytes(NA_PS, NB_PS);
+}
+
 void learnerBegin() {
-    // Per field: its sums for every value, and its value in each held sample;
-    // per bit the same, the held values as two bits per switch.
-    const size_t perC = sizeof(Cand) + NA_MAX * (sizeof(Acc) + sizeof(float));
-    const size_t perB = sizeof(BitCand) + NB_MAX * sizeof(BitAcc) + (NB_MAX * 2 + 7) / 8;
     /*
      * With PSRAM (Mem.h) the tables go there, at their own maximum - 400
-     * fields and 400 bits, about 330 KB - leaving 1 MB of it to the rest, and
-     * the internal heap keeps all it has. Without (or if PSRAM will not take
-     * them), as before: sized to the internal heap that is really free less a
-     * reserve for Wi-Fi and the portal, about 80 % to value fields, 20 % to
-     * bits.
+     * fields and 400 bits, each with a slot for every value the pollers offer
+     * (NA_PS, NB_PS: about 1.9 MB) - leaving 1 MB of it to the rest, and the
+     * internal heap keeps all it has. Without (or if PSRAM will not take
+     * them), as before: NA_INT values and NB_INT switches at a time, the
+     * tables sized to the internal heap that is really free less a reserve
+     * for Wi-Fi and the portal, about 80 % to value fields, 20 % to bits.
      */
     bool inPs = false;
     MemStats ms;
     memStats(ms);
     if (ms.psFree) {
+        s_slotsA = NA_PS; s_slotsB = NB_PS;
         const size_t budget = ms.psFree > 2 * PS_LEAVE ? ms.psFree - PS_LEAVE : ms.psFree / 2;
-        s_maxC = constrain((budget * 8 / 10) / perC, (size_t)48, MAX_C);
-        s_maxB = constrain((budget * 2 / 10) / perB, (size_t)48, MAX_B);
+        if (budget >= learnerPsramNeed()) {
+            s_maxC = MAX_C; s_maxB = MAX_B;
+        } else {
+            const size_t room = budget > slotBytes(NA_PS, NB_PS) ? budget - slotBytes(NA_PS, NB_PS) : 0;
+            s_maxC = constrain((room * 8 / 10) / perField(NA_PS), (size_t)48, MAX_C);
+            s_maxB = constrain((room * 2 / 10) / perBit(NB_PS), (size_t)48, MAX_B);
+        }
         inPs = allocTables(true);
         if (!inPs) log_w("learner: PSRAM would not take %u KB - sizing to the internal heap",
-                         (unsigned)((s_maxC * perC + s_maxB * perB) / 1024));
+                         (unsigned)((s_maxC * perField(NA_PS) + s_maxB * perBit(NB_PS)) / 1024));
     }
     if (!inPs) {
+        s_slotsA = NA_INT; s_slotsB = NB_INT;
         const size_t freeH  = ESP.getFreeHeap();
         const size_t budget = freeH > HEAP_RESERVE + 30 * 1024 ? freeH - HEAP_RESERVE : 30 * 1024;
-        s_maxC = constrain((budget * 8 / 10) / perC, (size_t)48, MAX_C);
-        s_maxB = constrain((budget * 2 / 10) / perB, (size_t)48, MAX_B);
+        s_maxC = constrain((budget * 8 / 10) / perField(NA_INT), (size_t)48, MAX_C);
+        s_maxB = constrain((budget * 2 / 10) / perBit(NB_INT), (size_t)48, MAX_B);
         allocTables(false);
     }
     s_q    = xQueueCreate(96, sizeof(Sample));
@@ -1360,6 +1466,7 @@ void learnerBegin() {
     if (!s_c || !s_q || !s_cmdQ) {
         log_e("learner: out of memory - automatic learning disabled");
         freeTables();
+        s_slotsA = s_slotsB = 0;
         if (s_q)    vQueueDelete(s_q);
         if (s_cmdQ) vQueueDelete(s_cmdQ);
         s_q = s_cmdQ = nullptr;
@@ -1369,9 +1476,10 @@ void learnerBegin() {
     resetAll();
     xTaskCreatePinnedToCore(task, "learner", 6144, nullptr, 2, nullptr, 0);
     log_i("learner started: %u fields x %u values, %u bits x %u switches (%u KB %s, %u KB internal left)",
-          (unsigned)s_maxC, (unsigned)NA_MAX, (unsigned)s_maxB, (unsigned)NB_MAX,
-          (unsigned)((s_maxC * perC + s_maxB * perB) / 1024), inPs ? "in PSRAM" : "internal",
-          (unsigned)(ESP.getFreeHeap() / 1024));
+          (unsigned)s_maxC, (unsigned)s_slotsA, (unsigned)s_maxB, (unsigned)s_slotsB,
+          (unsigned)((s_maxC * perField(s_slotsA) + s_maxB * perBit(s_slotsB)
+                      + slotBytes(s_slotsA, s_slotsB)) / 1024),
+          inPs ? "in PSRAM" : "internal", (unsigned)(ESP.getFreeHeap() / 1024));
 }
 
 bool learnerInPsram() { return s_inPsram; }
@@ -1382,12 +1490,12 @@ void learnerOnRef(uint16_t metric, float value) {
     xQueueSend(s_q, &s, 0);     // never block the publisher
 }
 
-size_t learnerStatusRows() { return NA_MAX + NB_MAX + MAX_LEARNED; }
+size_t learnerStatusRows() { return s_slotsA + s_slotsB + MAX_LEARNED; }
 
 bool learnerStatusRow(size_t i, LearnView &v) {
-    if (i < NA_MAX + NB_MAX) {                          // a slot being worked on
-        const bool isBit = i >= NA_MAX;
-        const Ref &r = isBit ? s_br[i - NA_MAX] : s_ar[i];
+    if (i < s_slotsA + s_slotsB) {                          // a slot being worked on
+        const bool isBit = i >= s_slotsA;
+        const Ref &r = isBit ? s_br[i - s_slotsA] : s_ar[i];
         if (!r.metric) return false;
         v.metric = r.metric; v.state = r.state; v.isBit = isBit;
         v.fit = r.bestFit; v.samples = r.bestN;
@@ -1413,12 +1521,12 @@ bool learnerStatusRow(size_t i, LearnView &v) {
      * portal's count of listening values fall back towards zero as learning
      * went on - the better it worked, the less it seemed to have done.
      */
-    const size_t k = i - (NA_MAX + NB_MAX);
+    const size_t k = i - (s_slotsA + s_slotsB);
     if (k >= s_nLearned) return false;
     const uint16_t m = s_learned[k];
     if (!m) return false;
-    for (const Ref &r : s_ar) if (r.metric == m) return false;     // listed with its slot
-    for (const Ref &r : s_br) if (r.metric == m) return false;
+    for (size_t j = 0; j < s_slotsA; j++) if (s_ar[j].metric == m) return false;  // listed with its slot
+    for (size_t j = 0; j < s_slotsB; j++) if (s_br[j].metric == m) return false;
     for (size_t j = 0; j < k; j++) if (s_learned[j] == m) return false;   // listed already
     memset(&v, 0, sizeof(v));
     v.metric = m; v.state = LS_LEARNED; v.isBit = isBitMetric(m);

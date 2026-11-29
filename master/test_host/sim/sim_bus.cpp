@@ -37,6 +37,14 @@ using namespace sim;
 static std::mt19937 rng(std::getenv("SIM_SEED") ? (unsigned)std::atoi(std::getenv("SIM_SEED")) : 12345);
 static uint64_t s_startUs = 0;
 double sim::elapsedS() { return (simrtos::nowUs() - s_startUs) / 1e6; }
+
+double sim::valueOf(int k) {
+    // Up and down in steps of 10 as a real value moves, each at its own pace
+    // (a level every 1.3 to 4 s, never a whole number of the scenarios' half
+    // second readings) and phase, so no two follow each other.
+    const long step = (long)(elapsedS() / (1.3 + 0.07 * k));
+    return 100.0 + 10.0 * (20 + std::lround(19.0 * std::sin(step * 0.6 + 0.7 * k)));
+}
 static double urand() { return std::uniform_real_distribution<double>(0, 1)(rng); }
 
 /* ═════════════════════════════ the controller ═══════════════════════════ */
@@ -685,6 +693,19 @@ static uint64_t carFrames(uint64_t now, std::map<uint32_t, uint64_t> &next) {
             }
             deliver(frame(0x500 + extraNext, {(uint8_t)extraNext, s_cnt, (uint8_t)e, (uint8_t)(e >> 8), 0, 0, 0, 0}));
         }
+    }
+    // Frames that each carry a value of their own (valueOf), at 20 Hz each.
+    static uint64_t valueLast = 0;
+    static int valueNext = 0;
+    if (faults.valueIds) {
+        const uint64_t dt = valueLast ? now - valueLast : 0;
+        valueLast = now;
+        const int n = (int)std::min<uint64_t>(faults.valueIds, dt * faults.valueIds / 50000 + 1);
+        for (int k = 0; k < n; k++, valueNext = (valueNext + 1) % faults.valueIds) {
+            const uint16_t v = (uint16_t)valueOf(valueNext);
+            deliver(frame(0x600 + valueNext, {(uint8_t)valueNext, 0, (uint8_t)v, (uint8_t)(v >> 8), 0, 0, 0, 0}));
+        }
+        soonest = std::min<uint64_t>(soonest, now + 50000 / faults.valueIds + 1);
     }
     return soonest;
 }

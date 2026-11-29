@@ -6097,19 +6097,22 @@ static void scBiuBmLegacy() {
 
 /**
  * With 8 MB of PSRAM the learner's tables go there at their own maximum -
- * 400 fields and 400 bits, about 330 KB, where the internal heap gave the car
- * about 120 fields - and learning goes on as `auto` has it: RPM on 0x231 and
- * the throttle on 0x232, learned and verified.
+ * 400 fields and 400 bits, each with a slot for every value the pollers offer
+ * (128 values, 48 switches: about 1.9 MB), where the internal heap gave the
+ * car about 120 fields and 20 values at a time - and learning goes on as
+ * `auto` has it: RPM on 0x231 and the throttle on 0x232, learned and verified.
  */
 static void scPsramLearner() {
     sim::psramBytes = 8u << 20;
     boot();
     runUntil(3);
     check(logHas("boot: PSRAM 8192 KB"), "PSRAM found at boot");
-    check(learnerInPsram() && logHas("learner started: 400 fields x 20 values, 400 bits x 12 switches") &&
-          logHas("KB in PSRAM"), "the learner's tables in PSRAM, at their maximum",
+    check(learnerInPsram() && logHas("learner started: 400 fields x 128 values, 400 bits x 48 switches") &&
+          logHas("KB in PSRAM"), "the learner's tables in PSRAM, at their maximum, every value at once",
           fmt("%u KB of PSRAM in %zu blocks", sim::psramUsed / 1024, sim::psramBlocks));
-    check(sim::psramUsed > 300 * 1024, "about 330 KB of it", fmt("%u KB", sim::psramUsed / 1024));
+    check(sim::psramUsed > 1700 * 1024 && sim::psramUsed <= learnerPsramNeed() + 64 * 1024,
+          "about 1.9 MB of it (what learnerPsramNeed() says)",
+          fmt("%u KB, need %zu KB", sim::psramUsed / 1024, learnerPsramNeed() / 1024));
     runUntil(150);
     const SigInfo rpm = learnedFor(METRIC_ID_RPM), thr = learnedFor(METRIC_ID_THROTTLE);
     check(rpm.found && rpm.s.canId == 0x231 && rpm.s.startBit == 16 && rpm.s.bitLength == 16 &&
@@ -6219,6 +6222,92 @@ static void scPsramTooSmall() {
     commonChecks();
 }
 
+/**
+ * Every value at once. Forty identifiers each carry a value of their own
+ * (faults.valueIds: a staircase through 41 levels at its own pace) and the
+ * "ECU" answers all forty, each every half second, as the pollers hand the
+ * learner what they read. A value keeps its slot from the moment it is looked
+ * for until the verifier settles its field (none here: these forty are not
+ * the ECU's), so how many are found is how many slots the learner has.
+ */
+static int learnAllRun(double untilS, double &lastS) {
+    constexpr int N = 40;
+    bool found[N] = {};
+    int nFound = 0;
+    double nextFeed = 0;
+    lastS = 0;
+    while (tNow() < untilS && !sim::sleepEntered) {
+        loop();
+        if (tNow() < nextFeed) continue;
+        const int half = (int)(nextFeed / 0.25) % 2;
+        nextFeed += 0.25;
+        for (int k = half; k < N; k += 2) learnerOnRef((uint16_t)(0x3000 + k), (float)sim::valueOf(k));
+        for (int k = 0; k < N; k++) {
+            if (found[k]) continue;
+            const SigInfo si = learnedFor((uint16_t)(0x3000 + k));
+            if (si.found && si.s.canId == (uint32_t)(0x600 + k) && si.s.startBit == 16 &&
+                si.s.bitLength >= 9 && !si.s.bigEndian) { found[k] = true; nFound++; lastS = tNow(); }
+        }
+    }
+    return nFound;
+}
+
+/** With the tables in PSRAM the learner has a slot for every value the
+ *  pollers offer (128): all forty are found within the same two minutes. */
+static void scLearnAllPsram() {
+    sim::psramBytes = 8u << 20;
+    sim::faults.valueIds = 40;
+    boot();
+    double last = 0;
+    const int found = learnAllRun(180, last);
+    check(learnerInPsram() && logHas("x 128 values"), "the learner in PSRAM, a slot for every value");
+    check(found == 40, "all forty values found at once, each in its own frame",
+          fmt("%d of 40, the last %.0f s in", found, last));
+    commonChecks();
+}
+
+/** The internal heap as before: 20 values at a time and about a hundred
+ *  fields for the whole bus, so few of the forty are found in the same time
+ *  and the rest wait for a slot or a field. */
+static void scLearnAllInternal() {
+    sim::psramBytes = 0;
+    sim::faults.valueIds = 40;
+    boot();
+    double last = 0;
+    const int found = learnAllRun(180, last);
+    check(!learnerInPsram() && logHas("x 20 values"), "the learner in the internal heap, 20 slots");
+    check(found > 0 && found <= 20, "at most twenty at a time: the rest wait for a slot or a field",
+          fmt("%d of 40 in the same 180 s", found));
+    commonChecks();
+}
+
+/**
+ * Readings of one quantity, every one looked for at once (PSRAM): on the
+ * simulator 0x232 byte 0 is the throttle, and SSM2's accelerator opening and
+ * the OBD-II pedal follow it exactly. A field serves one value (the owner's
+ * rule, fieldClaimedByOther) - it goes to the throttle, ranked first, even
+ * though the opening (asked more often) settles first; the others wait for it
+ * and then find the field taken. PID 0x11 then stops being requested.
+ */
+static void scLearnAliasOrder() {
+    sim::psramBytes = 8u << 20;
+    boot();
+    runUntil(90);
+    const SigInfo thr = learnedFor(METRIC_ID_THROTTLE);
+    check(thr.found && thr.s.canId == 0x232 && thr.s.startBit == 0 && thr.s.bitLength == 8 &&
+          thr.s.mode == SIG_VERIFIED, "0x232 byte 0 goes to the throttle, verified", sigStr(thr));
+    int sharing = 0;
+    Cfg.lock();
+    for (const auto &x : Cfg.signals)
+        if (x.canId == 0x232 && x.metricId != METRIC_ID_THROTTLE && x.startBit < 8) sharing++;
+    Cfg.unlock();
+    check(sharing == 0, "no other reading of it on the same bits (one value per field)",
+          fmt("%d others", sharing));
+    check(txCount([](const twai_message_t &m) { return isObd(m, 0x11); }, 70, 90) <= 1,
+          "PID 0x11 no longer requested (a re-check at most)");
+    commonChecks();
+}
+
 static const Scenario SCENARIOS[] = {
     {"auto", scAuto, 0}, {"silent", scSilent, 0}, {"mode_switch", scModeSwitch, 0},
     {"guard", scGuard, 0}, {"guard_off", scGuardOff, 0}, {"idle_errors", scIdleErrors, 0},
@@ -6319,6 +6408,8 @@ static const Scenario SCENARIOS[] = {
     {"comp_tool_hello", scCompToolHello, 0}, {"comp_learn_all", scCompLearnAll, 0},
     {"psram_learner", scPsramLearner, 0}, {"psram_absent", scPsramAbsent, 0}, {"psram_json", scPsramJson, 0},
     {"psram_too_small", scPsramTooSmall, 0}, {"psram_look_alikes", scPsramLookAlikes, 0},
+    {"learn_all_psram", scLearnAllPsram, 0}, {"learn_all_internal", scLearnAllInternal, 0},
+    {"learn_alias_order", scLearnAliasOrder, 0},
     {"ssm_nrc12_batch1", scSsmNrc12Batch1, 0}, {"comp_scan_dedup", scCompScanDedup, 0},
     {"learn_guards_and_arb", scLearnGuardsAndArb, 0},
     {"auto_disable_unsupported", scAutoDisableUnsupported, 0},
