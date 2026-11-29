@@ -370,3 +370,38 @@ short write, 15 saves, all reached the flash. (The test's first version ran
 the uploads in a task of its own, beside the master's own saves, which never
 happens on the board - both run in the loop task - and its figures were
 lower; it runs from the loop task now.)
+
+## 2026-11-29: PSRAM (PR #29)
+
+`--psram` builds the master for octal PSRAM, as the board's build now is
+(`memory_type = qio_opi`; the test build's is `dio_opi`, for QEMU's flash
+reads), and gives the machine 8 MB of it (`-m 8M -global
+ssi_psram.is_octal=true`). With `-m 8M` alone the S3 finds no octal PSRAM -
+"PSRAM ID read error ... Bailing out" - and the master runs on without it,
+which is what a module without PSRAM does.
+
+300 s, this car's 25 identifiers:
+
+| | With PSRAM | Without |
+|---|---|---|
+| Boots, panics, restarts | 1, 0, 0 | 1, 0, 0 |
+| PSRAM at boot | 8191 KB | none |
+| Learner's tables | 400 fields, 400 bits: 319 KB in PSRAM | 169 fields, 222 bits: 141 KB internal |
+| Learned and verified | engine speed, road speed, throttle, load, coolant | the same five |
+| Agreements, disagreements | 30 to 447 each, 0 | 30 to 449 each, 0 |
+| Rejected by the verifier | 0 | 0 |
+| Internal heap at the end, lowest | 225 KB, 217 KB | 80 KB, 44 KB |
+| Least stack left | busguard 2216 of 4096 | busguard 1908 of 4096 |
+
+Every verification spanned 30 s or more (`VERIFY_SPAN_MS`; the coolant 31).
+The lowest point without PSRAM is a save's document, now with five learned
+signals in it. An earlier 600 s run, before this PR's learner fixes: internal
+heap at the end 228 KB (lowest 223) with PSRAM, 83 (lowest 51) without.
+
+**The test's car had stopped teaching anything.** Since 2026-11-28 the
+learner proposes a field for a value only once the field has shown twelve
+different raw values (`MIN_DISTINCT_RAW`). This car's engine speed, road
+speed and pedal stepped between eight levels each, so the check "values
+learned from the bus" found nothing, with PSRAM or without, and on main.
+Only the coolant, which warms a degree every 3 s, still got through (0x451,
+verified over 31 s). The car steps through sixteen levels now.
