@@ -3,6 +3,7 @@
  * @brief LittleFS-backed runtime configuration.
  */
 #include "MasterConfig.h"
+#include "Mem.h"
 #include "MasterTelemetry.h"
 
 #include <LittleFS.h>
@@ -229,6 +230,7 @@ void MasterConfig::loadDefaults() {
     oilEveryKm = 7500; oilAtKm = -1;
     logOn = false; logHz = 10; logMaxKb = 8000;
     defaultLogIds(logIds);
+    bbOn = true; bbEvents = 3;
 
     unlock();
     reseedPids();
@@ -295,7 +297,7 @@ void MasterConfig::begin() {
         return;
     }
 
-    JsonDocument doc;
+    JsonDocument doc(jsonAlloc ? jsonAlloc : memJson());   // PSRAM when there is some (Mem.h)
     const DeserializationError err = deserializeJson(doc, f);
     f.close();
     if (err) {
@@ -463,7 +465,7 @@ bool MasterConfig::applyFile(const char *path, char *why, size_t whyLen) {
             snprintf(why, whyLen, "the upload was not stored on the master");
             return false;
         }
-        JsonDocument doc = jsonAlloc ? JsonDocument(jsonAlloc) : JsonDocument();
+        JsonDocument doc(jsonAlloc ? jsonAlloc : memJson());
         const DeserializationError e = deserializeJson(doc, f);
         f.close();
         if (e || !fromJson(doc.as<JsonVariantConst>(), true)) {
@@ -497,7 +499,7 @@ bool MasterConfig::save() {
 }
 
 bool MasterConfig::saveLocked() {
-    JsonDocument doc = jsonAlloc ? JsonDocument(jsonAlloc) : JsonDocument();
+    JsonDocument doc(jsonAlloc ? jsonAlloc : memJson());
     toJson(doc);
     // Out of memory part way through, ArduinoJson drops what does not fit
     // without a word: written, that would be a valid-looking file without
@@ -620,12 +622,15 @@ void MasterConfig::toJson(JsonDocument &doc) const {
     doc["log_on"]       = logOn;
     doc["log_hz"]       = logHz;
     doc["log_max_kb"]   = logMaxKb;
+    doc["bb_on"]        = bbOn;
+    doc["bb_events"]    = bbEvents;
     JsonArray li = doc["log_ids"].to<JsonArray>();
     for (uint16_t id : logIds) li.add(id);
     JsonArray ra = doc["reads"].to<JsonArray>();
     for (const RtRead &r : reads) {
         JsonObject o = ra.add<JsonObject>();
         o["tx"] = r.tx; o["rx"] = r.rx; o["lid"] = r.lid; o["ms"] = r.ms;
+        if (r.did) o["did"] = r.did;
     }
     JsonArray rm = doc["ssm_removed"].to<JsonArray>();
     for (uint32_t a : ssmRemoved) rm.add(a);
@@ -831,6 +836,8 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
     // Up to the logs' own 8 MB partition; on the settings partition (the
     // older partition table) the logger itself keeps them to 1200 KB.
     logMaxKb   = (uint16_t)jint(v["log_max_kb"], logMaxKb, 64, 8000);
+    bbOn       = v["bb_on"] | bbOn;
+    bbEvents   = (uint8_t)jint(v["bb_events"], bbEvents, 0, 7);
     if (v["log_ids"].is<JsonArrayConst>()) {
         logIds.clear();
         for (JsonVariantConst a : v["log_ids"].as<JsonArrayConst>()) {
@@ -851,13 +858,16 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
             r.tx  = e["tx"]  | 0u;
             r.rx  = e["rx"]  | 0u;
             r.lid = (uint8_t)jint(e["lid"], 0, 0, 0xFF);
+            r.did = (uint16_t)jint(e["did"], 0, 0, 0xFFFF);
             r.ms  = (uint16_t)jint(e["ms"], 500, 100, 60000);
+            if (r.did) r.lid = 0;
             if (!r.tx || !r.rx || r.tx == r.rx || r.tx > 0x1FFFFFFF || r.rx > 0x1FFFFFFF ||
                 (r.tx > 0x7FF) != (r.rx > 0x7FF)) continue;
+            if (r.did && (r.tx < 0x700 || r.tx > 0x7FF)) continue;   // its frame-table row needs 0x7xx
             bool dup = false;
             for (RtRead &o : reads) {
-                if ((o.tx == r.tx && o.lid == r.lid) ||
-                    (o.rx == r.rx && (o.lid == r.lid || o.tx != r.tx))) {
+                const bool same = o.lid == r.lid && o.did == r.did;
+                if ((o.tx == r.tx && same) || (o.rx == r.rx && (same || o.tx != r.tx))) {
                     // Prefer physical addressing (tx == rx - 8, e.g. 0x750 -> 0x758)
                     // over functional broadcast (e.g. 0x700 -> 0x758) on collision.
                     if (o.rx == r.rx && o.tx != o.rx - 8 && r.tx == r.rx - 8) o = r;

@@ -26,6 +26,7 @@ extern int  formats;             ///< Formats done - each one erases every file.
  *  unlink a file with an open descriptor, so remove() fails for these. */
 extern std::set<std::string> held;
 extern int  renames, removes;
+extern int  noSpace;             ///< Writes refused: the partition full (LFS_ERR_NOSPC).
 extern size_t totalBytes;        ///< Partition size LittleFS reports (1.5 MB).
 size_t usedBytes();              ///< What the files take, with LittleFS's block rounding.
 /** @name The drive logs' own partition ("logs", the upper 8 MB of the flash)

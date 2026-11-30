@@ -405,6 +405,30 @@ static void scSsmBadAddress() {
     commonChecks();
 }
 
+/** The power steering pressure switch (SSM2 0x62 bit 3, supported on this car:
+ *  capability byte 13 is 0xCE) is published as METRIC_ID_SW_PWR_STEER - on the
+ *  car it closes at full lock while parking (2026-11-28 drive: 0x451 bit 49
+ *  matched it 106 of 106). */
+static void scSsmPowerSteer() {
+    ecu.ssmPartialCaps = true;
+    simfs::files["/config.json"] = R"({"cfg_ver":5,"diag_mode":0})";
+    boot();
+    runUntil(30);
+    float v = -1; uint32_t age = 0; uint8_t src = 0;
+    bool have = metricLookup(METRIC_ID_SW_PWR_STEER, v, age, src);
+    check(have && v == 0 && src == SRC_SSM && age < 2000, "power steering switch read, open",
+          fmt("%.0f, %u ms, source %u", v, (unsigned)age, (unsigned)src));
+    ecu.psSwitch = true;
+    runUntil(tNow() + 3);
+    have = metricLookup(METRIC_ID_SW_PWR_STEER, v, age, src);
+    check(have && v == 1, "closed at full lock", fmt("%.0f", v));
+    ecu.psSwitch = false;
+    runUntil(tNow() + 3);
+    have = metricLookup(METRIC_ID_SW_PWR_STEER, v, age, src);
+    check(have && v == 0, "open again", fmt("%.0f", v));
+    commonChecks();
+}
+
 /** SSM2 only, ECU refuses reads of more than 12 addresses. */
 static void scSsmSizeLimit() {
     ecu.ssmMaxAddrs = 12;
@@ -1111,9 +1135,10 @@ static void scVerifyCarry() {
 }
 
 /**
- * Every task's stack is watched, the four started outside main.cpp as well
- * (they never were): the least each has had left is what says whether a stack
- * - 61 KB of the heap between them - could be smaller.
+ * Every task's stack is watched, the five started outside main.cpp as well
+ * (they never were; the raw recorder's not until 2026-11-30): the least each
+ * has had left is what says whether a stack - 61 KB of the heap between them -
+ * could be smaller.
  */
 static void scStackWatch() {
     boot();
@@ -1128,10 +1153,18 @@ static void scStackWatch() {
     }
     bool all = true;
     for (const char *want : {"twai_rx", "obd_poll", "broadcast", "housekeep", "busguard", "loopTask",
-                             "ssm2", "codes", "learner", "drivelog"})
+                             "ssm2", "codes", "learner", "drivelog", "rawrec"})
         all &= (" " + names + " ").find(std::string(" ") + want + " ") != std::string::npos;
-    check(all && n == 10, "all ten tasks report their stack", names);
+    check(all && n == 11, "all eleven tasks report their stack", names);
     check(sane, "each with its size and the least it has had left");
+    // The raw recorder saves a held black box through LittleFS: 6 KB then, 4 without one.
+    uint32_t rr = 0;
+    for (size_t i = 0; i < n; i++)
+        if (!strcmp(sv[i].name, "rawrec")) rr = sv[i].size;
+    RawRecStatus rs;
+    rawRecStatus(rs);
+    check(rr == (rs.bbOn ? 6144u : 4096u), "the raw recorder's stack: 6 KB with a black box, 4 without",
+          fmt("%u bytes, black box %u KB", (unsigned)rr, (unsigned)(rs.bbSize / 1024)));
     runUntil(70);
     check(serialOut.find("[stack] least left of size: twai_rx ") != std::string::npos &&
           serialOut.find(" drivelog ") != std::string::npos, "and the serial log lists them once a minute");
@@ -4674,6 +4707,10 @@ struct RecDecoded {
     std::vector<uint64_t> sessionStart;  ///< Each session's start time [us].
     std::vector<uint32_t> sessionAt;     ///< ...and where its record is (data offset).
     std::vector<uint16_t> sessionNo;     ///< ...and its number.
+    /** Each session's first record's time - its session record, or the sync a
+     *  recording that starts with the black box's minutes begins with (where
+     *  canrec.py starts the session's clock too). */
+    std::map<uint16_t, uint64_t> firstOf;
 };
 static uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
 static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
@@ -4684,6 +4721,7 @@ static RecDecoded decodeRec(const std::vector<uint8_t> &raw) {
     if (raw.size() < 8192 || std::memcmp(raw.data(), "CANREC1\0", 8)) return r;
     r.header = true;
     r.stopped = raw[64] == 0;
+    const uint32_t version = le16(&raw[8]);
     const uint32_t page = le16(&raw[10]), dataOff = le32(&raw[12]), size = le32(&raw[16]);
     struct Ref { uint32_t id; bool ext, tx; uint8_t dlc; uint8_t d[8]; };
     std::vector<Ref> refs;
@@ -4698,7 +4736,10 @@ static RecDecoded decodeRec(const std::vector<uint8_t> &raw) {
             if (!(c & 0x80)) return;
         }
     };
-    while (pos + page <= size && raw[pos] != 0xFF && r.err.empty()) {
+    // Up to the end of what was read, as canrec.py does: a recording that ran
+    // on into the black box is longer than its partition.
+    (void)size;
+    while (pos + page <= raw.size() && raw[pos] != 0xFF && r.err.empty()) {
         const uint32_t end = pos + page;
         while (pos < end && raw[pos] != 0xFF && r.err.empty()) {
             const uint32_t at = pos;
@@ -4707,12 +4748,15 @@ static RecDecoded decodeRec(const std::vector<uint8_t> &raw) {
             if (tag == 0xE1) {
                 t = le64(&raw[pos]); session = le16(&raw[pos + 12]); pos += 15; r.syncs++;
                 if ((at - dataOff) % 4096) r.err = fmt("a sync record mid-sector at %u", at);
+                if (version >= 3) refs.clear();          // each sector reads on its own
+                r.firstOf.emplace(session, t);
             } else if (tag == 0xE2) {
                 t = le64(&raw[pos]); session = le16(&raw[pos + 8]); pos += 11; r.sessions++;
                 refs.clear();
                 r.sessionStart.push_back(t);
                 r.sessionAt.push_back(at - dataOff);
                 r.sessionNo.push_back(session);
+                r.firstOf.emplace(session, t);
             } else if (tag == 0xE3) {
                 uleb(dt); t += dt * 10;
                 (raw[pos + 2] == 1 ? r.lostBuf : r.lostCtrl) += le16(&raw[pos]);
@@ -4797,12 +4841,11 @@ static std::string recCandump(const RecDecoded &r) {
     double offset = 0, last = 0;
     int cur = -1;
     uint64_t first = 0;
-    size_t sess = 0;
     for (const auto &f : r.frames) {
         if (f.session != cur) {
             cur = f.session;
-            while (sess + 1 < r.sessionStart.size() && sess < f.session - 1u) sess++;
-            first = r.sessionStart.empty() ? f.tUs : r.sessionStart[f.session ? f.session - 1 : 0];
+            const auto it = r.firstOf.find(f.session);
+            first = it != r.firstOf.end() ? it->second : f.tUs;
             offset = out.empty() ? 0.0 : last + 1.0;
         }
         const double ts = offset + (double)(f.tUs - first) / 1e6;
@@ -4868,8 +4911,14 @@ static void scRawRecRoundtrip() {
     std::vector<const RecFrame *> rx, tx;
     for (const auto &f : r.frames) (f.tx ? tx : rx).push_back(&f);
     size_t j = 0, bad = 0, late = 0;
-    if (!rx.empty())
+    if (!rx.empty()) {
         while (j < sim::delivered.size() && sim::delivered[j].tUs + 2000 < rx[0]->tUs) j++;
+        // A frame received just before the recording's first can fall inside
+        // that window (with a black box it starts at the sync of the sector in
+        // hand): start at the received frame that is the recording's first.
+        for (size_t k = j; k < j + 16 && k < sim::delivered.size(); k++)
+            if (sameFrame(*rx[0], sim::delivered[k].msg)) { j = k; break; }
+    }
     const size_t j0 = j;
     for (const RecFrame *f : rx) {
         if (j >= sim::delivered.size() || !sameFrame(*f, sim::delivered[j].msg)) { bad++; j++; continue; }
@@ -4887,6 +4936,11 @@ static void scRawRecRoundtrip() {
     // And every frame the master sent.
     size_t k = 0, txBad = 0;
     while (!tx.empty() && k < sim::transmitted.size() && sim::transmitted[k].tUs + 2000 < tx[0]->tUs) k++;
+    // A frame sent just before the recorder started can fall inside that
+    // window: start at the first sent frame that is the recording's first.
+    while (!tx.empty() && k + 1 < sim::transmitted.size() && !sameFrame(*tx[0], sim::transmitted[k].msg) &&
+           sim::transmitted[k + 1].tUs <= tx[0]->tUs + 2000)
+        k++;
     for (const RecFrame *f : tx) {
         if (k >= sim::transmitted.size() || !sameFrame(*f, sim::transmitted[k].msg)) txBad++;
         k++;
@@ -5319,6 +5373,208 @@ static void scCompReader() {
     runUntil(tNow() + 30);
     const size_t sent = scanServices().size() - sent0;
     check(sent <= 8, "quiet, each is asked every 10 s", fmt("%zu requests in 30 s", sent));
+    commonChecks();
+}
+
+/**
+ * "Find its identifiers" on the A/C unit as the car's answered a scan tool
+ * (2026-11-28 21:07): the lists "22 4100" to "22 41A0" give 30 identifiers
+ * (4101 4102 4110-4116 4118 4121-4123 4126 4131 4132 4134 4135 4150-4152 4161
+ * 4162 4164-4166 4170 4182 4192 4193), "22 0000" one more that the unit then
+ * refuses; each read once for its length. Only service 22 is sent; a computer
+ * without it is left after its refusal.
+ */
+static void scCompDids() {
+    sim::others.enabled = true;
+    sim::others.acDids = true;
+    sim::speedOverride = [](double) { return 0.0; };
+    boot();
+    runUntil(15);
+    char why[96] = "";
+    compRequestScan(why, sizeof why);
+    compIdle(120);
+    const int ac = foundIndex(0x750), eps = foundIndex(0x18DA30F1);
+    const double t0 = tNow();
+    check(ac >= 0 && compRequestDids((size_t)ac, why, sizeof why), "the identifier search starts", why);
+    compIdle(200);
+    CompFound f;
+    compFoundAt(ac, f);
+    static const uint16_t WANT[] = {0x4101, 0x4102, 0x4110, 0x4111, 0x4112, 0x4113, 0x4114, 0x4115, 0x4116, 0x4118,
+                                    0x4121, 0x4122, 0x4123, 0x4126, 0x4131, 0x4132, 0x4134, 0x4135, 0x4150, 0x4151,
+                                    0x4152, 0x4161, 0x4162, 0x4164, 0x4165, 0x4166, 0x4170, 0x4182, 0x4192, 0x4193};
+    size_t matched = 0, readable = 0;
+    bool refused10 = false;
+    std::string list;
+    for (uint8_t k = 0; k < f.nDids; k++) {
+        list += fmt("%s%04X(%u)", k ? " " : "", f.did[k], f.didLen[k]);
+        for (uint16_t w : WANT) if (f.did[k] == w && f.didLen[k] > 0) matched++;
+        if (f.didLen[k]) readable++;
+        if (f.did[k] == 0x0010) refused10 = f.didLen[k] == 0 && f.didCode[k] == 0x31;
+    }
+    check(f.dids == DIDS_DONE && matched == 30 && readable == 30 && f.nDids == 31,
+          "the car's 30 identifiers, each with its length", fmt("%s in %.0f s", list.c_str(), tNow() - t0));
+    check(refused10, "the one listed at 22 0000 and refused when read is kept as refused");
+    std::vector<uint8_t> svc = scanServices(t0);
+    bool only22 = !svc.empty();
+    for (uint8_t b : svc) only22 &= b == 0x22;
+    check(only22, "only 22 sent", fmt("%zu requests", svc.size()));
+    const double t1 = tNow();
+    check(eps >= 0 && compRequestDids((size_t)eps, why, sizeof why), "the 29-bit one's search starts", why);
+    compIdle(120);
+    compFoundAt(eps, f);
+    check(f.dids == DIDS_NO_LIST && f.nDids == 0, "it reads 22 F197 but lists nothing",
+          fmt("state %u, %zu requests", f.dids, scanServices(t1).size()));
+    sim::speedOverride = [](double) { return 40.0; };
+    runUntil(tNow() + 3);
+    check(!compRequestDids((size_t)ac, why, sizeof why) && std::strstr(why, "moving"), "refused while moving", why);
+    commonChecks();
+}
+
+/**
+ * An identifier in the reads table ({"did": 16641} = 22 4101): its answer is
+ * the frame-table row "0x750 22 4101" (COMP_DID_BASE | 0x50 << 16 | 0x4101),
+ * a value mapped there follows the unit, the row is kept through a save, and
+ * an identifier row for a 29-bit computer is dropped on load (its row needs a
+ * 0x7xx request ID).
+ */
+static void scCompDidRead() {
+    sim::others.enabled = true;
+    sim::others.acDids = true;
+    sim::others.acBlower = 3;
+    const uint32_t row = compPseudoDid(0x750, 0x4101);
+    storedConfig(fmt(R"({"reads":[{"tx":1872,"rx":1880,"did":16641,"ms":500},)"
+                     R"({"tx":417997041,"rx":417919280,"did":61847,"ms":500}],)"
+                     R"("signals":[{"can_id":%u,"ext":true,"start":0,"len":8,"metric":%u,"mode":%d}]})",
+                     (unsigned)row, (unsigned)METRIC_ID_CUSTOM_1, (int)SIG_ON).c_str());
+    boot();
+    runUntil(20);
+    float v = -1; uint32_t age = 0; uint8_t src = 0;
+    bool have = metricLookup(METRIC_ID_CUSTOM_1, v, age, src);
+    check(have && v == 3 && age < 2000, "the blower, from 22 4101", fmt("%.0f, %u ms old", v, (unsigned)age));
+    sim::others.acBlower = 7;
+    runUntil(tNow() + 2);
+    have = metricLookup(METRIC_ID_CUSTOM_1, v, age, src);
+    check(have && v == 7, "turned up", fmt("%.0f", v));
+    CompReadView r0;
+    have = compReadAt(0, r0);
+    check(have && r0.did == 0x4101 && r0.reads > 30 && r0.len == 1 && !compReadAt(1, r0),
+          "read every 500 ms; the 29-bit identifier row dropped", fmt("%u reads", (unsigned)r0.reads));
+    uint8_t order[128];
+    const size_t n = masterCensusOrder(order, sizeof order);
+    bool inTable = false;
+    for (size_t i = 0; i < n; i++) {
+        CensusView c;
+        if (masterCensusRow(order[i], c) && c.extd && c.id == row) inTable = true;
+    }
+    check(inTable, "in the frame table as its own row", fmt("0x%08X", (unsigned)row));
+    JsonDocument doc;
+    Cfg.lock();
+    Cfg.toJson(doc);
+    Cfg.unlock();
+    std::string saved;
+    serializeJson(doc["reads"], saved);
+    check(saved.find("\"did\":16641") != std::string::npos, "kept in the saved settings", saved);
+    commonChecks();
+}
+
+/**
+ * A computer the scan cannot find - 0x7DE -> 0x764 never answers "3E", as the
+ * car's answered only a scan tool's "AA" - added by its IDs: asked who it is
+ * (SSM: EA B2 04 FF 0B 24 88 00 07, as on the car), its block 21 10 found and
+ * read with the driver's door; kept through the next scan. Refused for an ID
+ * that is not one computer's (0x7DF, 0x7E8), a mixed 11/29-bit pair, while
+ * moving.
+ */
+static void scCompAdd() {
+    sim::others.enabled = true;
+    sim::others.hidden7DE = true;
+    sim::others.quiet7DE = true;
+    sim::speedOverride = [](double) { return 0.0; };
+    boot();
+    runUntil(15);
+    char why[96] = "";
+    compRequestScan(why, sizeof why);
+    compIdle(120);
+    check(foundIndex(0x7DE) < 0, "the scan does not find it");
+    check(!compAdd(0x7DF, 0x764, why, sizeof why) && !compAdd(0x7E8, 0x764, why, sizeof why) &&
+          !compAdd(0x7DE, 0x18DAF130, why, sizeof why), "every computer at once, an answer ID, a mixed pair: refused", why);
+    check(compAdd(0x7DE, 0x764, why, sizeof why), "added by hand", why);
+    compIdle(60);
+    const int i = foundIndex(0x7DE);
+    CompFound f;
+    const bool ok = i >= 0 && compFoundAt(i, f);
+    check(ok && f.added && f.rx == 0x764 && f.ans[ASK_SSM].how == HOW_ANSWERED && f.ans[ASK_SSM].len == 9 &&
+          f.ans[ASK_SSM].d[1] == 0xB2, "asked who it is: its SSM IDs",
+          ok ? fmt("%02X %02X %02X", f.ans[ASK_SSM].d[0], f.ans[ASK_SSM].d[1], f.ans[ASK_SSM].d[2]) : "");
+    check(compRequestSearch((size_t)i, why, sizeof why), "its data searched", why);
+    compIdle(200);
+    compFoundAt(i, f);
+    check(f.search == SEARCH_DONE && f.nLids == 1 && f.lid[0] == 0x10 && f.lidLen[0] == 3, "block 21 10 found",
+          fmt("%u blocks", f.nLids));
+    compRequestScan(why, sizeof why);
+    compIdle(120);
+    check(foundIndex(0x7DE) >= 0, "kept through the next scan");
+    sim::speedOverride = [](double) { return 40.0; };
+    runUntil(tNow() + 3);
+    check(!compAdd(0x7DE, 0x764, why, sizeof why) && std::strstr(why, "moving"), "refused while moving", why);
+    commonChecks();
+}
+
+/**
+ * Find asks a computer silent to "3E" the scan tool's own hello, "22 F1 00":
+ * the car's 0x7DE -> 0x764 refused it with 0x12 (2026-11-28) - there all the
+ * same, found, and asked who it is (its SSM IDs).
+ */
+static void scCompToolHello() {
+    sim::others.enabled = true;
+    sim::others.hidden7DE = true;
+    sim::speedOverride = [](double) { return 0.0; };
+    boot();
+    runUntil(15);
+    char why[96] = "";
+    compRequestScan(why, sizeof why);
+    compIdle(150);
+    const int i = foundIndex(0x7DE);
+    CompFound f;
+    const bool ok = i >= 0 && compFoundAt(i, f);
+    check(ok && f.rx == 0x764 && !f.added, "0x7DE found by the tool's hello", ok ? fmt("0x%X", (unsigned)f.rx) : "");
+    check(ok && f.ans[ASK_SSM].how == HOW_ANSWERED && f.ans[ASK_SSM].d[1] == 0xB2, "and asked who it is");
+    commonChecks();
+}
+
+/**
+ * "Learn everything": the scan, then each computer but the engine one asked
+ * for its blocks (21) and its identifiers (22) in turn - the A/C unit's 30
+ * identifiers and block 50/51, the meter's block 01 - with nothing known in
+ * advance; the engine computer is not searched. Only reading services sent.
+ */
+static void scCompLearnAll() {
+    sim::others.enabled = true;
+    sim::others.acDids = true;
+    sim::speedOverride = [](double) { return 0.0; };
+    boot();
+    runUntil(15);
+    char why[96] = "";
+    const double t0 = tNow();
+    check(compRequestLearn(why, sizeof why), "Learn everything starts", why);
+    CompStatus st;
+    for (int k = 0; k < 4000; k++) {
+        runUntil(tNow() + 0.25);
+        compGetStatus(st);
+        if (!st.learning && st.phase == 0) break;
+    }
+    check(st.learned, "and finishes", fmt("in %.0f s", tNow() - t0));
+    CompFound fa, fm, fe;
+    const int ac = foundIndex(0x750), meter = foundIndex(0x7C0), ecm = foundIndex(0x7E0);
+    compFoundAt(ac, fa); compFoundAt(meter, fm); compFoundAt(ecm, fe);
+    check(fa.search == SEARCH_DONE && fa.nLids == 2 && fa.dids == DIDS_DONE && fa.nDids == 31,
+          "the A/C unit: its blocks and its identifiers", fmt("%u blocks, %u identifiers", fa.nLids, fa.nDids));
+    check(fm.search == SEARCH_DONE && fm.nLids == 1 && fm.lid[0] == 0x01, "the meter: its block 01");
+    check(fe.search == SEARCH_NONE && fe.dids == DIDS_NONE, "the engine computer left to the OBD-II and SSM requests");
+    std::vector<uint8_t> svc = scanServices(t0);
+    bool onlyReads = !svc.empty();
+    for (uint8_t b : svc) onlyReads &= b == 0x3E || b == 0x01 || b == 0xAA || b == 0x1A || b == 0x22 || b == 0x21;
+    check(onlyReads, "only reading services sent", fmt("%zu requests", svc.size()));
     commonChecks();
 }
 
@@ -5780,22 +6036,17 @@ static void scMultiEcuDtc() {
 }
 
 /**
- * 5th-Gen Subaru BM Legacy BIU (0x750 -> 0x758) & Lineartronic CVT gateway:
- * block discovery & decoding, live diff refresh, ISO-TP command console with
- * safety blocks, KOEO-gated 3B 8A/8C customization read-modify-write with
- * automatic extended-session negotiation, and bounded 30 output actuation with
- * automatic timer release + engine-start abort!
+ * Talking to one computer, nothing built in: "Read its blocks" on the body
+ * computer the scan found (0x750 here) asks who it is and 21 01-FE, keeping
+ * every block that answers (30 40 41 50 51 52 53 54 in this simulator); Refresh
+ * marks the changed bytes; the console refuses reset and an ID another module
+ * sends on; the output test - only to the computer read, only in KOEO - is
+ * given back after its time and at once when the engine starts. No settings
+ * write (3B) is ever sent.
  */
 static void scBiuBmLegacy() {
     sim::others.enabled    = true;
     sim::others.bmLegacy   = true;
-    sim::others.ambientC   = 23.5;
-    sim::others.cvtStage   = 4;
-    sim::others.doorDriver = true;
-    sim::others.cvtPaddleUp = true;
-    sim::others.cvtfLamp   = true;
-    ecu.fewPids            = true;                   // Legacy BM: ambient sensor is on BIU, not OBD 0x46
-    ecu.cvtfTempC          = 73;
     sim::speedOverride     = [](double) { return 0.0; };
     sim::rpmOverride       = [](double) { return 850.0; };   // engine running initially
 
@@ -5804,7 +6055,7 @@ static void scBiuBmLegacy() {
     runUntil(3.0);
 
     auto waitBiuIdle = [&]() {
-        for (int i = 0; i < 80; i++) {
+        for (int i = 0; i < 400; i++) {
             runUntil(tNow() + 0.15);
             BiuStatus bs; biuGetStatus(bs);
             if (!bs.busy && !bs.cmd.busy) return bs;
@@ -5813,97 +6064,732 @@ static void scBiuBmLegacy() {
         return bs;
     };
 
-    // 1. Connect & read BIU + Lineartronic CVT gateway
     char why[96] = "";
-    check(biuRequestProbe(why, sizeof why), "BIU probe starts", why);
+    check(!biuRequestActuate(0x10, 0x01, 1500, why, sizeof why), "no output test before a computer is read", why);
+    check(biuRequestProbe(0x750, 0x758, why, sizeof why), "Read its blocks starts", why);
     BiuStatus bs = waitBiuIdle();
-    check(bs.connected && !std::strcmp(bs.partId, "88281AJ000 BIU") && bs.nBlocks == 8,
-          "BIU connected, KWP part ID and 8 BM/SSM blocks read",
-          fmt("part='%s' blocks=%u", bs.partId, bs.nBlocks));
-    check(bs.dec.have40 && std::fabs(bs.dec.ctrlBattV - 13.8f) < 0.15f &&
-          std::fabs(bs.dec.ambientC - 23.5f) < 0.1f,
-          "21 40 decoded battery voltage & ambient temp",
-          fmt("batt=%.2fV amb=%.1fC", bs.dec.ctrlBattV, bs.dec.ambientC));
-    check(bs.dec.have41 && bs.dec.cvtStage == 4 && bs.dec.blowerStep == 3,
-          "21 41 decoded gateway CVT stage & blower", fmt("stage=%u blower=%u", bs.dec.cvtStage, bs.dec.blowerStep));
-    check(bs.dec.have50 && (bs.dec.swBits & (1u << 0)) && (bs.dec.swBits & (1u << 22)) &&
-          (bs.dec.swBits & (1u << 25)), "21 50 decoded Door FL, CVT Paddle + and CVTF Temp Lamp");
-    check(bs.dec.cvtTempOk && bs.dec.cvtTempC == 73 && !std::strcmp(bs.dec.cvtPart, "31711AJ250 CVT"),
-          "Lineartronic CVT 0x7E1 UDS 22 10 17 CVTF temp (73 C) & part ID read",
-          fmt("%d C '%s'", (int)bs.dec.cvtTempC, bs.dec.cvtPart));
+    std::string lids;
+    for (uint8_t i = 0; i < bs.nBlocks; i++) lids += fmt("%s%02X", i ? " " : "", bs.blocks[i].lid);
+    check(bs.connected && !std::strcmp(bs.partId, "88281AJ000 BIU") && bs.nBlocks == 8 && bs.blocks[0].lid == 0x30,
+          "who it is, and every block that answers 21 01-FE", fmt("part='%s' blocks %s", bs.partId, lids.c_str()));
 
-    float amb = 0, atf = 0; uint32_t age = 0; uint8_t src = 0;
-    check(metricLookup(METRIC_ID_AMBIENT_TEMP, amb, age, src) && std::fabs(amb - 23.5f) < 0.1f &&
-          metricLookup(METRIC_ID_ATF_TEMP, atf, age, src) && std::fabs(atf - 73.0f) < 0.1f,
-          "BIU ambient temp and CVT fluid temp published to telemetry store");
-
-    // 2. Refresh tracks previous block bytes for live diff
     sim::others.biu30[2] = 0x99;
-    check(biuRequestRefresh(why, sizeof why), "BIU refresh starts", why);
+    check(biuRequestRefresh(why, sizeof why), "Refresh starts", why);
     bs = waitBiuIdle();
     check(bs.blocks[0].lid == 0x30 && bs.blocks[0].reads == 2 &&
-          bs.blocks[0].prev[2] == 0x04 && bs.blocks[0].data[2] == 0x99,
-          "21 30 refresh captured previous vs changed byte for diffing");
+          bs.blocks[0].prev[2] == 0x04 && bs.blocks[0].data[2] == 0x99, "the changed byte marked");
 
-    // 3. Interactive Command Console: safety blocks + live TX/RX
     const uint8_t badReset[2] = {0x11, 0x01};
     check(!biuRequestSend(0x750, 0x758, badReset, 2, why, sizeof why) && std::strstr(why, "blocked"),
-          "dangerous ECUReset (0x11) command blocked", why);
+          "ECUReset (0x11) refused", why);
     const uint8_t tpReq[2] = {0x3E, 0x00};
     check(!biuRequestSend(0x705, 0x70D, tpReq, 2, why, sizeof why) && std::strstr(why, "broadcasts"),
-          "command to broadcast CAN ID 0x705 blocked", why);
+          "an ID another module sends on refused", why);
+    check(!biuRequestProbe(0x705, 0x70D, why, sizeof why), "...for Read its blocks too", why);
     const uint8_t rd30[2] = {0x21, 0x30};
-    check(biuRequestSend(0x750, 0x758, rd30, 2, why, sizeof why), "21 30 command accepted", why);
+    check(biuRequestSend(0x750, 0x758, rd30, 2, why, sizeof why), "21 30 sent", why);
     bs = waitBiuIdle();
     check(bs.cmd.done && bs.cmd.ok && bs.cmd.rspLen == 10 && bs.cmd.rsp[0] == 0x61 && bs.cmd.rsp[4] == 0x99,
-          "command console captured full 61 30 positive reply");
+          "its answer shown");
 
-    // 4. KOEO Safety Gate: writes & output tests refused while engine is running (RPM = 850)!
-    check(!biuRequestCustomWrite(BIU_CFG_TIME_TEMP, 2, 2, -3, why, sizeof why) &&
-          std::strstr(why, "engine off"), "3B 8A customization refused while engine running", why);
-    check(!biuRequestActuate(0x10, 0x01, 1500, why, sizeof why) &&
-          std::strstr(why, "engine off"), "30 output actuation refused while engine running", why);
-    check(sim::others.biuWrites == 0 && sim::others.actuated == 0, "nothing written or switched with engine running");
+    check(!biuRequestActuate(0x10, 0x01, 1500, why, sizeof why) && std::strstr(why, "engine off"),
+          "no output test with the engine running", why);
+    check(sim::others.actuated == 0, "nothing switched with the engine running");
 
-    // 5. Switch to KOEO (RPM = 0, stationary): write 3B 8A & 3B 8C with auto session negotiation
     sim::rpmOverride = [](double) { return 0.0; };
     runUntil(tNow() + 0.5);
-    check(biuRequestCustomWrite(BIU_CFG_TIME_TEMP, 2, 2, -3, why, sizeof why),
-          "3B 8A customization accepted in KOEO", why);
-    bs = waitBiuIdle();
-    check(sim::others.biuWrites == 1 && !sim::others.biuExtSession &&
-          bs.dec.roomLampDelay == 2 && bs.dec.autoLockSec == 20 && bs.dec.tempOffsetHalfC == -3,
-          "3B 8A negotiated session 10 03, wrote Short/20s/-1.5C, verified via re-read, and closed session",
-          bs.writeNote);
-
-    check(biuRequestCustomWrite(BIU_CFG_OPTION_BIT, 1, 0, 0, why, sizeof why),
-          "3B 8C comfort option bit toggle accepted in KOEO", why);
-    bs = waitBiuIdle();
-    check(sim::others.biuWrites == 2 && (bs.dec.optBytes[1] & 0x01) == 0 &&
-          (bs.dec.optBytes[3] & 0x10) != 0,
-          "3B 8C cleared chirp bit while preserving AT/CVT vehicle coding bytes", bs.writeNote);
-
-    // 6. Bounded Output Actuation (1.5 s timer auto-release + engine-start immediate abort)
-    check(biuRequestActuate(0x10, 0x01, 1500, why, sizeof why), "output 0x10 test queued in KOEO", why);
+    check(biuRequestActuate(0x10, 0x01, 1500, why, sizeof why), "output 0x10 tested in KOEO", why);
     runUntil(tNow() + 0.4);
     biuGetStatus(bs);
-    check(bs.actActive && sim::others.outHolding && sim::others.lastOutId == 0x10,
-          "output 0x10 active on BIU");
+    check(bs.actActive && sim::others.outHolding && sim::others.lastOutId == 0x10, "output 0x10 set");
     runUntil(tNow() + 1.6);
     biuGetStatus(bs);
     check(!bs.actActive && !sim::others.outHolding && sim::others.outReleased == 1,
-          "output 0x10 automatically returned to BIU (30 10 00) after 1.5 s timer", bs.writeNote);
-
-    check(biuRequestActuate(0x02, 0x01, 4000, why, sizeof why), "output 0x02 4 s test queued", why);
+          "given back (30 10 00) after 1.5 s", bs.writeNote);
+    check(biuRequestActuate(0x02, 0x01, 4000, why, sizeof why), "output 0x02 for 4 s", why);
     runUntil(tNow() + 0.4);
-    check(sim::others.outHolding && sim::others.lastOutId == 0x02, "output 0x02 active");
-    sim::rpmOverride = [](double) { return 900.0; };   // driver starts engine mid-test!
+    check(sim::others.outHolding && sim::others.lastOutId == 0x02, "output 0x02 set");
+    sim::rpmOverride = [](double) { return 900.0; };
     runUntil(tNow() + 0.4);
     biuGetStatus(bs);
     check(!bs.actActive && !sim::others.outHolding && sim::others.outReleased == 2,
-          "starting engine immediately aborts active output test (30 02 00)", bs.writeNote);
-
+          "starting the engine gives it back at once", bs.writeNote);
+    check(sim::others.biuWrites == 0, "no settings write ever sent");
     commonChecks();
+}
+
+/* ─────────────────────────────── PSRAM (Mem.h) ─────────────────────────── */
+
+/**
+ * With 8 MB of PSRAM the learner's tables go there at their own maximum -
+ * 400 fields and 400 bits, each with a slot for every value the pollers offer
+ * (128 values, 48 switches: about 1.9 MB), where the internal heap gave the
+ * car about 120 fields and 20 values at a time - and learning goes on as
+ * `auto` has it: RPM on 0x231 and the throttle on 0x232, learned and verified.
+ */
+static void scPsramLearner() {
+    sim::psramBytes = 8u << 20;
+    boot();
+    runUntil(3);
+    check(logHas("boot: PSRAM 8192 KB"), "PSRAM found at boot");
+    check(learnerInPsram() && logHas("learner started: 400 fields x 128 values, 400 bits x 48 switches") &&
+          logHas("KB in PSRAM"), "the learner's tables in PSRAM, at their maximum, every value at once",
+          fmt("%u KB of PSRAM in %zu blocks", sim::psramUsed / 1024, sim::psramBlocks));
+    RawRecStatus rs;
+    rawRecStatus(rs);
+    const uint32_t learnerPs = sim::psramUsed - rs.bbSize;     // the black box has the rest
+    check(learnerPs > 1700 * 1024 && learnerPs <= learnerPsramNeed() + 64 * 1024,
+          "about 1.9 MB of it (what learnerPsramNeed() says)",
+          fmt("%u KB beside the black box's %u, need %zu KB", learnerPs / 1024, rs.bbSize / 1024,
+              learnerPsramNeed() / 1024));
+    runUntil(150);
+    const SigInfo rpm = learnedFor(METRIC_ID_RPM), thr = learnedFor(METRIC_ID_THROTTLE);
+    check(rpm.found && rpm.s.canId == 0x231 && rpm.s.startBit == 16 && rpm.s.bitLength == 16 &&
+          rpm.s.mode == SIG_VERIFIED, "RPM learned on 0x231 and verified, as without PSRAM", sigStr(rpm));
+    check(thr.found && thr.s.canId == 0x232 && thr.s.startBit == 0 && thr.s.bitLength == 8,
+          "the throttle learned on 0x232", sigStr(thr));
+    commonChecks();
+}
+
+/**
+ * PSRAM's 400 fields hold every field of a busy bus at once - forty frames
+ * that follow the engine (its speed plus a slow wobble of 600 rpm, each on
+ * its own period) among them. The verifier used to promote a candidate after
+ * thirty agreeing comparisons however close together: engine speed was
+ * verified on one of those look-alikes, 43 agreements in 3 s of its 38 s
+ * wobble. Agreements must now span VERIFY_SPAN_MS (30 s): the look-alikes are
+ * rejected, engine speed is learned from its own frame, and nothing from the
+ * look-alikes is kept.
+ */
+static void scPsramLookAlikes() {
+    sim::psramBytes = 8u << 20;
+    faults.extraIds = 40;
+    faults.extraEngine = true;
+    ecu.fewPids = true;
+    simfs::files["/config.json"] = fmt(R"({"cfg_ver":%d,"diag_mode":2})", (int)MasterConfig::CFG_VERSION);
+    boot();
+    runUntil(300);
+    check(learnerInPsram(), "the learner's tables in PSRAM");
+    const SigInfo rpm = learnedFor(METRIC_ID_RPM);
+    check(rpm.found && rpm.s.canId == 0x231 && rpm.s.startBit == 16 && rpm.s.mode == SIG_VERIFIED,
+          "engine speed learned from its own frame", sigStr(rpm));
+    bool lookAlike = false;
+    Cfg.lock();
+    for (const auto &sg : Cfg.signals) lookAlike |= sg.learned && sg.canId >= 0x500 && sg.canId < 0x528;
+    Cfg.unlock();
+    check(!lookAlike, "nothing kept from the frames that only follow the engine");
+    int verified = 0, shortest = 1 << 30;
+    for (const std::string &l : sim::logLines) {
+        const size_t v = l.find("VERIFIED"), o = l.find(" over ");
+        if (v == std::string::npos || o == std::string::npos) continue;
+        verified++;
+        shortest = std::min(shortest, std::atoi(l.c_str() + o + 6));
+    }
+    check(verified > 0 && shortest >= 30, "every verification spans 30 s or more",
+          fmt("%d verified, the shortest over %d s", verified, verified ? shortest : 0));
+    commonChecks();
+}
+
+/** A module without PSRAM: everything as it was - the learner sized to the
+ *  internal heap less its reserve, nothing asked of PSRAM, saves as before. */
+static void scPsramAbsent() {
+    sim::psramBytes = 0;
+    loadCarConfig();
+    boot();
+    runUntil(3);
+    check(logHas("boot: no PSRAM on this module"), "no PSRAM found, and said so");
+    check(!learnerInPsram() && logHas("KB internal, "), "the learner sized to the internal heap, as before");
+    check(portalPost(R"({"broadcast_ms":41})"), "a save");
+    JsonDocument d; deserializeJson(d, simfs::files["/config.json"]);
+    check(d["signals"].size() == 18 && d["broadcast_ms"] == 41, "...with every signal and the new value",
+          fmt("%zu signals", d["signals"].size()));
+    check(sim::psramPeak == 0 && sim::psramBlocks == 0, "nothing asked of PSRAM", fmt("%u bytes", sim::psramPeak));
+    commonChecks();
+}
+
+/**
+ * The settings save, load and upload build their document in PSRAM (memJson):
+ * a save's whole document - about 30 KB for the car's settings - comes from
+ * there and goes back, the file the same as ever. With PSRAM too small for the
+ * learner's tables they stay inside, sized as before, and a document PSRAM
+ * cannot hold finishes in the internal heap.
+ */
+static void scPsramJson() {
+    sim::psramBytes = 8u << 20;
+    loadCarConfig();
+    boot();
+    runUntil(3);
+    const uint32_t used0 = sim::psramUsed;
+    sim::psramPeak = sim::psramUsed;
+    check(portalPost(R"({"broadcast_ms":41})"), "a save");
+    const uint32_t doc = sim::psramPeak - used0;
+    check(doc > 8 * 1024, "its document built in PSRAM", fmt("%u KB at its largest", doc / 1024));
+    check(sim::psramUsed == used0, "and given back after", fmt("%d bytes left behind", (int)(sim::psramUsed - used0)));
+    JsonDocument d; deserializeJson(d, simfs::files["/config.json"]);
+    check(d["signals"].size() == 18 && d["ssm"].size() == 72 && d["broadcast_ms"] == 41,
+          "every signal, every SSM parameter and the new value saved",
+          fmt("%zu signals, %zu ssm", d["signals"].size(), d["ssm"].size()));
+    commonChecks();
+}
+
+/** PSRAM too small for even the smallest tables (32 KB): the learner sizes to
+ *  the internal heap as without PSRAM; a save's document starts in PSRAM, goes
+ *  on inside when PSRAM is full, and the file is whole. */
+static void scPsramTooSmall() {
+    sim::psramBytes = 32 * 1024;
+    loadCarConfig();
+    boot();
+    runUntil(3);
+    check(!learnerInPsram() && logHas("PSRAM would not take") && logHas("KB internal, "),
+          "the learner's tables inside, sized as without PSRAM");
+    check(portalPost(R"({"broadcast_ms":41})"), "a save");
+    JsonDocument d; deserializeJson(d, simfs::files["/config.json"]);
+    check(d["signals"].size() == 18 && d["ssm"].size() == 72 && d["broadcast_ms"] == 41,
+          "the file whole: PSRAM full, the document went on inside",
+          fmt("%zu signals, %zu ssm; PSRAM peak %u of %u KB", d["signals"].size(), d["ssm"].size(),
+              sim::psramPeak / 1024, sim::psramBytes / 1024));
+    commonChecks();
+}
+
+/**
+ * Every value at once. Forty identifiers each carry a value of their own
+ * (faults.valueIds: a staircase through 41 levels at its own pace) and the
+ * "ECU" answers all forty, each every half second, as the pollers hand the
+ * learner what they read. A value keeps its slot from the moment it is looked
+ * for until the verifier settles its field (none here: these forty are not
+ * the ECU's), so how many are found is how many slots the learner has.
+ */
+static int learnAllRun(double untilS, double &lastS) {
+    constexpr int N = 40;
+    bool found[N] = {};
+    int nFound = 0;
+    double nextFeed = 0;
+    lastS = 0;
+    while (tNow() < untilS && !sim::sleepEntered) {
+        loop();
+        if (tNow() < nextFeed) continue;
+        const int half = (int)(nextFeed / 0.25) % 2;
+        nextFeed += 0.25;
+        for (int k = half; k < N; k += 2) learnerOnRef((uint16_t)(0x3000 + k), (float)sim::valueOf(k));
+        for (int k = 0; k < N; k++) {
+            if (found[k]) continue;
+            const SigInfo si = learnedFor((uint16_t)(0x3000 + k));
+            if (si.found && si.s.canId == (uint32_t)(0x600 + k) && si.s.startBit == 16 &&
+                si.s.bitLength >= 9 && !si.s.bigEndian) { found[k] = true; nFound++; lastS = tNow(); }
+        }
+    }
+    return nFound;
+}
+
+/** With the tables in PSRAM the learner has a slot for every value the
+ *  pollers offer (128): all forty are found within the same two minutes. */
+static void scLearnAllPsram() {
+    sim::psramBytes = 8u << 20;
+    sim::faults.valueIds = 40;
+    boot();
+    double last = 0;
+    const int found = learnAllRun(180, last);
+    check(learnerInPsram() && logHas("x 128 values"), "the learner in PSRAM, a slot for every value");
+    check(found == 40, "all forty values found at once, each in its own frame",
+          fmt("%d of 40, the last %.0f s in", found, last));
+    commonChecks();
+}
+
+/** The internal heap as before: 20 values at a time and about a hundred
+ *  fields for the whole bus, so few of the forty are found in the same time
+ *  and the rest wait for a slot or a field. */
+static void scLearnAllInternal() {
+    sim::psramBytes = 0;
+    sim::faults.valueIds = 40;
+    boot();
+    double last = 0;
+    const int found = learnAllRun(180, last);
+    check(!learnerInPsram() && logHas("x 20 values"), "the learner in the internal heap, 20 slots");
+    check(found > 0 && found <= 20, "at most twenty at a time: the rest wait for a slot or a field",
+          fmt("%d of 40 in the same 180 s", found));
+    commonChecks();
+}
+
+/**
+ * Readings of one quantity, every one looked for at once (PSRAM): on the
+ * simulator 0x232 byte 0 is the throttle, and SSM2's accelerator opening and
+ * the OBD-II pedal follow it exactly. A field serves one value (the owner's
+ * rule, fieldClaimedByOther) - it goes to the throttle, ranked first, even
+ * though the opening (asked more often) settles first; the others wait for it
+ * and then find the field taken. PID 0x11 then stops being requested.
+ */
+static void scLearnAliasOrder() {
+    sim::psramBytes = 8u << 20;
+    boot();
+    runUntil(90);
+    const SigInfo thr = learnedFor(METRIC_ID_THROTTLE);
+    check(thr.found && thr.s.canId == 0x232 && thr.s.startBit == 0 && thr.s.bitLength == 8 &&
+          thr.s.mode == SIG_VERIFIED, "0x232 byte 0 goes to the throttle, verified", sigStr(thr));
+    int sharing = 0;
+    Cfg.lock();
+    for (const auto &x : Cfg.signals)
+        if (x.canId == 0x232 && x.metricId != METRIC_ID_THROTTLE && x.startBit < 8) sharing++;
+    Cfg.unlock();
+    check(sharing == 0, "no other reading of it on the same bits (one value per field)",
+          fmt("%d others", sharing));
+    check(txCount([](const twai_message_t &m) { return isObd(m, 0x11); }, 70, 90) <= 1,
+          "PID 0x11 no longer requested (a re-check at most)");
+    commonChecks();
+}
+
+/* ───────────────────────── the black box (RawRec, PSRAM) ─────────────────── */
+
+/** What the portal downloads, read through @p sizeFn / @p readFn, as bytes. */
+static std::vector<uint8_t> readAll(uint32_t (*sizeFn)(), bool (*readFn)(uint32_t, uint8_t *, size_t)) {
+    const uint32_t n = sizeFn();
+    std::vector<uint8_t> raw(n < 8192 ? 8192 : n, 0xFF);
+    for (uint32_t at = 0; at < n;) {
+        const uint32_t k = std::min<uint32_t>(2048, n - at);
+        if (!readFn(at, raw.data() + at, k)) { raw.resize(at < 8192 ? 8192 : at); break; }
+        at += k;
+    }
+    return raw;
+}
+
+/** The recording's received frames against what the simulator delivered:
+ *  from its first on, in order, to the byte, to @p untilS (less 10 ms). */
+struct RxMatch { size_t n = 0, bad = 0, missing = 0; double fromS = 0, toS = 0; };
+static RxMatch rxAgainstDelivered(const RecDecoded &r, double untilS) {
+    RxMatch m;
+    std::vector<const RecFrame *> rx;
+    for (const auto &f : r.frames) if (!f.tx) rx.push_back(&f);
+    m.n = rx.size();
+    if (rx.empty()) return m;
+    m.fromS = tOf(rx.front()->tUs);
+    m.toS = tOf(rx.back()->tUs);
+    size_t j = 0;
+    while (j < sim::delivered.size() && sim::delivered[j].tUs + 2000 < rx[0]->tUs) j++;
+    for (size_t k = j; k < j + 16 && k < sim::delivered.size(); k++)
+        if (sameFrame(*rx[0], sim::delivered[k].msg)) { j = k; break; }
+    for (const RecFrame *f : rx) {
+        if (j >= sim::delivered.size() || !sameFrame(*f, sim::delivered[j].msg)) m.bad++;
+        j++;
+    }
+    for (size_t k = j; k < sim::delivered.size(); k++)
+        if (tOf(sim::delivered[k].tUs) < untilS - 0.01) m.missing++;
+    return m;
+}
+
+static const char *BB_FILE = "/bb/blackbox.rec";
+
+/**
+ * The black box (PSRAM): every frame first into the ring in internal RAM, then
+ * page by page on into PSRAM; the stream's last minutes are kept, the oldest
+ * let go a sector at a time (each reads on its own). Downloaded from the
+ * portal, it is the bus of those minutes - every frame, in order, to the
+ * byte, none lost - and meanwhile the logs partition was not touched.
+ */
+static void scBlackBoxRolls() {
+    sim::psramBytes = 3584u << 10;                  // a smaller one (~730 KB), round in two minutes
+    sim::keepDelivered = true;
+    boot();
+    runUntil(2);
+    const std::vector<uint8_t> partBefore = simfs::logsRawBytes();
+    const uint64_t erasedBefore = simfs::logsErasedBytes;
+    runUntil(300);
+    RawRecStatus st;
+    rawRecStatus(st);
+    check(st.bbOn && st.bbState == BB_ROLLING && st.state == RR_OFF, "a black box, rolling; no recording",
+          fmt("%u KB of PSRAM", st.bbSize / 1024));
+    const double atS = tNow();
+    const RecDecoded r = decodeRec(readAll(rawRecBbSize, rawRecBbRead));
+    check(r.header && r.err.empty() && r.frames.size() > 10000, "downloaded, it reads back",
+          r.err.empty() ? fmt("%zu frames", r.frames.size()) : r.err);
+    const RxMatch m = rxAgainstDelivered(r, atS);
+    check(m.fromS > 30 && m.toS > atS - 1, "the oldest let go: its last minutes, not since the boot",
+          fmt("%.0f s to %.0f s of %.0f", m.fromS, m.toS, atS));
+    check(m.bad == 0 && m.missing == 0, "every frame received in them, in order, to the byte",
+          fmt("%zu frames, %zu different, %zu missing", m.n, m.bad, m.missing));
+    check(r.lostBuf == 0 && r.lostCtrl == 0 && st.lost == 0, "none lost on the way to PSRAM");
+    check(simfs::logsRawBytes() == partBefore && simfs::logsErasedBytes == erasedBefore &&
+          !simfs::files.count(simfs::logKey(BB_FILE)), "the logs partition left alone");
+    commonChecks();
+}
+
+/**
+ * Armed with the black box's minutes: the recording on the flash starts with
+ * them (a sync of the black box, minutes before the arming), then the arming's
+ * session and the live stream - every frame from its first on, in order, to
+ * the byte. Written to the flash first, so a power cut loses only what is not
+ * there yet.
+ */
+static void scBlackBoxRecordHistory() {
+    sim::psramBytes = 4u << 20;
+    sim::keepDelivered = true;
+    sim::speedOverride = [](double) { return 0.0; };     // arming wants the car standing
+    boot();
+    runUntil(200);
+    char why[160] = "";
+    const double armS = tNow();
+    check(rawRecArm(why, sizeof why, true), "armed, with the black box's minutes", why);
+    check(recWait(RR_RECORDING, 30), "erased, recording");
+    runUntil(tNow() + 40);
+    const double stopS = tNow();
+    rawRecStop();
+    runUntil(stopS + 1);
+    const RecDecoded r = decodeRec(simfs::logsRawBytes());
+    check(r.header && r.stopped && r.err.empty() && r.stops == 1, "the recording reads back",
+          r.err.empty() ? fmt("%zu frames", r.frames.size()) : r.err);
+    const RxMatch m = rxAgainstDelivered(r, stopS);
+    check(m.n && m.fromS < armS - 60, "it starts with the black box's minutes",
+          fmt("from %.0f s, armed at %.0f s", m.fromS, armS));
+    check(!r.frames.empty() && r.frames.front().session < r.frames.back().session,
+          "then the arming's session", fmt("sessions %u to %u", r.frames.front().session, r.frames.back().session));
+    check(m.bad == 0 && m.missing == 0, "every frame received from its first to the stop, in order, to the byte",
+          fmt("%zu frames, %zu different, %zu missing", m.n, m.bad, m.missing));
+    check(r.lostBuf == 0, "none lost for room while the history went to the flash",
+          fmt("%u buffer, %u controller", r.lostBuf, r.lostCtrl));
+    commonChecks();
+}
+
+/**
+ * The partition full: the recording goes on in the black box ("after the flash
+ * is full, PSRAM"), and the download joins the two - one stream, every frame
+ * from the recording's first to the stop, none lost across the join.
+ */
+static void scBlackBoxFlashFull() {
+    sim::psramBytes = 4u << 20;
+    simfs::logsBytes = 600 * 1024;                  // a small partition, full in a minute
+    sim::keepDelivered = true;
+    sim::speedOverride = [](double) { return 0.0; };
+    boot();
+    runUntil(20);
+    char why[160] = "";
+    check(rawRecArm(why, sizeof why), "armed", why);
+    check(recWait(RR_RECORDING, 30), "recording");
+    check(recWait(RR_FULL, 300), "the partition full");
+    RawRecStatus st;
+    rawRecStatus(st);
+    check(std::strstr(st.note, "black box") != nullptr, "...and the recording goes on in the black box", st.note);
+    runUntil(tNow() + 30);
+    rawRecStatus(st);
+    check(st.tailBytes > 100 * 1024, "30 s more of it there", fmt("%u KB", st.tailBytes / 1024));
+    const double stopS = tNow();
+    rawRecStop();
+    runUntil(stopS + 1);
+    rawRecFlush();
+    const std::vector<uint8_t> raw = readAll(rawRecSize, rawRecRead);
+    const RecDecoded r = decodeRec(raw);
+    check(r.err.empty() && raw.size() > simfs::logsBytes && r.stops == 1,
+          "the download: the partition, then the black box, to the stop",
+          r.err.empty() ? fmt("%zu KB, %zu frames", raw.size() / 1024, r.frames.size()) : r.err);
+    const RxMatch m = rxAgainstDelivered(r, stopS);
+    check(m.bad == 0 && m.missing == 0, "one stream across the join: every frame, in order, to the byte",
+          fmt("%zu frames, %.0f s to %.0f s, %zu different, %zu missing", m.n, m.fromS, m.toS, m.bad, m.missing));
+    commonChecks();
+}
+
+static double s_bbStopAt = 1e9;
+/**
+ * An event keeps it: the check-engine light comes on while driving - the
+ * minute after it, then it holds (stops rolling); not saved while the car
+ * moves; standing still, saved to /bb/blackbox.rec beside the drive logs,
+ * which stay; then it rolls again. The file is the minutes before the lamp and
+ * the minute after, the lamp marked in it. A second lamp in the same drive is
+ * not kept again.
+ */
+static void scBlackBoxEventSaved() {
+    storedConfig(R"({"log_on":true,"log_hz":10,"log_ids":[268,269]})");
+    sim::psramBytes = 4u << 20;
+    s_bbStopAt = 1e9;
+    sim::speedOverride = [](double t) { return t < s_bbStopAt ? 40.0 : 0.0; };
+    boot();
+    runUntil(150);
+    LogFileInfo li[8];
+    const size_t drives = driveLogList(li, 8);
+    ecu.ecmMilOn = true;
+    double milS = tNow();
+    RawRecStatus st;
+    for (double until = milS + 30; tNow() < until; runUntil(tNow() + 0.5)) {
+        rawRecStatus(st);
+        if (st.bbState == BB_WINDOW) break;
+    }
+    milS = tNow();
+    check(st.bbState == BB_WINDOW && st.bbWhy == BBW_MIL, "the lamp came on: kept, the minute after it coming",
+          fmt("state %u why %u", st.bbState, st.bbWhy));
+    runUntil(milS + 70);
+    rawRecStatus(st);
+    const uint32_t heldBytes = st.bbBytes;
+    check(st.bbState == BB_HELD && heldBytes > 200 * 1024 && st.bbSpanMs > 120000, "then held, not rolling",
+          fmt("state %u, %u KB, %.0f s of bus", st.bbState, heldBytes / 1024, st.bbSpanMs / 1000.0));
+    check(!simfs::files.count(simfs::logKey(BB_FILE)), "not saved while the car moves");
+    s_bbStopAt = tNow();
+    for (double until = tNow() + 60; tNow() < until; runUntil(tNow() + 0.5)) {
+        rawRecStatus(st);
+        if (st.bbState == BB_ROLLING) break;
+    }
+    check(st.bbState == BB_ROLLING && simfs::files.count(simfs::logKey(BB_FILE)),
+          "standing still: saved beside the drive logs, and rolling again", st.bbNote);
+    const std::string &file = simfs::files[simfs::logKey(BB_FILE)];
+    check(file.size() == heldBytes + 4096, "the file is what it held, with the header",
+          fmt("%zu bytes for %u held", file.size(), heldBytes));
+    const RecDecoded r = decodeRec(std::vector<uint8_t>(file.begin(), file.end()));
+    bool lamp = false;
+    for (const auto &e : r.events) lamp |= e[0] == (0x80 | BBW_MIL);
+    const double from = r.frames.empty() ? 0 : tOf(r.frames.front().tUs);
+    const double to = r.frames.empty() ? 0 : tOf(r.frames.back().tUs);
+    check(r.err.empty() && lamp && from < milS - 60 && to > milS + 50 && to < milS + 75,
+          "the minutes before the lamp and the minute after, the lamp in it",
+          r.err.empty() ? fmt("%.0f s to %.0f s, lamp at %.0f s", from, to, milS) : r.err);
+    check(driveLogList(li, 8) >= drives && drives > 0, "the drive logs still there",
+          fmt("%zu before, %zu after", drives, driveLogList(li, 8)));
+    ecu.ecmMilOn = false;
+    runUntil(tNow() + 15);
+    ecu.ecmMilOn = true;
+    runUntil(tNow() + 15);
+    rawRecStatus(st);
+    check(st.bbState == BB_ROLLING, "a second lamp in the same drive is not kept again");
+    commonChecks();
+}
+
+/** A black box held, then the car switched off before it stood still: saved
+ *  before the master sleeps (PSRAM does not outlast it). */
+static void scBlackBoxSleepSaves() {
+    storedConfig(R"({"sleep_idle_s":10})");
+    sim::psramBytes = 4u << 20;
+    sim::speedOverride = [](double) { return 40.0; };   // never standing
+    boot();
+    runUntil(100);
+    rawRecTrigger(BBW_MANUAL);
+    runUntil(170);
+    RawRecStatus st;
+    rawRecStatus(st);
+    check(st.bbState == BB_HELD && st.bbWhy == BBW_MANUAL, "kept from the portal, held");
+    faults.silenceBus = true;                       // switched off: every module at once
+    ecu.obdEnabled = ecu.ssmEnabled = ecu.tcmEnabled = false;
+    runUntil(tNow() + 120);
+    check(sim::sleepEntered, "the master went to sleep");
+    check(simfs::files.count(simfs::logKey(BB_FILE)) && simfs::files[simfs::logKey(BB_FILE)].size() == st.bbBytes + 4096,
+          "the black box saved first", fmt("%zu bytes", simfs::files.count(simfs::logKey(BB_FILE))
+                                                       ? simfs::files[simfs::logKey(BB_FILE)].size() : 0));
+    commonChecks();
+}
+
+/** bb_on off: no black box - nothing taken from PSRAM for it. */
+static void scBlackBoxOff() {
+    storedConfig(R"({"bb_on":false})");
+    sim::psramBytes = 8u << 20;
+    boot();
+    runUntil(5);
+    RawRecStatus st;
+    rawRecStatus(st);
+    check(!st.bbOn && rawRecBbSize() == 0, "no black box");
+    check(sim::psramUsed <= learnerPsramNeed() + 128 * 1024, "PSRAM: the learner's",
+          fmt("%u KB used", sim::psramUsed / 1024));
+    commonChecks();
+}
+
+/** Held while a stopped raw recording has the partition: it cannot be saved
+ *  there - said - stays downloadable from PSRAM, and "Let it roll on" lets it
+ *  go. */
+static void scBlackBoxNoRoom() {
+    sim::psramBytes = 4u << 20;
+    sim::speedOverride = [](double) { return 0.0; };
+    boot();
+    runUntil(20);
+    char why[160] = "";
+    check(rawRecArm(why, sizeof why), "armed", why);
+    check(recWait(RR_RECORDING, 30), "recording");
+    runUntil(tNow() + 10);
+    rawRecStop();
+    runUntil(tNow() + 30);
+    rawRecTrigger(BBW_MANUAL);
+    runUntil(tNow() + 75);
+    RawRecStatus st;
+    rawRecStatus(st);
+    check(st.bbState == BB_HELD && std::strstr(st.bbNote, "raw recording") != nullptr,
+          "held: the logs partition holds a raw recording, said", st.bbNote);
+    const RecDecoded r = decodeRec(readAll(rawRecBbSize, rawRecBbRead));
+    check(r.err.empty() && r.frames.size() > 1000, "downloadable from PSRAM meanwhile",
+          r.err.empty() ? fmt("%zu frames", r.frames.size()) : r.err);
+    rawRecBbResume();
+    rawRecStatus(st);
+    check(st.bbState == BB_ROLLING, "let roll on");
+    commonChecks();
+}
+
+/** Run until the black box rolls again (a save done, or given up). */
+static bool bbWaitRolling(double maxS) {
+    RawRecStatus st;
+    for (double until = tNow() + maxS; tNow() < until; runUntil(tNow() + 0.5)) {
+        rawRecStatus(st);
+        if (st.bbState == BB_ROLLING) return true;
+    }
+    return false;
+}
+static const char *BB_TMP_FILE = "/bb/blackbox.tmp";
+
+/**
+ * A black box saved while a drive is logged, on a full log space: the save
+ * made its room once, at its start (oldest drives first, and 32 KB to spare),
+ * and the drive log - writing meanwhile, up to 2 KB a second, through a save
+ * of a minute on the car's flash - took it back: the save's last sectors did
+ * not fit and the whole save was thrown away. Here the spare is used up as
+ * the save begins, as a long save's drive does by its end. The drive log
+ * leaves the save's room alone now (driveLogAuxOwe): it deletes its oldest
+ * drive for itself instead.
+ */
+static void scBlackBoxBesideDriveLog() {
+    std::string ids;
+    for (int i = 0; i < 24; i++) ids += (i ? "," : "") + std::to_string(0x0104 + i);
+    storedConfig(("{\"log_on\":true,\"log_hz\":20,\"log_ids\":[" + ids + "]}").c_str());
+    sim::psramBytes = 8u << 20;                     // the N16R8's: a black box of about 5 MB
+    s_bbStopAt = 1e9;
+    sim::speedOverride = [](double t) { return t < s_bbStopAt ? 40.0 : 0.0; };
+    simfs::logsBlank = false;                       // the log space in use for a while:
+    const std::string old = simfs::logKey("/log/00001.tlg");
+    simfs::files[old] = std::string("TLG1", 4) + std::string(4092, '\0');   // an older drive
+    boot();
+    runUntil(700);
+    rawRecTrigger(BBW_MANUAL);
+    runUntil(tNow() + 65);
+    RawRecStatus st;
+    rawRecStatus(st);
+    const uint32_t held = st.bbBytes;
+    check(st.bbState == BB_HELD && held > 2u << 20, "a black box of minutes held", fmt("%u KB", held / 1024));
+    LogFileInfo li[8];
+    const size_t drives = driveLogList(li, 8);
+    const int noSpace0 = simfs::noSpace;
+    s_bbStopAt = tNow();
+    for (double until = tNow() + 30; tNow() < until; runUntil(tNow() + 0.1)) {
+        rawRecStatus(st);
+        if (st.bbState == BB_SAVING) break;
+    }
+    check(st.bbState == BB_SAVING, "standing still: saving");
+    // The older drive grown until what is free is what the save has left to
+    // write, and 8 KB: the drive log's next writes take it.
+    const std::string tmpKey = simfs::logKey(BB_TMP_FILE);
+    const size_t left = held + 4096 - (simfs::files.count(tmpKey) ? simfs::files[tmpKey].size() : 0);
+    const long grow = (long)simfs::logsBytes - (long)(left + 8 * 1024) - (long)simfs::usedBytesOf("@logs");
+    if (grow > 0) simfs::files[old].append((size_t)grow, '\0');
+    check(bbWaitRolling(120), "the save finished");
+    rawRecStatus(st);
+    const std::string key = simfs::logKey(BB_FILE);
+    check(simfs::files.count(key) && simfs::files[key].size() == held + 4096,
+          "the whole black box saved, the drive log writing meanwhile",
+          fmt("%zu bytes of %u: %s", simfs::files.count(key) ? simfs::files[key].size() : 0, held + 4096, st.bbNote));
+    check(simfs::noSpace == noSpace0, "no write of it refused for want of space",
+          fmt("%d refused", simfs::noSpace - noSpace0));
+    check(!simfs::files.count(old) && driveLogList(li, 8) >= 1,
+          "the drive log made room for itself: its oldest drive went, the drive in hand stays",
+          fmt("%zu drives before, %zu after", drives, driveLogList(li, 8)));
+    commonChecks();
+}
+
+/**
+ * The saved black box downloaded from the portal (open) while a new one is
+ * saved: esp_littlefs neither deletes nor renames over an open file, so the
+ * new one could not take its place - it stayed blackbox.tmp, said "saved",
+ * and the next boot threw it away as a leftover. It takes the place once the
+ * download lets go now.
+ */
+static void scBlackBoxSavedWhileDownloading() {
+    sim::psramBytes = 4u << 20;
+    s_bbStopAt = 1e9;
+    sim::speedOverride = [](double t) { return t < s_bbStopAt ? 40.0 : 0.0; };
+    boot();
+    runUntil(60);
+    rawRecTrigger(BBW_MANUAL);
+    runUntil(130);
+    s_bbStopAt = tNow();
+    check(bbWaitRolling(60), "a first black box saved");
+    const std::string key = simfs::logKey(BB_FILE), tmp = simfs::logKey(BB_TMP_FILE);
+    const std::string first = simfs::files[key];
+    s_bbStopAt = 1e9;                               // driving on
+    runUntil(tNow() + 20);
+    simfs::held.insert(key);                        // the portal downloads the saved one
+    rawRecTrigger(BBW_MANUAL);
+    runUntil(tNow() + 70);
+    RawRecStatus st;
+    rawRecStatus(st);
+    const uint32_t held = st.bbBytes;
+    check(st.bbState == BB_HELD, "a second one held");
+    s_bbStopAt = tNow();
+    check(bbWaitRolling(60), "standing still: saved");
+    check(simfs::files[key] == first, "the one being downloaded left alone");
+    check(simfs::files.count(tmp) && simfs::files[tmp].size() == held + 4096,
+          "the new one complete beside it, waiting",
+          fmt("%zu bytes", simfs::files.count(tmp) ? simfs::files[tmp].size() : 0));
+    simfs::held.clear();                            // the download ends
+    runUntil(tNow() + 2);
+    check(simfs::files[key].size() == held + 4096 && !simfs::files.count(tmp),
+          "then it takes the old one's place", fmt("%zu bytes", simfs::files[key].size()));
+    rawRecStatus(st);
+    check(st.bbSavedBytes == held + 4096, "and the portal offers it", fmt("%u", st.bbSavedBytes));
+    commonChecks();
+}
+
+/** A recording's file as the black box writes it: a header that gives the
+ *  file's size, then @p pages of records (blank here). */
+static std::string bbFileImage(uint8_t mark, size_t pages) {
+    std::string f(4096 + 256 * pages, '\xFF');
+    std::memcpy(&f[0], "CANREC1\0", 8);
+    const uint32_t size = (uint32_t)f.size();
+    f[8] = 3; f[9] = 0; f[10] = 0; f[11] = 1;                    // version 3, 256-byte pages
+    f[12] = 0; f[13] = 0x10; f[14] = 0; f[15] = 0;               // data at 4096
+    for (int i = 0; i < 4; i++) f[16 + i] = (char)(size >> (8 * i));
+    f[4096] = (char)mark;                                         // which one it is
+    return f;
+}
+
+/**
+ * A boot finding blackbox.tmp beside blackbox.rec: a newer save that never
+ * took the older one's place (the older one was being downloaded, then the
+ * power went). Complete, it is the one kept; it used to be thrown away. Cut
+ * short beside a complete older one, the older one stays.
+ */
+static void scBlackBoxTidyAtBoot() {
+    sim::psramBytes = 4u << 20;
+    simfs::logsBlank = false;
+    const std::string key = simfs::logKey(BB_FILE), tmp = simfs::logKey(BB_TMP_FILE);
+    const std::string older = bbFileImage(0xE5, 8), newer = bbFileImage(0xE2, 12);
+    simfs::files[key] = older;
+    simfs::files[tmp] = newer;
+    boot();
+    runUntil(5);
+    check(simfs::files.count(key) && simfs::files[key] == newer && !simfs::files.count(tmp),
+          "the newer one, complete, kept in its place",
+          fmt("%zu bytes", simfs::files.count(key) ? simfs::files[key].size() : 0));
+    commonChecks();
+}
+
+static bool s_answered = false;
+static size_t s_bbFilesAtAnswer = 0;
+/**
+ * A restart from the portal (Reboot, Factory reset, Safe bus settings, a
+ * firmware update) with a black box held: the page is answered first, then
+ * the black box saved - up to ~5 MB, a minute on the flash - then the
+ * restart. Answered after, the page's 8 s wait ran out and it said "Failed"
+ * for a restart that still came (and a second press restarted it again).
+ */
+static void scRestartAnswersFirst() {
+    sim::psramBytes = 4u << 20;
+    sim::speedOverride = [](double) { return 40.0; };   // moving: held, not saved yet
+    boot();
+    sim::restartReturns = true;
+    runUntil(100);
+    rawRecTrigger(BBW_MANUAL);
+    runUntil(170);
+    RawRecStatus st;
+    rawRecStatus(st);
+    const uint32_t held = st.bbBytes;
+    check(st.bbState == BB_HELD, "a black box held");
+    masterPlannedRestart([]() {
+        s_answered = true;
+        s_bbFilesAtAnswer = simfs::files.count(simfs::logKey(BB_FILE)) +
+                            simfs::files.count(simfs::logKey(BB_TMP_FILE));
+    });
+    check(s_answered && s_bbFilesAtAnswer == 0, "the page answered before the black box was saved");
+    const std::string key = simfs::logKey(BB_FILE);
+    check(simfs::files.count(key) && simfs::files[key].size() == held + 4096, "then the black box saved",
+          fmt("%zu bytes", simfs::files.count(key) ? simfs::files[key].size() : 0));
+    check(sim::restarts == 1, "then the restart", fmt("%d", sim::restarts));
+    check(simBugs() == 0, "no misuse of the driver", fmt("%d", simBugs()));
 }
 
 static const Scenario SCENARIOS[] = {
@@ -6000,7 +6886,21 @@ static const Scenario SCENARIOS[] = {
     {"ecc_isr_capture", scEccIsrCapture, 0}, {"busoff_storm", scBusOffStorm, 0},
     {"busoff_guards_off", scBusOffGuardsOff, 0},
     {"comp_learn", scCompLearn, 0},
+    {"ssm_power_steer", scSsmPowerSteer, 0},
     {"comp_outputs", scCompOutputs, 0},
+    {"comp_dids", scCompDids, 0}, {"comp_did_read", scCompDidRead, 0}, {"comp_add", scCompAdd, 0},
+    {"comp_tool_hello", scCompToolHello, 0}, {"comp_learn_all", scCompLearnAll, 0},
+    {"psram_learner", scPsramLearner, 0}, {"psram_absent", scPsramAbsent, 0}, {"psram_json", scPsramJson, 0},
+    {"psram_too_small", scPsramTooSmall, 0}, {"psram_look_alikes", scPsramLookAlikes, 0},
+    {"learn_all_psram", scLearnAllPsram, 0}, {"learn_all_internal", scLearnAllInternal, 0},
+    {"learn_alias_order", scLearnAliasOrder, 0},
+    {"blackbox_rolls", scBlackBoxRolls, 0}, {"blackbox_record_history", scBlackBoxRecordHistory, 0},
+    {"blackbox_flash_full", scBlackBoxFlashFull, 0}, {"blackbox_event_saved", scBlackBoxEventSaved, 0},
+    {"blackbox_sleep_saves", scBlackBoxSleepSaves, 0}, {"blackbox_off", scBlackBoxOff, 0},
+    {"blackbox_no_room", scBlackBoxNoRoom, 0},
+    {"blackbox_beside_drive_log", scBlackBoxBesideDriveLog, 0},
+    {"blackbox_saved_while_downloading", scBlackBoxSavedWhileDownloading, 0},
+    {"blackbox_tidy_at_boot", scBlackBoxTidyAtBoot, 0}, {"restart_answers_first", scRestartAnswersFirst, 0},
     {"ssm_nrc12_batch1", scSsmNrc12Batch1, 0}, {"comp_scan_dedup", scCompScanDedup, 0},
     {"learn_guards_and_arb", scLearnGuardsAndArb, 0},
     {"auto_disable_unsupported", scAutoDisableUnsupported, 0},

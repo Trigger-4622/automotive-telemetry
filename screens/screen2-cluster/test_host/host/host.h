@@ -56,6 +56,7 @@ struct HeapReport {
     size_t baseline64;
 };
 HeapReport heapReport();
+extern size_t heapBudget;     /**< Simulated LVGL heap cap (defaults to LV_MEM_SIZE). */
 /** What one object and everything under it holds on the device. */
 size_t deviceBytes(struct _lv_obj_t *o);
 

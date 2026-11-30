@@ -4,6 +4,7 @@
     python test_host/run.py              # build, run every scenario
     python test_host/run.py auto guard   # just these
     python test_host/run.py auto -v      # one scenario, full firmware log
+    python test_host/run.py --psram      # every scenario on a module with 8 MB of PSRAM
 
 The firmware sources in src/ are compiled unmodified against the mocks in
 test_host/mocks (Arduino, FreeRTOS, TWAI, LittleFS, Wi-Fi) and linked with
@@ -25,7 +26,7 @@ BUILD = os.path.join(HERE, "build")
 EXE = os.path.join(BUILD, "sim.exe" if os.name == "nt" else "sim")
 
 SOURCES = [os.path.join(ROOT, "src", f) for f in ("main.cpp", "Ssm2.cpp", "Learner.cpp", "MasterConfig.cpp", "DiagCodes.cpp", "DriveLog.cpp",
-                                                   "FwUpdate.cpp", "RawRec.cpp", "Computers.cpp", "Biu.cpp")]
+                                                   "FwUpdate.cpp", "RawRec.cpp", "Computers.cpp", "Biu.cpp", "Mem.cpp")]
 SOURCES += sorted(glob.glob(os.path.join(HERE, "sim", "*.cpp")))
 SOURCES += sorted(glob.glob(os.path.join(HERE, "tests", "*.cpp")))
 
@@ -216,8 +217,12 @@ def run_canrec_unit():
 
 
 def main():
-    args = [a for a in sys.argv[1:] if a != "-v"]
+    args = [a for a in sys.argv[1:] if a not in ("-v", "--psram")]
     verbose = "-v" in sys.argv
+    # --psram: every scenario on a module with 8 MB of PSRAM (Mem.h; the sim's
+    # default is none). The psram_* scenarios set their own either way.
+    if "--psram" in sys.argv:
+        os.environ["SIM_PSRAM_KB"] = "8192"
     if args == ["portal_teach"]:                 # just the page's tests: no build needed
         name, code, out, dt = run_portal()
         print(f"\n=== {name} ({dt:.1f} s) ===\n{out.rstrip()}")

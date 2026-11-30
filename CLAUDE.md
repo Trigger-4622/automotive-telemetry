@@ -12,9 +12,10 @@ README.md for the layout. Three standalone PlatformIO projects:
 
 ```bash
 python scripts/test_all.py                    # everything: sync checks + the three harnesses
-python scripts/test_all.py sync master        # or any of: sync master screen1 screen2
+python scripts/test_all.py sync master        # or any of: sync master master-psram screen1 screen2
 python scripts/check_sync.py                  # just the copies-and-generated-files rules below
 python master/test_host/run.py [scenario] [-v]                 # master in a simulated car (device_config: every fixture)
+python master/test_host/run.py --psram                         # ...every scenario on a module with 8 MB of PSRAM
 python master/test_host/run.py portal_teach                    # the portal's teach-by-doing analysis, in Node
 python screens/screen1-round/test_host/run.py [scenario]       # screen renders -> test_host/shots/*.png
 python screens/screen1-round/test_host/run.py studio_page      # the studio page against the firmware, in Node
@@ -24,9 +25,11 @@ python master/test_qemu/run.py --replay drive.log [--settings cfg.json]   # ...f
 python master/test_qemu/run.py --replay d1.log --once --flash two.bin     # ...one drive, the car off; run d2.log on two.bin after: a power cycle between drives
 python master/test_qemu/run.py --ota                # ...a Wi-Fi firmware update, kept, a second one crashing, rolled back
 python master/test_qemu/run.py --settings cfg.json --upload   # ...the portal's settings upload at falling free heap, now and as it was
+python master/test_qemu/run.py --psram              # ...the PSRAM build on a machine with 8 MB of octal PSRAM
+python master/test_qemu/run.py --psram --blackbox   # ...the black box kept, the car stopping, saved through LittleFS
 python master/tools/build_portal.py           # after editing master/tools/portal_page.html or WebPortal.cpp.in
 python master/tools/known_catalogue.py        # after adding metric IDs to MasterPacket.h
-python master/tools/canrec.py canrec.bin [--events]   # a raw bus recording (portal Bus tab) -> candump log
+python master/tools/canrec.py canrec.bin [--events]   # a raw bus recording or a black box (portal Bus tab) -> candump log
 ```
 
 The harnesses are the only way to exercise the firmware's logic without
@@ -48,7 +51,7 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
    - the latter is shared, so the same file goes in both screens).
 2. `python scripts/test_all.py` must pass before you finish.
 3. Open a pull request and explain what changed and how it was tested. CI
-   (`.github/workflows/ci.yml`) runs `Tests - sync/master/screen1/screen2` and
+   (`.github/workflows/ci.yml`) runs `Tests - sync/master/master-psram/screen1/screen2` and
    `Build - <project>`; all must be green. Screen renders are attached to the
    run as artifacts - look at them after any UI change.
 4. Say plainly what still needs the hardware: nothing here can flash a board.
@@ -120,6 +123,18 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
 - LVGL heap is the real limit on the screens. The PC build is 64-bit, so the
   harness estimates device use from `-m32` struct sizes (`boot_all_screens`
   prints it). Check it after any UI addition; the cluster once overflowed.
+  A layout too big for it (`layout_too_big`, 2026-11-30): LVGL does not report
+  running out - the next widget comes back null and the display reboots into
+  the same layout for ever (a plain upload keeps it; only a USB erase got out).
+  `UIBuilder::begin` builds a screen only with room for its kind at its biggest
+  (`UIBuilder::screenRoom`, each board's own table: every kind at its most
+  cells, rows, traces, points and ticks plus a quarter, measured by
+  `screen_room`), the lamp strip and alert card after (`UI_AFTER_SCREENS`) and
+  2 KB (`UI_HEAP_MARGIN`); else it and the rest of the layout are left out - a
+  toast, the log, `/api/info` `screens_left_out` and the studio's device info
+  say so. The harness answers the guard (`uiLvglFreeFn`) with its device
+  estimate. A new kind of screen, or an option that makes one bigger: into
+  `addHeavyScreens` and its row of `screenRoom`.
 - LVGL 8 cannot zoom `ALPHA_8BIT` images (draws nothing); U+00B7 is not in the
   fonts (use U+2022).
 - ArduinoJson 7 takes a `const char[N]` for a string literal and keeps only
@@ -227,7 +242,21 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   with more than one disagreement in eleven is a rejection; a field worth more
   a step than a quarter of the movement asked and three of the value's own
   steps is not proposed, nor taken by "Listen now" (`tooCoarse`); a value with
-  no figure of its own in `NEEDS` must cover eight of its own steps; and a
+  no figure of its own in `NEEDS` must cover eight of its own steps; a field
+  is proposed for a value only once it has shown twelve different raw values
+  (`MIN_DISTINCT_RAW`; not for a gear, the lever, an SSM mode, a switch or a
+  position), never on bits another value's signal holds (`fieldClaimedByOther`),
+  and not for MAF, RPM, MAP or the battery where it read 0 above 1000 rpm (the
+  QEMU test's car steps through sixteen levels for the first: with eight it
+  learned nothing); readings of one quantity - the throttle and pedal
+  channels (OBD-II's and SSM2's accelerator opening), MAP absolute and
+  relative, the barometer both ways - are ranked (`ALIASES`: the throttle,
+  then the pedal, first): one waits, at most 60 s, while a higher one is still
+  being looked for and has no good field of its own elsewhere
+  (`aliasDefers`; with every value looked for at once SSM2's accelerator
+  opening took 0x232 from the throttle, which went on being requested -
+  `learn_alias_order`; on this car the throttle, 0x232 byte 5, and the pedal,
+  bytes 0-1, have fields of their own); and a
   rejected field may be proposed once more with a different scale
   (`Excl::strikes`) - "Request instead" still excludes it for good, and so do
   two rejections and a learned row switched off by hand, for every field that
@@ -256,7 +285,19 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   candidates that have been in it 20 s, have 150 samples against every value
   that moved, match none and are no value's best field - swapped out, not
   marked dead, so they come back later; discovery starts a row further on
-  each pass so no frame is always last in line.
+  each pass so no frame is always last in line. A candidate is verified only
+  when its agreements span `VERIFY_SPAN_MS` (30 s, the re-check's interval),
+  not just `verify_n` of them: a value asked fifteen times a second used to be
+  verified in two seconds, and with PSRAM's 400 fields engine speed was
+  verified on a look-alike (engine speed plus a 600 rpm wobble over 38 s, 43
+  agreements in 3 s - on the car, turbine speed equals engine speed while the
+  converter is locked; `psram_look_alikes`). `evict()` (a field that matches
+  none of the values that have moved, after 150 samples: dead until learning
+  starts over) runs only when the table is at least 90 % full - decided once a
+  pass, so a full table still sheds every failed field: with room to spare it
+  killed fields whose own value had not moved yet (after Forget, engine
+  speed's 0x231 for not following the throttle; `portal_actions`,
+  `clock_wrap`).
 - **Listen-only is NOT silent on this chip by itself.** Espressif erratum
   (ESP32/S2/S3/C3): a listen-only TWAI controller still sends ACTIVE error
   flags, and listen-only freezes its error counters, so one started with REC 0
@@ -328,7 +369,43 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   saves) has 12 KB (`SET_LOOP_TASK_STACK_SIZE`). Heap now, lowest and largest
   block: serial `[stats]` and `/api/live` (`heap`, `heap_min`, `heap_block`);
   the loop task's stack is in the `[ctrl ]` headroom figure. The sim's heap is
-  a constant 180 KB, so it cannot show exhaustion itself.
+  a constant 180 KB, so it cannot show exhaustion itself. Its LittleFS refuses
+  a write that does not fit the partition (`simfs::noSpace`, LFS_ERR_NOSPC)
+  and, as esp_littlefs does, a rename onto or from a file held open
+  (`simfs::held`) - the real file system's two ways of refusing a save.
+- **PSRAM** (`master/src/Mem.*`, 2026-11-29): the master builds with
+  `board_build.arduino.memory_type = qio_opi` (quad flash, octal PSRAM - the
+  N16R8 module, the cluster's setting). ESP-IDF sets the PSRAM up at boot and,
+  on a module without it, carries on (CONFIG_SPIRAM_IGNORE_NOTFOUND: the QEMU
+  run without PSRAM logs "PSRAM ID read error ... Bailing out" and runs on); a
+  module with QUAD PSRAM (N8R2, N16R2) runs without it here and wants
+  qio_qspi. The bootloader is byte-identical either way. Arduino's
+  `psramFound()` says true in this mode whether or not PSRAM was found: use
+  `memPsram()` (the heap holds some). With PSRAM, ESP-IDF puts every
+  allocation above 4 KB and Wi-Fi's buffers there by itself; on top of that
+  the learner's tables go there at their maximum (400 fields, 400 bits, each
+  with a slot for every value the pollers offer - 128 values, 48 switches -
+  1.9 MB, `learnerInPsram()`, `learnerPsramNeed()`; without, 20 values and 12
+  switches as before, sized to the internal heap less HEAP_RESERVE), the
+  black box takes the rest but 1 MB (about 5 MB on an N16R8 - see Codes,
+  ... below), and the big JSON documents - settings save, load
+  and upload (`Cfg.jsonAlloc` still overrides, for tests), the evidence log,
+  every portal page but the one-line errors - use `memJson()`, PSRAM first and
+  the internal heap when it is full or absent (`psram_json`,
+  `psram_too_small`). Nothing an interrupt, the TWAI driver or a stack uses
+  is there, nor the raw recorder's first ring (`memIntMalloc()`: a plain
+  malloc above 4 KB would go to PSRAM). The boot log says which ("boot: PSRAM 8191 KB" / "boot: no PSRAM
+  on this module"), serial `[stats]` adds "PSRAM: ... KB free of ...",
+  `/api/live` `psram` {size, free, min, block, learner}, the portal's Device
+  card shows both. QEMU `--psram` (2026-11-30, 300 s): PSRAM found, the
+  learner's 1830 KB and the 5328 KB black box in it, internal heap at the end
+  210 KB (lowest 202) against 77 (lowest 41) without; no panic, stacks as
+  before; the five values the test's car offers learned and verified with
+  PSRAM and without (`test_qemu/README.md`). The sim models
+  it (`sim::psramBytes`, SIM_PSRAM_KB, `run.py --psram`); every scenario
+  passes both ways - run both after touching the learner (`psram_*`). Not
+  tried on the board: which module it has (the boot line), the learner's CPU
+  with 400 fields.
 - **Static RAM is the learner's heap too** (2026-11-16: data + bss 84 KB, was
   123 KB; `pio run` prints it - check it after adding a table). Never keep a
   `static` copy of a table for a portal page or a task: read it a row at a
@@ -343,8 +420,9 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   61 KB of the heap and nothing here can measure them: each task's least
   headroom is in the serial log (`[stack]`, once a minute) and `/api/live`
   (`stacks`: [least left, size]) - a task started outside main.cpp reports in
-  with `masterWatchStack()` (`stack_watch`). Cut a stack only from the car's
-  figures.
+  with `masterWatchStack()` and needs its row in main.cpp's `s_tasks` (the
+  raw recorder had none until 2026-11-30; `stack_watch`). Cut a stack only
+  from the car's figures.
 - **Let errors pass** (`tx_passive`, default on; "passive transmit mode" in
   the code): the master never sends an error frame. A controller cannot stop
   signalling errors, or acknowledging, while it transmits (only listen-only
@@ -412,7 +490,15 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   when saved (a longer password used to be cut to 31 - not the one typed), a
   softAP that still fails comes up as `Telemetry-Master-Config`, open, and with
   `portal_on` false the BOOT button held 3 s switches the portal back on and
-  restarts (`portal_ap_safe`, `portal_rescue`). The master sends ESP-NOW from
+  restarts (`portal_ap_safe`, `portal_rescue`). Every restart the page asks
+  for (Reboot, Factory reset, Safe bus settings, a firmware update) goes
+  through `masterPlannedRestart()`: the page answered first, then
+  `masterBeforeRestart()` - a held black box saved, up to a minute - then the
+  restart; answered after, the page's 8 s wait said "Failed" for a restart that
+  still came (`restart_answers_first`; portal_tests.js checks no handler calls
+  `masterBeforeRestart()` itself). The page's settings Upload and its JSON
+  editor take only the master's own keys (`settingsFrom` in teach-core): a
+  display's layout used to be "saved" as nothing. The master sends ESP-NOW from
   its AP MAC with the portal up and from its station MAC without - a display's
   `master_mac` filter must follow. Screens: a channel, name or password the AP
   cannot take falls back to the built-in one (`config_ap_always_starts`).
@@ -435,6 +521,26 @@ moved was 0x432 byte 5, a value (61 or 64 at rest, 63 and 66 with each flash),
 whose bit 41 the page then offered as the right lamp; it flashed with either
 side. Extended identifiers are not in the teach's readings (but for the
 computers' rows, below) - not yet checked whether this bus has any.
+
+The bus map from the 2026-11-28 17:05 drive (9 minutes, to 48 km/h, every
+bit and byte checked against the ECU's OBD-II and SSM2 answers; the owner's
+config12): wheel speeds 0x334 four LE words × 0.05625 (FL FR RL RR, outer
+wheel faster in turns), yaw 0x331 bytes 2-3 signed × 0.27 °/s (r² 0.95 against
+the rear wheels' difference), lateral G 0x331 byte 6 signed × 0.0113 g, longitudinal
+G 0x333 byte 3 signed × −0.0083 g, gear in use 0x252 byte 1 high nibble (8 P, 7 R,
+0 N, 1-4 in D, matching turbine ÷ road speed), turbine RPM 0x253 bytes 0-1,
+lock-up 0x253 bit 38 (slip 0 when set), ATF temperature (likely) 0x253 byte 5
+(rises slowly; −40 assumed), fuel rate 0x451 bytes 0-1 × 0.00308 L/h (MAF ÷ 14.7
+with trims, r² 0.978; 0x705 bytes 3-4 is 5× it). Switches matched to the ECU's
+own bits: A/C request 0x291 bit 0 (it cycles with the evaporator thermostat),
+compressor 0x231 bit 56 (cut at full throttle), idle 0x235 bit 50 (inverted),
+power steering pressure 0x451 bit 49 (SSM2 0x62 bit 3, now `SW_PWR_STEER`),
+neutral 0x253 bit 28, brake 0x235 bit 51, stop lamp 0x333 bit 53, rear defogger
+0x351 bit 55, wiper 0x351 bit 47, blower 0x235 bit 56. Not on this bus: the
+indicators (no bit or byte flashes at a flasher's rhythm), radiator fan 2, and
+the body computer's live data - its block 21 30 did not change once in the
+drive (doors, lights, gears); the doors, lamps and indicators are on the
+125 kbit/s body bus behind it. 0x332, 0x352 and 0x452 never changed.
 
 Teach by doing (portal Signals tab; its analysis is the `teach-core` JS in
 `portal_page.html`, tested by `master/test_host/portal_tests.js`) finds a
@@ -499,7 +605,7 @@ before, once confirmed. The screens flash both arrows while `METRIC_ID_HAZARD`
 is on - following each side's own bit when it flashes, in step by themselves
 when it does not (`lamp_hazard_switch`).
 
-## Codes, oil change, G-meter, drive log, raw recording, body computer, timers, parking, car view, backlight
+## Codes, oil change, G-meter, drive log, raw recording, black box, body computer, timers, parking, car view, backlight
 
 - **Trouble codes** (`master/src/DiagCodes.*`): services 03/07/0A from the
   ECM (0x7E0) and TCM (0x7E1, through 0x7DF with flow control to 0x7E1 if it
@@ -547,12 +653,15 @@ when it does not (`lamp_hazard_switch`).
   interrupt off; `masterBusStall()` before each); drive logging is off while
   the recorder has the partition (`driveLogRelease`/`driveLogReclaim`; a boot
   then never mounts or formats it). Recording only programs 256-byte pages,
-  from a 12 KB ring, in its own task (started before `learnerBegin()`; ring
-  and the 224-entry index from the heap, 16 KB, only while it records):
-  records never cross a page, a sync record starts every 4 KB sector, a
-  frame is stored as the bytes that changed since its identifier's last (the
-  master's own too: 6.2 bytes a frame in the simulator, about 20 minutes of
-  this car's ~1,250 frames/s), the controller's drops and the ring's are
+  from a 12 KB ring in internal RAM, in its own task (started before
+  `learnerBegin()`; ring and the 224-entry index from the internal heap,
+  16 KB, only while it records - for good with a black box): records never
+  cross a page, a sync record starts every 4 KB sector and forgets the index
+  table (format version 3: each sector reads on its own), a frame is stored
+  as the bytes that changed since its identifier's last in that sector (the
+  master's own too: 6.55 bytes a frame in the simulator, 6.2 before the
+  sectors stood alone; about 20 minutes of this car's ~1,250 frames/s), the
+  controller's drops and the ring's are
   recorded where they happened, and so are the evidence log's events.
   Everything that comes over the line is in it, recognised or not (format
   version 2, `rawrec_everything`): every frame as the controller hands it
@@ -570,9 +679,62 @@ when it does not (`lamp_hazard_switch`).
   sleep or restart; a Save from the portal is made at once. The format is at
   the top of RawRec.h. Scenarios `rawrec_*`; run.py checks canrec.py against
   the firmware's own reading of `rawrec_roundtrip`'s and `rawrec_everything`'s
-  recordings, frame for frame; it reads versions 1 and 2. Not tried on the board: the frames a page program costs (the
+  recordings, frame for frame; it reads versions 1 to 3. Not tried on the board: the frames a page program costs (the
   simulator has no flash timing), the erase's minute, the download over the
   AP.
+- **Black box** (master, PSRAM; RawRec.*; portal Bus tab, Black box;
+  `/api/rawrec` `bb`, `/api/rawrec/bb`, `/bb/keep`, `/bb/resume`,
+  `/bb/saved`, `/bb/delete`; `bb_on`, `bb_events`): the raw recorder's
+  stream, always, kept in a ring in PSRAM - every record still lands first in
+  the 12 KB ring in internal RAM (written by the receive task in
+  microseconds, usable while the flash is written), and the recorder's task
+  moves each full page on into PSRAM (`movePages`). Sized at boot to the PSRAM
+  free less the learner's maximum and 1 MB, at most 6 MB (about 5.3 MB on an
+  N16R8, some 10 minutes of this car; 1.2 MB with 4 MB in the simulator).
+  The oldest goes a sector at a time; a reader starts at a sync clear of the
+  page being overwritten (`bbLoLocked`). While nothing happens the logs
+  partition is left alone (`blackbox_rolls`: not a byte written). An event -
+  `bb_events` 1 the check-engine light coming on (the codes task sees PID
+  01's lamp go 0 -> 1), 2 a trouble code the drive has not seen (not those of
+  its first read), 4 a bus-off (off by default: this car has them every
+  drive), each once a drive, or Keep on the portal - holds the ring and the
+  minute after (`BB_POST_MS`), then freezes it (nothing more placed) until
+  saved to /bb/blackbox.rec on the drive logs' own file system beside them
+  (`driveLogAux*`: room made oldest drive first, not counted in log_max_kb;
+  the previous one replaced; written as .tmp and renamed, a cut save kept):
+  when the car has stood still 5 s (`standing()`: the road speed), a sector a
+  step, or before a sleep or restart all at once (`rawRecBeforeSleep()` -
+  PSRAM does not outlast either); then it rolls again behind a session
+  record (`blackbox_event_saved`, `blackbox_sleep_saves`). With a raw
+  recording on the partition it cannot be saved there: held, said, and
+  downloadable until "Let it roll on" (`blackbox_no_room`). A recording armed
+  with `history` (the portal's tick box, on by default) starts at the black
+  box's oldest sync - written to the flash first, then the live stream, so a
+  power cut loses only what is not on the flash yet (`blackbox_record_history`);
+  without, at the sync of the sector in hand (up to 4 KB before the arming -
+  the partition's sectors stay the stream's). When the partition is full the
+  recording goes on in the black box (`RR_FULL`, "the recording goes on in
+  the black box") and `/api/rawrec/file` joins the two into one stream until
+  the stop (`blackbox_flash_full`). Frames are lost only where the flash is
+  erased (arming, a save while standing, the drive log, the settings): each
+  such moment is an E7 in the stream. The download from PSRAM is the
+  recording's format (`canrec.py` reads it); its oldest may go during a slow
+  download (it then ends early). `bb_on` off: no ring (`blackbox_off`). A save
+  owes the drive log its room (`driveLogAuxOwe`): a drive logged meanwhile
+  deletes its own oldest drives instead of taking it - it used to, and the
+  save's last sectors did not fit and the whole save was thrown away
+  (`blackbox_beside_drive_log`). esp_littlefs neither unlinks nor renames onto
+  or from an open file, so a save that finishes while the portal downloads the
+  previous one takes its place once the download lets go
+  (`blackbox_saved_while_downloading`), and a boot that finds blackbox.tmp
+  keeps it when it is whole (`blackbox_tidy_at_boot`; both used to lose the
+  newer one). The recorder's task has 6 KB of stack with a black box (it
+  saves through LittleFS), 4 KB without. QEMU `--psram --blackbox` (2026-11-30, 240 s): kept
+  at 60 s, held at 120 s with 597 KB (the test's car, about 1,000 frames a
+  second), saved - 601 KB - at 162 s, 7 s after the car stopped; the recorder
+  had 3,328 bytes of stack left after the save (about 1.3 KB with 4 KB). Not
+  tried on the board: the minutes this car's bus fills, the frames a save
+  while standing costs, the download over the AP.
 - **The car's computers** (master, `master/src/Computers.*`; portal Car
   tab, "The car's computers"; `/api/computers`, `/scan`, `/search?i=`).
   Nothing in it knows a computer, an address or a data layout in advance:
@@ -599,7 +761,27 @@ when it does not (`lamp_hazard_switch`).
   0x18DAF1xx are computers at 0x18DAxxF1 - `isoExchange()` takes IDs above
   0x7FF as 29-bit), then each one asked who it is: "01 00" (OBD-II), "AA"
   (SSM IDs), "1A 80" (KWP2000 identification), "22 F1 97" and "22 F1 87"
-  (UDS name, part number). About 22 s on the simulator, with the OBD-II
+  (UDS name, part number), "1A A0" (its name, as the scan tool asked the A/C
+  unit; the page shows JIS X 0201 katakana). A computer silent to "3E" is
+  asked the scan tool's own hello "22 F1 00" (a refusal counts:
+  `comp_tool_hello`, the car's 0x7DE). "Learn everything"
+  (`/api/computers/learn`, `comp_learn_all`): the scan, then every computer
+  but the emissions ones (answered "01 00", or 0x7E0-0x7E7: the pollers cover
+  them, and the TCM once set P1718) searched for blocks (21) and identifiers
+  (22) in turn; the page then reads all it found (blocks every 1 s,
+  identifiers every 2 s; the reads table holds 48, MAX_READS, the reader one
+  request each 100 ms, picking a row at a time - no copy on the codes task's
+  stack). "Find its identifiers" (`/api/computers/dids?i=`,
+  `comp_dids`): "22 hh00" for every hh, each four-byte answer a list of
+  hh01-hh20 whose last bit says "ask hh20" (OBD-II's PID 00 scheme), then each
+  identifier listed read once for its length - only 22 is sent. "Add this
+  computer" (`/api/computers/add?tx=&rx=`, `comp_add`): one that never answers
+  "3E" (the car's 0x7DE -> 0x764), asked who it is and searchable like the
+  rest, kept through the next scan; refused for 0x7DF, 0x7E8-0x7EF, a mixed
+  11/29-bit pair, an ID another module sends on, while moving. A reads row
+  may be an identifier (`"did"`, 11-bit computers only - `comp_did_read`):
+  "22 hhll", its first eight bytes the frame-table row COMP_DID_BASE
+  0x1F000000 | request ID & 0xFF << 16 | hhll ("0x750 22 4101"). About 22 s on the simulator, with the OBD-II
   poller keeping its turns. Search (one computer): "21 01" to "21 FE", each
   block that answers kept with its length; a refusal 11 or silence to the
   first three ends it (`comp_search`). Reads (`reads`: [{tx, rx, lid, ms}],
@@ -638,6 +820,29 @@ when it does not (`lamp_hazard_switch`).
   come from a raw recording while a dealer tool runs the body computer's
   "Function check" (Subaru's name for its active tests; the factory manual
   lists them as images only, no bytes - searched 2026-11-28).
+- **What the car's computers said to a scan tool** (raw recording
+  2026-11-28 21:07, the master listening only, KOEO): 0x750 -> 0x758 names
+  itself the air conditioner ("1A A0": ｴｱｺﾝ in half-width katakana), not the
+  body computer - the old BIU card's built-in blocks (0x30-0x61), settings
+  writes (3B 8A/8C) and output names were another car's: the unit answers
+  only 21 30 (static) and refused the rest with 0x12. That card is now "Talk
+  to one computer" (Biu.cpp, `biu_bm_legacy`): a computer the scan found or
+  typed IDs, who it is and 21 01-FE, Refresh with the changed bytes, the
+  output test (30 id 07 value, KOEO, given back) for an output it listed or
+  one typed, the console; no address, block, output or write built in (and
+  its extended session is never 10 02/10 85, the programming ones). The A/C
+  unit's live data is identifiers: "22 4100" to "22 41A0"
+  list 4101 4102 4110-4116 4118 4121-4123 4126 4131 4132 4134 4135 4150-4152
+  4161 4162 4164-4166 4170 4182 4192 4193 (the tool read only the lists);
+  "19 02" gave 96 02 / 96 08. 0x7DE -> 0x764 answers SSM "AA" (EA B2 04 FF 0B
+  24 88 00 07) and KWP "18 00 FF 00" (one code, C1 10 status F4), refuses 22
+  with 0x12 and answers every 0x7DF request "not supported" - the likeliest
+  body computer, not proven. 0x745 -> 0x746 refuses 22 with 0x11. No other
+  address answered (763 787 7B0 752 753 755 756 777 780 782 783 7D0 7D5 7E3
+  7E6 7E7 733 742 743 747 7A2, nor 0x750 with a Toyota-style address byte).
+  The tool's live body values came over another line (nothing on this bus
+  after 216 s): most likely the K-line, OBD pin 7, which the master cannot
+  hear. ECM and TCM: no codes, MIL off; the TCM answers OBD-II on 0x7E9.
 - **Firmware update over Wi-Fi** (master only, `master/src/FwUpdate.*`;
   portal Settings > Device, `/api/update`): the upload goes into the spare
   app slot (app0/app1; a USB upload always writes app0 and resets otadata to

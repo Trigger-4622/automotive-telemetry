@@ -43,6 +43,11 @@ static bool            s_own = false;      /**< On their own partition.         
 static volatile bool   s_off = false;
 
 static size_t   reserve()  { return s_own ? OWN_RESERVE : RESERVE; }
+/** What a black box's save still has to write (driveLogAuxOwe): a drive's own
+ *  writes leave it free. They used to take the room the save had made at its
+ *  start, and its last sectors did not fit - the whole save was thrown away
+ *  (`blackbox_beside_drive_log`). */
+static volatile size_t s_auxOwed = 0;
 /** @brief The space the logs may take: log_max_kb, and on the settings
  *         partition never more than they could before. */
 static uint32_t capBytes() {
@@ -104,7 +109,7 @@ static uint32_t logBytes(const std::vector<Entry> &v) {
  *        fit log_max_kb and the partition keeps its reserve.
  * @return false when even with every other file gone it would not fit.
  */
-static bool makeRoom(size_t more) {
+static bool makeRoom(size_t more, bool aux = false) {
     const uint32_t cap = capBytes();
     // Drives that would not delete: esp_littlefs will not unlink a file that
     // is open - one being downloaded from the portal. Passed over, or the
@@ -112,9 +117,9 @@ static bool makeRoom(size_t more) {
     std::vector<std::string> stuck;
     for (;;) {
         std::vector<Entry> v = scan();
-        const bool capOk  = logBytes(v) + more <= cap;
+        const bool capOk  = aux || logBytes(v) + more <= cap;   // a file beside them is not a drive
         const size_t used = s_fs->usedBytes(), total = s_fs->totalBytes();
-        const bool diskOk = used + more + reserve() <= total;
+        const bool diskOk = used + more + reserve() + (aux ? 0 : s_auxOwed) <= total;
         if (capOk && diskOk) return true;
         // The oldest that is not the drive being written.
         const Entry *victim = nullptr;
@@ -472,4 +477,47 @@ void driveLogReclaim() {
         }
     }
     xSemaphoreGive(s_mx);
+}
+
+/* ─────────────────────────── files beside the logs ─────────────────────── */
+
+bool driveLogAuxReady() { return s_mx && s_own && !s_off && s_fs == &s_logFs; }
+
+File driveLogAuxCreate(const char *path, size_t bytes) {
+    if (!driveLogAuxReady()) return File();
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    File f;
+    char dir[24];
+    strlcpy(dir, path, sizeof dir);
+    char *slash = strrchr(dir, '/');
+    if (slash && slash != dir) { *slash = '\0'; s_fs->mkdir(dir); }
+    if (!s_off && makeRoom(bytes, true)) f = s_fs->open(path, "w");
+    xSemaphoreGive(s_mx);
+    return f;
+}
+
+void driveLogAuxOwe(size_t bytes) { s_auxOwed = bytes; }
+
+bool driveLogAuxRemove(const char *path) {
+    if (!driveLogAuxReady() || !s_fs->exists(path)) return false;
+    masterBusStall();
+    return s_fs->remove(path);
+}
+
+bool driveLogAuxRename(const char *from, const char *to) {
+    if (!driveLogAuxReady() || !s_fs->exists(from)) return false;
+    masterBusStall();
+    return s_fs->rename(from, to);
+}
+
+size_t driveLogAuxSize(const char *path) {
+    if (!driveLogAuxReady() || !s_fs->exists(path)) return 0;
+    File f = s_fs->open(path, "r");
+    const size_t n = f ? f.size() : 0;
+    if (f) f.close();
+    return n;
+}
+
+File driveLogAuxOpen(const char *path) {
+    return driveLogAuxReady() ? s_fs->open(path, "r") : File();
 }

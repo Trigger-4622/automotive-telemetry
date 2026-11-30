@@ -55,10 +55,17 @@
 #if QEMU_UPLOAD && !QEMU_SETTINGS
 #error "QEMU_UPLOAD uploads the settings file: it needs QEMU_SETTINGS"
 #endif
+#ifndef QEMU_BB
+#define QEMU_BB 0                 /**< 1: the black box kept at 60 s ("Keep"), the car standing from
+                                       150 s - saved to the logs partition through LittleFS. */
+#endif
 
 #if QEMU_READERS
 #include "Learner.h"
 #include "MasterTelemetry.h"
+#endif
+#if QEMU_BB
+#include "RawRec.h"
 #endif
 
 /* ═══════════════════════════════ the car ═════════════════════════════════ */
@@ -66,22 +73,31 @@
 namespace {
 
 /** Values that hold a level for a few seconds, then step: what the learner
- *  fits on (steady samples at several levels, up and down). */
+ *  fits on (steady samples at several levels, up and down). Sixteen levels:
+ *  the learner proposes a field for a value only once it has shown twelve
+ *  different raw values (MIN_DISTINCT_RAW in Learner.cpp, 2026-11-28) - with
+ *  the eight this car had, nothing was ever learned. */
 struct Car {
     float rpm, speed, pedal, coolant;
 };
 
 Car carNow() {
-    static const float RPM[]   = {800, 1500, 2600, 3400, 2100, 1200, 3000, 900};
-    static const float SPEED[] = {0, 22, 47, 71, 38, 15, 60, 5};
-    static const float PEDAL[] = {0, 18, 42, 65, 30, 10, 55, 4};
+    static const float RPM[]   = {800, 1500, 2600, 3400, 2100, 1200, 3000, 900,
+                                  1800, 2900, 3700, 1300, 2400, 1000, 3200, 1650};
+    static const float SPEED[] = {0, 22, 47, 71, 38, 15, 60, 5, 30, 55, 80, 12, 44, 8, 66, 26};
+    static const float PEDAL[] = {0, 18, 42, 65, 30, 10, 55, 4, 24, 48, 72, 8, 36, 6, 60, 20};
+    static constexpr size_t LEVELS = sizeof(RPM) / sizeof(RPM[0]);
+    static_assert(sizeof(SPEED) == sizeof(RPM) && sizeof(PEDAL) == sizeof(RPM), "one level of each");
     const uint64_t ms = (uint64_t)(esp_timer_get_time() / 1000);
-    const size_t step = (size_t)((ms / 4000) % 8);
+    const size_t step = (size_t)((ms / 4000) % LEVELS);
     Car c;
     c.rpm     = RPM[step];
     c.speed   = SPEED[step];
     c.pedal   = PEDAL[step];
     c.coolant = 20.0f + (float)((ms / 3000) % 70);          // warms up, a degree every 3 s
+#if QEMU_BB
+    if (ms > 150000) { c.rpm = 800; c.speed = 0; c.pedal = 0; }   // stopped: a held black box is saved
+#endif
     return c;
 }
 
@@ -829,6 +845,10 @@ void __wrap__ZN9WebPortal4loopEv(void *) {
 #if QEMU_UPLOAD
     static bool uploaded = false;                   // once the learner has sized, the car running a while
     if (!uploaded && millis() > 45000) { uploaded = true; uploadMeasure(); }
+#endif
+#if QEMU_BB
+    static bool kept = false;                       // "Keep" on the portal's Bus tab
+    if (!kept && millis() > 60000) { kept = true; rawRecTrigger(BBW_MANUAL); }
 #endif
     // The indicators as the screens see them: count every change of each.
     static float lastTurn[2] = {NAN, NAN};

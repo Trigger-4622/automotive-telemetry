@@ -26,6 +26,7 @@ struct EcuConfig {
     int      ssmMaxAddrs     = 0;      ///< More addresses than this: NRC 0x31/ssmSizeNrc (0 = no limit).
     uint8_t  ssmSizeNrc      = 0x31;   ///< NRC returned when n > ssmMaxAddrs (0x12 on 2009 Legacy).
     bool     ssmPartialCaps  = false;  ///< Use 2009 Legacy partial capability bitmap (0x113 unsupported).
+    bool     psSwitch        = false;  ///< Power steering pressure switch (SSM2 0x62 bit 3): on at full lock.
     bool     skipTesterPresent = false;///< ECM/TCM ignore 3E 00 (must be found via 01 00).
     bool     dfco705         = false;  ///< 0x705 B3-B4 drops to raw 0 during high-RPM DFCO coast.
     uint8_t  ssmStmin        = 0;      ///< STmin in the ECU's flow control.
@@ -93,6 +94,12 @@ struct BusFaults {
      *  that the learner never drops them as useless, never close enough to be
      *  a match - a bus full of such frames fills the learner's field table. */
     bool     extraEngine = false;
+    /** More identifiers (0x600 + k, 20 Hz each), each carrying a value of its
+     *  own in bytes 2-3, little-endian: 110 to 490 in steps of 10, up and down,
+     *  a level every 1.3 to 4 s at its own pace and phase - unrelated to the
+     *  others and to the car. sim::valueOf(k) is what an ECU would answer for
+     *  it (learn_all_*). */
+    int      valueIds = 0;
     int      burstFramesPerMs = 0;     ///< Flood: this many extra frames every ms.
     /**
      * A marginal link: the master's controller misreads this fraction of the
@@ -172,6 +179,12 @@ struct BusFaults {
 extern EcuConfig ecu;
 extern BusFaults faults;
 extern uint32_t  heapFree;             ///< What ESP.getFreeHeap() reports.
+/** PSRAM on the module, bytes (0 = none, the default; SIM_PSRAM_KB in the
+ *  environment sets it for a whole run - run.py --psram). */
+extern uint32_t  psramBytes;
+/** PSRAM in use now, at most since boot, and the blocks in it. */
+extern uint32_t  psramUsed, psramPeak;
+extern size_t    psramBlocks;
 /** Every task the firmware created, in order (xTaskCreatePinnedToCore). */
 extern std::vector<std::string> tasksCreated;
 
@@ -337,6 +350,16 @@ struct OthersSim {
     bool     battRamp = false;
     int      actuated = 0;
     bool     defogOn = false;
+    /** 0x750 answers identifiers as the car's A/C unit answered a scan tool
+     *  (2026-11-28 21:07): "22 0000" 00 01 00 00, the lists 22 4100-41A0 (30
+     *  identifiers), each listed one read; 4101 is @ref acBlower. */
+    bool     acDids = false;
+    uint8_t  acBlower = 0;
+    /** A computer at 0x7DE -> 0x764 that never answers "3E" (the scan cannot
+     *  find it): SSM "AA" as the car's did, block 21 10 with the doors
+     *  (driver bit 0), every other request refused with 0x12. */
+    bool     hidden7DE = false;
+    bool     quiet7DE = false;   ///< ...and silent to 22 as well (only a hand-added one is asked).
     std::vector<std::pair<uint8_t, uint8_t>> ioAsked;   ///< (id, control parameter) of each 0x30
     /** Every single-frame request they were sent: request ID << 8 | service. */
     std::vector<uint64_t> asked;
@@ -350,6 +373,8 @@ extern double (*rpmOverride)(double t);
 
 /** Seconds since the simulation began (the clock may not start at 0). */
 double elapsedS();
+/** The value faults.valueIds frame @p k carries now (see BusFaults). */
+double valueOf(int k);
 
 /** The car's true values right now (what the gauges should show). */
 struct Truth { double rpm, speed, throttle, coolant, gear; bool brake, lights; };

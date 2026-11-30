@@ -57,6 +57,12 @@ struct LearnView {
 
 /** @brief Allocate the tables and start the learner task. */
 void learnerBegin();
+/** @brief True when the learner's tables are in PSRAM (sized to their maximum). */
+bool learnerInPsram();
+/** @brief The PSRAM the learner takes at its maximum (every value at once,
+ *         400 fields, 400 bits): what anything sized from PSRAM before
+ *         learnerBegin() - the black box - leaves it. */
+size_t learnerPsramNeed();
 
 /**
  * @brief A requested value just arrived. Called from publishMetric() for

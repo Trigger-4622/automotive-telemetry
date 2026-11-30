@@ -415,10 +415,15 @@ public:
      *  for trouble codes alongside ECM and TCM (false = only on "Scan all ECUs"). */
     bool     dtcAllEcus  = false;
     /** Data blocks of the car's computers read into the frame table
-     *  (Computers.h): "21 <lid>" to tx, answered on rx, every ms. Empty =
+     *  (Computers.h): "21 <lid>" (or "22 <did>") to tx, answered on rx, every ms. Empty =
      *  none read. IDs above 0x7FF are 29-bit. At most MAX_READS. */
-    struct RtRead { uint32_t tx = 0, rx = 0; uint8_t lid = 0; uint16_t ms = 500; };
-    static constexpr size_t MAX_READS = 16;
+    struct RtRead {
+        uint32_t tx = 0, rx = 0;
+        uint8_t  lid = 0;
+        uint16_t did = 0;    /**< Not 0: "22 did" (an identifier, 11-bit computers only), not "21 lid". */
+        uint16_t ms = 500;
+    };
+    static constexpr size_t MAX_READS = 48;
     std::vector<RtRead> reads;
     uint32_t oilEveryKm  = 7500;   /**< Oil change interval [km].           */
     /** Odometer at the last oil change [km]; -1 = not set: no reminder. */
@@ -429,6 +434,12 @@ public:
                                         their own partition, 1200 at most on the
                                         settings partition (older table).      */
     std::vector<uint16_t> logIds;  /**< Recorded metrics, in column order.  */
+    /** The black box (RawRec.h): the bus's last minutes in PSRAM. Read at
+     *  boot (the ring is taken then). */
+    bool     bbOn        = true;
+    /** What holds it by itself (RawRecBbWhy, each once a drive): 1 the
+     *  check-engine light coming on, 2 a new trouble code, 4 a bus-off. */
+    uint8_t  bbEvents    = 3;
     /** @brief What a drive log records out of the box: enough to compare
      *         SI-Drive modes (boost against its target, load, timing). */
     static void defaultLogIds(std::vector<uint16_t> &ids);

@@ -623,6 +623,7 @@ void ConfigManager::setupRoutes() {
         doc["psram_free"]      = psramFreeBytes();
         doc["psram_img_cache"] = psramAssetCacheBytes();
         doc["active_theme"]    = Themes.active().id;
+        if (_screensLeftOut) doc["screens_left_out"] = _screensLeftOut;   // the layout's, no room
         String out;
         serializeJson(doc, out);
         _server.send(200, "application/json", out);

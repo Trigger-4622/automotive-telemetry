@@ -53,6 +53,9 @@
  */
 class ConfigManager {
 public:
+    /** @brief The UI's count of the layout's screens it had no room for
+     *         (UIBuilder::begin): /api/info says it to the studio. */
+    void setScreensLeftOut(size_t n) { _screensLeftOut = n; }
     /**
      * @brief Mount LittleFS and load (or create) `/layout.json`.
      *
@@ -250,6 +253,7 @@ public:
     /** @} */
 
 private:
+    size_t _screensLeftOut = 0;      /**< setScreensLeftOut().               */
     /** A backlight percentage, 2-100: never quite off (the screen is how the
      *  settings are reached), never more than full. */
     static int pctOf(int v) { return v < 2 ? 2 : v > 100 ? 100 : v; }

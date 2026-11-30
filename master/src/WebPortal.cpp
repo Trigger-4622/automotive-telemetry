@@ -25,6 +25,7 @@
 #include "Computers.h"
 #include "Learner.h"
 #include "MasterConfig.h"
+#include "Mem.h"
 #include "MasterTelemetry.h"
 #include "Ssm2.h"
 
@@ -277,6 +278,15 @@ details summary{cursor:pointer;color:var(--muted);font-size:13px;margin-top:10px
    bus-off and sleep. Clear it before a test drive, read it after.</p>
   <p class="say" id="evSay"></p>
   <div class="wrap"><table><thead><tr><th>Uptime</th><th>Event</th><th>Detail</th><th>Master was</th></tr></thead><tbody id="evTab"></tbody></table></div></div>
+ <div class="card" id="bbCard" hidden><h2>Black box <small id="bbSub"></small></h2>
+  <p class="say" style="margin:0 0 8px">The bus's last minutes, kept in the master's PSRAM all the time: every frame, error and event,
+   as a raw recording has them. Nothing goes to the flash while nothing happens. When something does - the check-engine light coming
+   on, a new trouble code (each once a drive: Settings › Advanced › Black box), or <b>Keep</b> here - it keeps the minutes before and
+   the minute after, and saves them beside the drive logs the next time the car stands still, or before the master sleeps; then it
+   rolls on. A raw recording can start with its minutes.</p>
+  <div class="bar" id="bbBarBox" hidden><i id="bbBar" style="width:0"></i></div>
+  <p class="say" id="bbSay" style="margin:8px 0"></p>
+  <div class="row" id="bbBtns"></div></div>
  <div class="card"><h2>Raw recording <small id="rrSub"></small></h2>
   <p class="say" style="margin:0 0 8px">Every frame on the bus, and the master's own requests, to the 8 MB log space: a recording for
    analysis off the car (<b>canrec.py</b>, in the firmware's tools folder, turns the download into a candump log). Starting it
@@ -299,65 +309,49 @@ details summary{cursor:pointer;color:var(--muted);font-size:13px;margin-top:10px
   <div class="wrap"><table><thead><tr><th>Code</th><th>Meaning</th><th>Computer</th><th>Kind</th><th></th></tr></thead><tbody id="dcTab"></tbody></table></div>
   <p class="say" id="dcSay" style="margin:8px 0 0"></p>
   <div id="carDtc" style="margin-top:8px"></div></div>
- <div class="card"><h2>Body Integrated Unit (BIU · BM Legacy &amp; CVT) <small id="biuSub"></small>
-   <button class="b p" id="biuBtn" style="margin-left:auto" onclick="biuProbe()">Connect &amp; read</button>
-   <button class="b" id="biuRefBtn" onclick="biuRefresh()">Refresh</button></h2>
-  <p class="say" style="margin:0 0 8px">Direct ISO-TP communication with the 5th-gen Legacy BM BIU (<b>0x750 → 0x758</b>) and Lineartronic CVT gateway: live voltages, ambient &amp; CVTF temperatures, body switches, KOEO comfort customization (<b>3B 8A / 3B 8C</b>), bounded momentary output check (<b>30</b>), and interactive command console.</p>
+ <div class="card"><h2>Talk to one computer <small id="biuSub"></small></h2>
+  <p class="say" style="margin:0 0 8px">Pick a computer <b>Find them</b> found (or added), or type its two IDs. <b>Read its blocks</b>
+   asks it who it is and for every data block it has (21 01 to 21 FE); <b>Refresh</b> reads them again with the changed bytes
+   marked. Nothing here knows a computer, a block or an output in advance: what it offers is what the computer answered.
+   On this car 0x750 → 0x758 is the air conditioner (it calls itself ｴｱｺﾝ).</p>
+  <div class="row" style="gap:6px;margin-bottom:6px">
+   <select id="biuTarget" onchange="biuPickTarget()" style="flex:1;min-width:180px"></select>
+   <input id="biuTx" class="mono" placeholder="request ID" style="width:90px" title="request ID">
+   <input id="biuRx" class="mono" placeholder="reply ID" style="width:90px" title="reply ID">
+   <button class="b p" id="biuBtn" onclick="biuProbe()">Read its blocks</button>
+   <button class="b" id="biuRefBtn" onclick="biuRefresh()">Refresh</button></div>
   <div class="bar" id="biuBarBox" hidden><i id="biuBar" style="width:0"></i></div>
   <p class="say" id="biuSay" style="margin:6px 0"></p>
-  <div id="biuDec"></div>
-  <div id="biuCust"></div>
-  <div class="grp" style="margin-top:14px">Momentary output test (KOEO · auto-releases)</div>
+  <div id="biuBlocks"></div>
+  <div class="grp" style="margin-top:14px">Output test (engine off, ignition on, standing · gives itself back)</div>
+  <p class="say" style="margin:0 0 6px">The outputs on offer are the ones this computer listed itself (<b>Find its outputs</b>
+   above); any other can be typed. Sends 30 &lt;id&gt; 07 &lt;value&gt;, then 30 &lt;id&gt; 00 when the time is up.</p>
   <div class="row" style="gap:6px;align-items:center">
-   <select id="biuOutId" style="min-width:170px">
-    <option value="0x01">0x01 · Door lock actuator</option>
-    <option value="0x02">0x02 · Hazard / horn chirp</option>
-    <option value="0x10">0x10 · Rear defogger relay</option>
-    <option value="0x11">0x11 · Wiper deicer relay</option>
-    <option value="0x20">0x20 · Room lamp output</option>
-   </select>
-   <select id="biuOutVal"><option value="0x01">ON (0x01)</option><option value="0x00">OFF (0x00)</option></select>
+   <select id="biuOutPick" onchange="if(this.value)$('#biuOutId').value=this.value" style="min-width:150px"></select>
+   <input id="biuOutId" class="mono" placeholder="output, e.g. 0x10" style="width:110px">
+   <input id="biuOutVal" class="mono" value="0x01" style="width:70px" title="value">
    <select id="biuOutMs"><option value="1500">1.5 s</option><option value="2500" selected>2.5 s</option><option value="4000">4.0 s</option></select>
    <button class="b" onclick="biuActuate()">Test output</button>
    <button class="b d" id="biuStopBtn" hidden onclick="post('/api/biu/stop','Stopped',pollBiu)">Stop now</button>
   </div>
   <p class="say" id="biuWriteSay" style="margin:6px 0 0"></p>
-  <div class="grp" style="margin-top:14px">BIU data blocks (changed bytes highlighted)</div>
-  <div id="biuBlocks"></div>
-  <div class="grp" style="margin-top:14px">Send &amp; receive ISO-TP command</div>
+  <div class="grp" style="margin-top:14px">Send a request</div>
   <div class="row" style="gap:6px;margin-bottom:6px">
-   <select id="biuTarget" onchange="biuPickTarget()">
-    <option value="0x750,0x758">BIU (0x750 → 0x758)</option>
-    <option value="0x7E1,0x7E9">CVT / TCM (0x7E1 → 0x7E9)</option>
-    <option value="0x7B0,0x7B8">ABS / VDC (0x7B0 → 0x7B8)</option>
-    <option value="0x746,0x74E">EPS (0x746 → 0x74E)</option>
-    <option value="0x7C0,0x7C8">Cluster (0x7C0 → 0x7C8)</option>
-    <option value="0x7C4,0x7CC">Climate A/C (0x7C4 → 0x7CC)</option>
-    <option value="0x7E0,0x7E8">Engine ECM (0x7E0 → 0x7E8)</option>
-   </select>
    <select id="biuPreset" onchange="biuPickPreset()" style="flex:1;min-width:180px">
-    <option value="">Quick command preset…</option>
-    <option value="0x750,0x758,3E 00">BIU · 3E 00 TesterPresent</option>
-    <option value="0x750,0x758,1A 80">BIU · 1A 80 KWP Part ID</option>
-    <option value="0x750,0x758,21 30">BIU · 21 30 BM Status Block</option>
-    <option value="0x750,0x758,21 40">BIU · 21 40 Voltages &amp; Ambient Temp</option>
-    <option value="0x750,0x758,21 41">BIU · 21 41 Gateway &amp; CVT Selector</option>
-    <option value="0x750,0x758,21 50">BIU · 21 50 Switches &amp; Lamps</option>
-    <option value="0x750,0x758,21 51">BIU · 21 51 Lighting Switches</option>
-    <option value="0x750,0x758,21 52">BIU · 21 52 Room Lamp &amp; Temp Offset</option>
-    <option value="0x750,0x758,21 53">BIU · 21 53 Car Comfort Options</option>
-    <option value="0x750,0x758,18 00 FF 00">BIU · 18 00 FF 00 Read KWP DTCs</option>
-    <option value="0x7E1,0x7E9,22 10 17">CVT · 22 10 17 Lineartronic CVTF Temp</option>
-    <option value="0x7E1,0x7E9,22 F1 87">CVT · 22 F1 87 TCM Part Number</option>
-    <option value="0x7E1,0x7E9,19 02 FF">CVT · 19 02 FF Read UDS DTCs</option>
-    <option value="0x7B0,0x7B8,19 02 FF">VDC · 19 02 FF Read UDS DTCs</option>
-    <option value="0x7B0,0x7B8,1A 80">VDC · 1A 80 KWP Part ID</option>
+    <option value="">A question to ask…</option>
+    <option value="3E 00">3E 00 · are you there</option>
+    <option value="22 F1 00">22 F1 00 · the scan tool's hello</option>
+    <option value="1A 80">1A 80 · identification (KWP2000)</option>
+    <option value="1A A0">1A A0 · its name (as the tool asked)</option>
+    <option value="22 F1 87">22 F1 87 · part number (UDS)</option>
+    <option value="22 F1 97">22 F1 97 · system name (UDS)</option>
+    <option value="AA">AA · Subaru SSM IDs</option>
+    <option value="18 00 FF 00">18 00 FF 00 · its trouble codes (KWP2000)</option>
+    <option value="19 02 FF">19 02 FF · its trouble codes (UDS)</option>
    </select>
   </div>
   <div class="row" style="gap:6px">
-   <input id="biuTx" class="mono" value="0x750" style="width:76px" title="TX CAN ID">
-   <input id="biuRx" class="mono" value="0x758" style="width:76px" title="RX CAN ID">
-   <input id="biuHex" class="mono" value="21 30" placeholder="Hex bytes, e.g. 21 30" style="flex:1;min-width:140px">
+   <input id="biuHex" class="mono" placeholder="Hex bytes, e.g. 21 30" style="flex:1;min-width:140px">
    <button class="b p" onclick="biuSend()">Send</button>
   </div>
   <div id="biuCmdRes" style="margin-top:8px"></div></div>
@@ -375,15 +369,23 @@ details summary{cursor:pointer;color:var(--muted);font-size:13px;margin-top:10px
    <div id="lgIds" class="row" style="margin-top:8px"></div>
    <div class="row" style="margin-top:8px"><select id="lgAdd" style="flex:1;min-width:180px"></select><button class="b" onclick="logAdd()">Add</button></div></div></div>
  <div class="card"><h2>The car's computers <small id="ccSub"></small>
-   <button class="b" id="ccBtn" style="margin-left:auto" onclick="compScan()">Find them</button></h2>
+   <button class="b p" id="ccLearnBtn" style="margin-left:auto" onclick="compLearn()" title="Find them, then ask each one for its blocks and identifiers, then read all it has">Learn everything</button>
+   <button class="b" id="ccBtn" onclick="compScan()">Find them</button></h2>
   <p class="say" style="margin:0 0 8px">Every computer on this bus that answers a diagnostic request, wherever it is and whatever it
    speaks - the engine and the transmission, and the others (on this car the body computer, the ABS/VDC, the meter...). Standing,
    ignition on, <b>Find them</b> asks every address from 0x700 to 0x7F7 "are you there" (3E) - not the ones the car's modules send on -
    and every 29-bit computer at once, takes each answer from wherever it comes, then asks each computer who it is (OBD-II, SSM,
-   KWP2000, UDS). <b>Find its data</b> asks a computer for every data block it has (21 01 to 21 FE). Only reads: nothing in a
-   computer changes. Half a minute or so each, with the OBD-II requests going ahead.</p>
+   KWP2000, UDS); a computer silent to "are you there" is asked the scan tool's own hello (22 F1 00). <b>Learn everything</b>
+   does it all: finds them, asks each one (but the engine and gearbox computers, which the OBD-II and SSM requests cover)
+   for every block and identifier it has, and reads them all into the frame table. <b>Find its data</b> asks a computer for every data block it has (21 01 to 21 FE), <b>Find its identifiers</b>
+   for the lists of identifiers it reads out (22 xx00, then each one listed). A computer that does not answer "are you there"
+   can be added by its two IDs. Only reads: nothing in a computer changes. Half a minute or so each, with the OBD-II requests
+   going ahead.</p>
   <div class="bar" id="ccBarBox" hidden><i id="ccBar" style="width:0"></i></div>
   <div id="ccList"></div>
+  <div class="row" style="margin-top:8px"><input id="ccAddTx" placeholder="request ID, e.g. 0x7DE" style="flex:1;min-width:120px">
+   <input id="ccAddRx" placeholder="reply ID, e.g. 0x764" style="flex:1;min-width:120px">
+   <button class="b" onclick="compAdd()">Add this computer</button></div>
   <p class="say" id="ccSay" style="margin:8px 0 0"></p>
   <div class="grp" style="margin-top:16px">Read into the frame table</div>
   <div id="ccRead"></div></div>
@@ -456,16 +458,18 @@ details summary{cursor:pointer;color:var(--muted);font-size:13px;margin-top:10px
 <div id="toast"></div>
 <script>
 'use strict';
-const META={257:["MIL lamp", "", "Status & switches", 0],259:["Fuel system status", "", "Status & switches", 0],260:["Engine load", "%", "Engine", 1],261:["Coolant", "°C", "Temperatures", 0],262:["STFT B1", "%", "Fuel & mixture", 1],263:["LTFT B1", "%", "Fuel & mixture", 1],264:["STFT B2", "%", "Fuel & mixture", 1],265:["LTFT B2", "%", "Fuel & mixture", 1],266:["Fuel press", "kPa", "Fuel & mixture", 0],267:["MAP", "kPa", "Engine", 0],268:["RPM", "rpm", "Engine", 0],269:["Speed", "km/h", "Driving", 0],270:["Timing", "°", "Engine", 1],271:["IAT", "°C", "Temperatures", 0],272:["MAF", "g/s", "Engine", 1],273:["Throttle", "%", "Engine", 1],276:["O2 B1S1", "V", "Fuel & mixture", 2],277:["O2 B1S2", "V", "Fuel & mixture", 2],280:["O2 B2S1", "V", "Fuel & mixture", 2],281:["O2 B2S2", "V", "Fuel & mixture", 2],287:["Run time", "s", "Driving", 0],289:["Dist MIL", "km", "Driving", 0],290:["Fuel rail (vac)", "kPa", "Fuel & mixture", 0],291:["Fuel rail gauge", "kPa", "Fuel & mixture", 0],292:["WB B1S1", "λ", "Fuel & mixture", 3],296:["WB B2S1", "λ", "Fuel & mixture", 3],300:["EGR cmd", "%", "Fuel & mixture", 1],301:["EGR error", "%", "Fuel & mixture", 1],302:["Evap purge", "%", "Fuel & mixture", 1],303:["Fuel level", "%", "Fuel & mixture", 1],304:["Warm-ups", "", "Driving", 0],305:["Dist cleared", "km", "Driving", 0],306:["Evap vapor", "Pa", "Fuel & mixture", 0],307:["Barometric", "kPa", "Engine", 0],308:["WB B1S1 λ (I)", "λ", "Fuel & mixture", 3],312:["WB B2S1 λ (I)", "λ", "Fuel & mixture", 3],316:["Cat temp", "°C", "Temperatures", 0],317:["Cat temp B2S1", "°C", "Temperatures", 0],318:["Cat temp B1S2", "°C", "Temperatures", 0],319:["Cat temp B2S2", "°C", "Temperatures", 0],322:["Battery", "V", "Electrical", 2],323:["Abs load", "%", "Engine", 1],324:["Cmd", "λ", "Engine", 3],325:["Rel throttle", "%", "Engine", 1],326:["Ambient", "°C", "Temperatures", 0],327:["Abs throttle B", "%", "Engine", 1],328:["Throttle C", "%", "Engine", 1],329:["Pedal D", "%", "Engine", 1],330:["Pedal E", "%", "Engine", 1],331:["Pedal F", "%", "Engine", 1],332:["Cmd throttle", "%", "Engine", 1],333:["Time MIL on", "min", "Driving", 0],334:["Time since clear", "min", "Driving", 0],337:["Fuel type", "", "Status & switches", 0],338:["Ethanol", "%", "Fuel & mixture", 1],339:["Evap abs", "kPa", "Fuel & mixture", 0],345:["Fuel rail abs", "kPa", "Fuel & mixture", 0],346:["Relative pedal", "%", "Engine", 1],347:["Hybrid SOC", "%", "Engine", 1],348:["Oil temp", "°C", "Temperatures", 0],349:["Injection timing", "°", "Fuel & mixture", 1],350:["Fuel rate", "L/h", "Fuel & mixture", 1],353:["Demand torque", "%", "Engine", 1],354:["Actual torque", "%", "Engine", 1],355:["Reference torque", "Nm", "Engine", 0],422:["Odometer", "km", "Driving", 0],769:["DTC count", "", "Status & switches", 0],788:["O2 B1S1 trim", "%", "Fuel & mixture", 1],789:["O2 B1S2 trim", "%", "Fuel & mixture", 1],792:["O2 B2S1 trim", "%", "Fuel & mixture", 1],793:["O2 B2S2 trim", "%", "Fuel & mixture", 1],804:["WB B1S1", "V", "Fuel & mixture", 2],808:["WB B2S1", "V", "Fuel & mixture", 2],820:["WB B1S1", "mA", "Fuel & mixture", 1],824:["WB B2S1", "mA", "Fuel & mixture", 1],1024:["Trouble codes", "", "Status & switches", 0],1025:["Trouble code 1", "", "Status & switches", 0],1026:["Trouble code 2", "", "Status & switches", 0],1027:["Trouble code 3", "", "Status & switches", 0],1028:["Trouble code 4", "", "Status & switches", 0],1029:["Trouble code 5", "", "Status & switches", 0],1030:["Trouble code 6", "", "Status & switches", 0],1031:["Trouble code 7", "", "Status & switches", 0],1032:["Trouble code 8", "", "Status & switches", 0],4097:["Boost", "bar", "Engine", 2],4098:["AFR", "AFR", "Fuel & mixture", 1],4099:["Oil press", "bar", "Engine", 2],4100:["EGT", "°C", "Temperatures", 0],4101:["Gear", "", "Driving", 0],4102:["Steering", "°", "Driving", 1],4103:["Brake", "bar", "Driving", 2],4104:["Wheel FL", "km/h", "Driving", 0],4105:["Wheel FR", "km/h", "Driving", 0],4106:["Wheel RL", "km/h", "Driving", 0],4107:["Wheel RR", "km/h", "Driving", 0],4108:["Lateral G", "g", "Driving", 2],4109:["Longitudinal G", "g", "Driving", 2],4110:["Yaw rate", "°/s", "Driving", 1],4111:["Gear lever", "", "Driving", 0],4112:["Cruise set", "km/h", "Driving", 0],4113:["ATF temp", "°C", "Temperatures", 0],4353:["Batt current", "A", "Electrical", 1],4354:["Batt SOC", "%", "Electrical", 1],4355:["Batt SOH", "%", "Electrical", 1],4356:["Batt temp", "°C", "Temperatures", 0],4357:["Alternator", "V", "Electrical", 2],4358:["Alternator", "A", "Electrical", 1],4359:["Alternator load", "%", "Electrical", 1],4360:["12V rail", "V", "Electrical", 2],4361:["Elec load", "W", "Electrical", 0],4362:["Charge status", "", "Status & switches", 0],4609:["Left turn signal", "", "Status & switches", 0],4610:["Right turn signal", "", "Status & switches", 0],4611:["High beam", "", "Status & switches", 0],4612:["Door open", "", "Status & switches", 0],4613:["Handbrake", "", "Status & switches", 0],4614:["Seatbelt unfastened", "", "Status & switches", 0],4615:["Cruise active", "", "Status & switches", 0],4616:["Reverse", "", "Status & switches", 0],4617:["Lever in P", "", "Status & switches", 0],4618:["Lever in N", "", "Status & switches", 0],4619:["Lever in D", "", "Status & switches", 0],4620:["Hazard lights", "", "Status & switches", 0],4621:["Cruise main", "", "Status & switches", 0],4622:["Front fog", "", "Status & switches", 0],4623:["Rear fog", "", "Status & switches", 0],4624:["Door FL", "", "Status & switches", 0],4625:["Door FR", "", "Status & switches", 0],4626:["Door RL", "", "Status & switches", 0],4627:["Door RR", "", "Status & switches", 0],4628:["Trunk open", "", "Status & switches", 0],4629:["Hood open", "", "Status & switches", 0],4630:["VDC off", "", "Status & switches", 0],4631:["Passenger belt unfastened", "", "Status & switches", 0],7937:["Night sense", "", "System", 0],7938:["Master uptime", "s", "System", 0],7939:["CAN frames/s", "", "System", 0],7940:["CAN IDs", "", "System", 0],7941:["OBD replies/s", "", "System", 0],7942:["SSM2 exch/s", "", "System", 0],7952:["Oil change due", "km", "System", 0],8193:["Knock corr", "°", "Engine", 1],8194:["Knock corr fine", "°", "Engine", 1],8195:["A/F learn", "%", "Fuel & mixture", 1],8196:["A/F corr", "%", "Fuel & mixture", 1],8197:["Inj duty", "%", "Fuel & mixture", 1],8198:["Target boost", "bar", "Engine", 2],8199:["Wastegate", "%", "Engine", 1],8200:["A/F corr 2", "%", "Fuel & mixture", 1],8201:["A/F learn 2", "%", "Fuel & mixture", 1],8202:["Front O2 #1", "V", "Fuel & mixture", 2],8203:["Rear O2", "V", "Fuel & mixture", 2],8204:["Front O2 #2", "V", "Fuel & mixture", 2],8205:["MAF sensor", "V", "Engine", 2],8206:["TPS", "V", "Engine", 2],8207:["Atmospheric", "kPa", "Engine", 0],8208:["Manifold rel", "kPa", "Engine", 0],8209:["Tank press", "kPa", "Engine", 0],8210:["Learned timing", "°", "Engine", 1],8211:["Accel pedal", "%", "Engine", 1],8212:["Fuel temp", "°C", "Temperatures", 0],8213:["Wastegate 2", "%", "Engine", 1],8214:["CPC duty", "%", "Fuel & mixture", 1],8215:["ISC duty", "%", "Engine", 1],8216:["A/F lean", "%", "Fuel & mixture", 1],8217:["A/F heater", "%", "Fuel & mixture", 1],8218:["ISC step", "", "Engine", 0],8219:["EGR steps", "", "Fuel & mixture", 0],8220:["Alternator duty", "%", "Electrical", 1],8221:["Fuel pump", "%", "Fuel & mixture", 1],8222:["Intake VVT R", "°", "Engine", 1],8223:["Intake VVT L", "°", "Engine", 1],8224:["Intake OCV R", "%", "Engine", 1],8225:["Intake OCV L", "%", "Engine", 1],8226:["A/F current", "mA", "Fuel & mixture", 1],8227:["Lambda", "λ", "Fuel & mixture", 3],8228:["Lambda 2", "λ", "Fuel & mixture", 3],8229:["Throttle motor", "%", "Engine", 1],8230:["Main TPS", "V", "Engine", 2],8231:["Main APS", "V", "Engine", 2],8232:["Brake boost", "kPa", "Driving", 0],8233:["Fuel HP", "MPa", "Fuel & mixture", 2],8235:["Exhaust VVT R", "°", "Engine", 1],8236:["Exhaust VVT L", "°", "Engine", 1],8237:["Rough cyl 1", "", "Engine", 0],8238:["Rough cyl 2", "", "Engine", 0],8239:["Rough cyl 3", "", "Engine", 0],8240:["Rough cyl 4", "", "Engine", 0],8241:["Inj 2 pulse", "ms", "Fuel & mixture", 2],8242:["Cold start inj", "ms", "Engine", 2],8243:["Alternator mode", "", "Status & switches", 0],8244:["Fuel sender", "V", "Fuel & mixture", 2],8245:["Radiator fan", "%", "Engine", 1],8246:["Learned ign corr", "°", "Engine", 1],8247:["Boost feedback", "%", "Engine", 1],8248:["Target RPM", "rpm", "Engine", 0],8249:["SI-Drive", "", "Status & switches", 0],8250:["Odometer (SSM)", "km", "Driving", 0],8251:["EPS current", "A", "Electrical", 1],8252:["Fuel pump", "A", "Fuel & mixture", 1],8254:["Inj 1 pulse", "ms", "Fuel & mixture", 2],8449:["Brake switch", "", "Status & switches", 0],8450:["Clutch switch", "", "Status & switches", 0],8451:["Neutral switch", "", "Status & switches", 0],8452:["A/C switch", "", "Status & switches", 0],8453:["Idle switch", "", "Status & switches", 0],8454:["Knock signal", "", "Status & switches", 0],8455:["Electrical load", "", "Status & switches", 0],8456:["Light switch", "", "Status & switches", 0],8457:["Radiator fan 1", "", "Status & switches", 0],8458:["Radiator fan 2", "", "Status & switches", 0],8459:["A/C compressor", "", "Status & switches", 0],8460:["Fuel pump relay", "", "Status & switches", 0],8461:["Oil pressure switch", "", "Status & switches", 0],8462:["Starter", "", "Status & switches", 0],8463:["Rear defogger", "", "Status & switches", 0],8464:["Blower", "", "Status & switches", 0],8465:["Wiper switch", "", "Status & switches", 0],8466:["Ignition", "", "Status & switches", 0],8467:["Stop lamp switch", "", "Status & switches", 0],8468:["Knock signal 2", "", "Status & switches", 0],12289:["Custom 1", "", "Custom", 0],12290:["Custom 2", "", "Custom", 0],12291:["Custom 3", "", "Custom", 0],12292:["Custom 4", "", "Custom", 0],12293:["Custom 5", "", "Custom", 0],12294:["Custom 6", "", "Custom", 0],12295:["Custom 7", "", "Custom", 0],12296:["Custom 8", "", "Custom", 0],12297:["Custom 9", "", "Custom", 0],12298:["Custom 10", "", "Custom", 0],12299:["Custom 11", "", "Custom", 0],12300:["Custom 12", "", "Custom", 0],12301:["Custom 13", "", "Custom", 0],12302:["Custom 14", "", "Custom", 0],12303:["Custom 15", "", "Custom", 0],12304:["Custom 16", "", "Custom", 0]};
+const META={257:["MIL lamp", "", "Status & switches", 0],259:["Fuel system status", "", "Status & switches", 0],260:["Engine load", "%", "Engine", 1],261:["Coolant", "°C", "Temperatures", 0],262:["STFT B1", "%", "Fuel & mixture", 1],263:["LTFT B1", "%", "Fuel & mixture", 1],264:["STFT B2", "%", "Fuel & mixture", 1],265:["LTFT B2", "%", "Fuel & mixture", 1],266:["Fuel press", "kPa", "Fuel & mixture", 0],267:["MAP", "kPa", "Engine", 0],268:["RPM", "rpm", "Engine", 0],269:["Speed", "km/h", "Driving", 0],270:["Timing", "°", "Engine", 1],271:["IAT", "°C", "Temperatures", 0],272:["MAF", "g/s", "Engine", 1],273:["Throttle", "%", "Engine", 1],276:["O2 B1S1", "V", "Fuel & mixture", 2],277:["O2 B1S2", "V", "Fuel & mixture", 2],280:["O2 B2S1", "V", "Fuel & mixture", 2],281:["O2 B2S2", "V", "Fuel & mixture", 2],287:["Run time", "s", "Driving", 0],289:["Dist MIL", "km", "Driving", 0],290:["Fuel rail (vac)", "kPa", "Fuel & mixture", 0],291:["Fuel rail gauge", "kPa", "Fuel & mixture", 0],292:["WB B1S1", "λ", "Fuel & mixture", 3],296:["WB B2S1", "λ", "Fuel & mixture", 3],300:["EGR cmd", "%", "Fuel & mixture", 1],301:["EGR error", "%", "Fuel & mixture", 1],302:["Evap purge", "%", "Fuel & mixture", 1],303:["Fuel level", "%", "Fuel & mixture", 1],304:["Warm-ups", "", "Driving", 0],305:["Dist cleared", "km", "Driving", 0],306:["Evap vapor", "Pa", "Fuel & mixture", 0],307:["Barometric", "kPa", "Engine", 0],308:["WB B1S1 λ (I)", "λ", "Fuel & mixture", 3],312:["WB B2S1 λ (I)", "λ", "Fuel & mixture", 3],316:["Cat temp", "°C", "Temperatures", 0],317:["Cat temp B2S1", "°C", "Temperatures", 0],318:["Cat temp B1S2", "°C", "Temperatures", 0],319:["Cat temp B2S2", "°C", "Temperatures", 0],322:["Battery", "V", "Electrical", 2],323:["Abs load", "%", "Engine", 1],324:["Cmd", "λ", "Engine", 3],325:["Rel throttle", "%", "Engine", 1],326:["Ambient", "°C", "Temperatures", 0],327:["Abs throttle B", "%", "Engine", 1],328:["Throttle C", "%", "Engine", 1],329:["Pedal D", "%", "Engine", 1],330:["Pedal E", "%", "Engine", 1],331:["Pedal F", "%", "Engine", 1],332:["Cmd throttle", "%", "Engine", 1],333:["Time MIL on", "min", "Driving", 0],334:["Time since clear", "min", "Driving", 0],337:["Fuel type", "", "Status & switches", 0],338:["Ethanol", "%", "Fuel & mixture", 1],339:["Evap abs", "kPa", "Fuel & mixture", 0],345:["Fuel rail abs", "kPa", "Fuel & mixture", 0],346:["Relative pedal", "%", "Engine", 1],347:["Hybrid SOC", "%", "Engine", 1],348:["Oil temp", "°C", "Temperatures", 0],349:["Injection timing", "°", "Fuel & mixture", 1],350:["Fuel rate", "L/h", "Fuel & mixture", 1],353:["Demand torque", "%", "Engine", 1],354:["Actual torque", "%", "Engine", 1],355:["Reference torque", "Nm", "Engine", 0],422:["Odometer", "km", "Driving", 0],769:["DTC count", "", "Status & switches", 0],788:["O2 B1S1 trim", "%", "Fuel & mixture", 1],789:["O2 B1S2 trim", "%", "Fuel & mixture", 1],792:["O2 B2S1 trim", "%", "Fuel & mixture", 1],793:["O2 B2S2 trim", "%", "Fuel & mixture", 1],804:["WB B1S1", "V", "Fuel & mixture", 2],808:["WB B2S1", "V", "Fuel & mixture", 2],820:["WB B1S1", "mA", "Fuel & mixture", 1],824:["WB B2S1", "mA", "Fuel & mixture", 1],1024:["Trouble codes", "", "Status & switches", 0],1025:["Trouble code 1", "", "Status & switches", 0],1026:["Trouble code 2", "", "Status & switches", 0],1027:["Trouble code 3", "", "Status & switches", 0],1028:["Trouble code 4", "", "Status & switches", 0],1029:["Trouble code 5", "", "Status & switches", 0],1030:["Trouble code 6", "", "Status & switches", 0],1031:["Trouble code 7", "", "Status & switches", 0],1032:["Trouble code 8", "", "Status & switches", 0],4097:["Boost", "bar", "Engine", 2],4098:["AFR", "AFR", "Fuel & mixture", 1],4099:["Oil press", "bar", "Engine", 2],4100:["EGT", "°C", "Temperatures", 0],4101:["Gear", "", "Driving", 0],4102:["Steering", "°", "Driving", 1],4103:["Brake", "bar", "Driving", 2],4104:["Wheel FL", "km/h", "Driving", 0],4105:["Wheel FR", "km/h", "Driving", 0],4106:["Wheel RL", "km/h", "Driving", 0],4107:["Wheel RR", "km/h", "Driving", 0],4108:["Lateral G", "g", "Driving", 2],4109:["Longitudinal G", "g", "Driving", 2],4110:["Yaw rate", "°/s", "Driving", 1],4111:["Gear lever", "", "Driving", 0],4112:["Cruise set", "km/h", "Driving", 0],4113:["ATF temp", "°C", "Temperatures", 0],4114:["Turbine RPM", "rpm", "Engine", 0],4353:["Batt current", "A", "Electrical", 1],4354:["Batt SOC", "%", "Electrical", 1],4355:["Batt SOH", "%", "Electrical", 1],4356:["Batt temp", "°C", "Temperatures", 0],4357:["Alternator", "V", "Electrical", 2],4358:["Alternator", "A", "Electrical", 1],4359:["Alternator load", "%", "Electrical", 1],4360:["12V rail", "V", "Electrical", 2],4361:["Elec load", "W", "Electrical", 0],4362:["Charge status", "", "Status & switches", 0],4609:["Left turn signal", "", "Status & switches", 0],4610:["Right turn signal", "", "Status & switches", 0],4611:["High beam", "", "Status & switches", 0],4612:["Door open", "", "Status & switches", 0],4613:["Handbrake", "", "Status & switches", 0],4614:["Seatbelt unfastened", "", "Status & switches", 0],4615:["Cruise active", "", "Status & switches", 0],4616:["Reverse", "", "Status & switches", 0],4617:["Lever in P", "", "Status & switches", 0],4618:["Lever in N", "", "Status & switches", 0],4619:["Lever in D", "", "Status & switches", 0],4620:["Hazard lights", "", "Status & switches", 0],4621:["Cruise main", "", "Status & switches", 0],4622:["Front fog", "", "Status & switches", 0],4623:["Rear fog", "", "Status & switches", 0],4624:["Door FL", "", "Status & switches", 0],4625:["Door FR", "", "Status & switches", 0],4626:["Door RL", "", "Status & switches", 0],4627:["Door RR", "", "Status & switches", 0],4628:["Trunk open", "", "Status & switches", 0],4629:["Hood open", "", "Status & switches", 0],4630:["VDC off", "", "Status & switches", 0],4631:["Passenger belt unfastened", "", "Status & switches", 0],4632:["TC lock-up", "", "Status & switches", 0],7937:["Night sense", "", "System", 0],7938:["Master uptime", "s", "System", 0],7939:["CAN frames/s", "", "System", 0],7940:["CAN IDs", "", "System", 0],7941:["OBD replies/s", "", "System", 0],7942:["SSM2 exch/s", "", "System", 0],7952:["Oil change due", "km", "System", 0],8193:["Knock corr", "°", "Engine", 1],8194:["Knock corr fine", "°", "Engine", 1],8195:["A/F learn", "%", "Fuel & mixture", 1],8196:["A/F corr", "%", "Fuel & mixture", 1],8197:["Inj duty", "%", "Fuel & mixture", 1],8198:["Target boost", "bar", "Engine", 2],8199:["Wastegate", "%", "Engine", 1],8200:["A/F corr 2", "%", "Fuel & mixture", 1],8201:["A/F learn 2", "%", "Fuel & mixture", 1],8202:["Front O2 #1", "V", "Fuel & mixture", 2],8203:["Rear O2", "V", "Fuel & mixture", 2],8204:["Front O2 #2", "V", "Fuel & mixture", 2],8205:["MAF sensor", "V", "Engine", 2],8206:["TPS", "V", "Engine", 2],8207:["Atmospheric", "kPa", "Engine", 0],8208:["Manifold rel", "kPa", "Engine", 0],8209:["Tank press", "kPa", "Engine", 0],8210:["Learned timing", "°", "Engine", 1],8211:["Accel pedal", "%", "Engine", 1],8212:["Fuel temp", "°C", "Temperatures", 0],8213:["Wastegate 2", "%", "Engine", 1],8214:["CPC duty", "%", "Fuel & mixture", 1],8215:["ISC duty", "%", "Engine", 1],8216:["A/F lean", "%", "Fuel & mixture", 1],8217:["A/F heater", "%", "Fuel & mixture", 1],8218:["ISC step", "", "Engine", 0],8219:["EGR steps", "", "Fuel & mixture", 0],8220:["Alternator duty", "%", "Electrical", 1],8221:["Fuel pump", "%", "Fuel & mixture", 1],8222:["Intake VVT R", "°", "Engine", 1],8223:["Intake VVT L", "°", "Engine", 1],8224:["Intake OCV R", "%", "Engine", 1],8225:["Intake OCV L", "%", "Engine", 1],8226:["A/F current", "mA", "Fuel & mixture", 1],8227:["Lambda", "λ", "Fuel & mixture", 3],8228:["Lambda 2", "λ", "Fuel & mixture", 3],8229:["Throttle motor", "%", "Engine", 1],8230:["Main TPS", "V", "Engine", 2],8231:["Main APS", "V", "Engine", 2],8232:["Brake boost", "kPa", "Driving", 0],8233:["Fuel HP", "MPa", "Fuel & mixture", 2],8235:["Exhaust VVT R", "°", "Engine", 1],8236:["Exhaust VVT L", "°", "Engine", 1],8237:["Rough cyl 1", "", "Engine", 0],8238:["Rough cyl 2", "", "Engine", 0],8239:["Rough cyl 3", "", "Engine", 0],8240:["Rough cyl 4", "", "Engine", 0],8241:["Inj 2 pulse", "ms", "Fuel & mixture", 2],8242:["Cold start inj", "ms", "Engine", 2],8243:["Alternator mode", "", "Status & switches", 0],8244:["Fuel sender", "V", "Fuel & mixture", 2],8245:["Radiator fan", "%", "Engine", 1],8246:["Learned ign corr", "°", "Engine", 1],8247:["Boost feedback", "%", "Engine", 1],8248:["Target RPM", "rpm", "Engine", 0],8249:["SI-Drive", "", "Status & switches", 0],8250:["Odometer (SSM)", "km", "Driving", 0],8251:["EPS current", "A", "Electrical", 1],8252:["Fuel pump", "A", "Fuel & mixture", 1],8254:["Inj 1 pulse", "ms", "Fuel & mixture", 2],8449:["Brake switch", "", "Status & switches", 0],8450:["Clutch switch", "", "Status & switches", 0],8451:["Neutral switch", "", "Status & switches", 0],8452:["A/C switch", "", "Status & switches", 0],8453:["Idle switch", "", "Status & switches", 0],8454:["Knock signal", "", "Status & switches", 0],8455:["Electrical load", "", "Status & switches", 0],8456:["Light switch", "", "Status & switches", 0],8457:["Radiator fan 1", "", "Status & switches", 0],8458:["Radiator fan 2", "", "Status & switches", 0],8459:["A/C compressor", "", "Status & switches", 0],8460:["Fuel pump relay", "", "Status & switches", 0],8461:["Oil pressure switch", "", "Status & switches", 0],8462:["Starter", "", "Status & switches", 0],8463:["Rear defogger", "", "Status & switches", 0],8464:["Blower", "", "Status & switches", 0],8465:["Wiper switch", "", "Status & switches", 0],8466:["Ignition", "", "Status & switches", 0],8467:["Stop lamp switch", "", "Status & switches", 0],8468:["Knock signal 2", "", "Status & switches", 0],8469:["Power steering switch", "", "Status & switches", 0],12289:["Custom 1", "", "Custom", 0],12290:["Custom 2", "", "Custom", 0],12291:["Custom 3", "", "Custom", 0],12292:["Custom 4", "", "Custom", 0],12293:["Custom 5", "", "Custom", 0],12294:["Custom 6", "", "Custom", 0],12295:["Custom 7", "", "Custom", 0],12296:["Custom 8", "", "Custom", 0],12297:["Custom 9", "", "Custom", 0],12298:["Custom 10", "", "Custom", 0],12299:["Custom 11", "", "Custom", 0],12300:["Custom 12", "", "Custom", 0],12301:["Custom 13", "", "Custom", 0],12302:["Custom 14", "", "Custom", 0],12303:["Custom 15", "", "Custom", 0],12304:["Custom 16", "", "Custom", 0]};
 const $=q=>document.querySelector(q);
 const hex=(n,w)=>'0x'+Number(n).toString(16).toUpperCase().padStart(w,'0');
 /* The computers' answers are in the frame table as extended IDs of their own
    (Computers.h): COMP | address << 12 | block << 4 | which eight bytes - the
-   address an 11-bit request ID, or 0x800 | the target of a 29-bit one. */
-const COMP=0x1E000000,isPseudo=id=>id>=COMP&&id<0x1F000000;
+   address an 11-bit request ID, or 0x800 | the target of a 29-bit one - and an
+   identifier's (22 hhll) COMP_DID | the request ID's low byte << 16 | hhll. */
+const COMP=0x1E000000,COMP_DID=0x1F000000,isPseudo=id=>id>=COMP&&id<=0x1FFFFFFF,isDidRow=id=>id>=COMP_DID&&id<=0x1FFFFFFF;
 const h2=n=>Number(n).toString(16).toUpperCase().padStart(2,'0');
 const compAddr=a=>a>0x7FF&&a<0x1000?'29-bit '+h2(a&0xFF):a>0xFFF?hex(a,8):hex(a,3);
-const canName=id=>isPseudo(id)?`${compAddr(id>>12&0xFFF)} 21 ${h2(id>>4&0xFF)} · ${(id&0xF)*8}-${(id&0xF)*8+7}`:hex(id,3);
+const canName=id=>isDidRow(id)?`${hex(0x700|id>>16&0xFF,3)} 22 ${h2(id>>8&0xFF)}${h2(id&0xFF)}`:
+ isPseudo(id)?`${compAddr(id>>12&0xFFF)} 21 ${h2(id>>4&0xFF)} · ${(id&0xF)*8}-${(id&0xF)*8+7}`:hex(id,3);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const nm=id=>META[id]?META[id][0]:hex(id,4);
 const un=id=>META[id]?META[id][1]:'';
@@ -604,7 +608,7 @@ async function save(andReboot){
    on the Car tab. A row: [key, label, type, arg, about] - type 'bool', 'sel'
    (arg: [[value, text], ...]), 'num' (arg: [min, max, step]) or 'str' (arg:
    its longest, in bytes); about: the line under the label. */
-const REBOOT_KEYS=['bitrate_kbps','wifi_channel','ap_ssid','ap_pass','portal_on','can_sp875','can_timing'];
+const REBOOT_KEYS=['bitrate_kbps','wifi_channel','ap_ssid','ap_pass','portal_on','can_sp875','can_timing','bb_on'];
 const SET_MAIN=[
  ['Requests and learning',[
   ['diag_mode','What the master may ask','sel',[[0,'Auto: listen → OBD-II → SSM2'],[1,'SSM2 requests only'],[2,'OBD-II requests only'],[3,'Both, no preference'],[4,'Listen only - nothing is transmitted']],
@@ -667,7 +671,10 @@ const SET_ADV=[
   ['ldr_dark','Light sensor: night below','num',[0,4095],'ADC'],
   ['ldr_light','Light sensor: day above','num',[0,4095],'ADC']]],
  ['Wi-Fi',[
-  ['portal_on','Start this Wi-Fi at boot','bool',0,'off: only the BOOT button, held 3 s while the master runs, brings this page back']]]];
+  ['portal_on','Start this Wi-Fi at boot','bool',0,'off: only the BOOT button, held 3 s while the master runs, brings this page back']]],
+ ['Black box',[
+  ['bb_on','Keep the bus\'s last minutes in PSRAM','bool',0,'a module with PSRAM only'],
+  ['bb_events','Keep them by itself when','sel',[[3,'The check-engine light comes on, or a new trouble code'],[7,'…or the bus goes bus-off too'],[1,'The check-engine light comes on'],[0,'Never - only Keep on the Bus tab']]]]]];
 const SET_CAR=[
  ['Trouble codes',[
   ['dtc_all_ecus','Scan all computers automatically','bool',0,'also read BIU, ABS/VDC, EPS, airbag, cluster and A/C at every scheduled code poll (Scan all ECUs always asks everyone once)']]],
@@ -706,9 +713,13 @@ let JSON_ED=false;
 function jsonShow(){$('#json').value=JSON.stringify(C,null,1);JSON_ED=false}
 $('#json').oninput=()=>{JSON_ED=true};
 function jsonApply(){
+ if(!LOADED){toast('Not loaded yet');return}
  let o;try{o=JSON.parse($('#json').value)}catch(e){toast('Not valid JSON: '+e.message);return}
- if(typeof o!=='object'||!o){toast('Expected an object');return}
- C=Object.assign(C,o);JSON_ED=false;fillBound();renderSources();setDirty(true);toast('Applied - press Save to keep it')}
+ const r=settingsFrom(o,ORIG);
+ if(r.err){toast(r.err,6000);return}
+ C=Object.assign(C,r.take);JSON_ED=false;fillBound();renderSources();setDirty(true);
+ toast('Applied - press Save to keep it'+(r.skip.length?` (${r.skip.length} the master does not have left out: `+
+  esc(r.skip.slice(0,3).join(', '))+(r.skip.length>3?'…':'')+')':''),r.skip.length?6000:2400)}
 function jsonDownload(){const a=document.createElement('a');
  a.href=URL.createObjectURL(new Blob([JSON.stringify(C,null,1)],{type:'application/json'}));
  a.download='can-master-config.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
@@ -1342,6 +1353,18 @@ function tlgToCsv(b,name){
   for(let i=0;i<n;i++){const v=dv.getFloat32(p+4+4*i,true);c.push(Number.isFinite(v)?String(+v.toPrecision(7)):'')}
   lines.push(c.join(','))}
  return lines.join('\r\n')+'\r\n'}
+/** The master's settings in an uploaded or typed object: the keys it has
+    (@p have: its settings as loaded) and the names of those it has not. A
+    display's layout, or any other file, has none of them - and used to be
+    "saved" as nothing at all, the page saying Saved. */
+function settingsFrom(o,have){
+ if(typeof o!=='object'||!o||Array.isArray(o))return{err:'Expected an object'};
+ const take={},skip=[];
+ for(const k of Object.keys(o)){if(Object.prototype.hasOwnProperty.call(have,k))take[k]=o[k];else skip.push(k)}
+ if(!Object.keys(take).length)
+  return{err:'screens' in o?'That is a display\'s layout, not the master\'s settings - nothing changed':
+             'None of these are the master\'s settings - nothing changed'};
+ return{take,skip}}
 /*</teach-core>*/
 const isSwitch=id=>(id&0xFF00)===0x1200||(id&0xFF00)===0x2100||id===0x0101;
 const TEACH_FIRST=id=>(id&0xFF00)===0x1200||(id>=0x1005&&id<=0x10FF)||(id&0xFF00)===0x3000||(id&0xFF00)===0x2100;
@@ -1624,7 +1647,7 @@ async function pollEvlogOnce(){
  $('#evSay').innerHTML=s}
 
 /* ───────────── the raw recording (Bus tab) ───────────── */
-let RR=null;
+let RR=null,RR_HIST=true;
 function pollRaw(){return solo('rr',pollRawOnce)}
 async function pollRawOnce(){
  if(TAB!=='bus'||TEACH||UPD)return;
@@ -1638,33 +1661,60 @@ function renderRaw(){
  $('#rrBar').style.width=(st==='erasing'?d.erase:d.cap?100*d.used/d.cap:0).toFixed(1)+'%';
  const counts=`${d.frames} frames since the master started (${d.tx} of them its own)`+
   (d.lost?`, <span class="warn">${d.lost} lost</span>`:', none lost')+(d.rate?` · ${kb(d.rate*60)} a minute`:'');
+ const tail=d.tail?` <span class="ok">${kb(d.tail)} more in the black box after it</span> (joined to the download; lost if the master loses power).`:'';
  $('#rrSay').innerHTML=
   st==='none'?'<span class="warn">This master\'s partition table has no log space</span>: a USB upload of this firmware adds it.':
   st==='off'?'Not recording: the log space is the drive logs\'.':
   st==='erasing'?`Erasing the log space: ${d.erase} %…`:
   st==='recording'?`<span class="ok">● Recording</span> whenever the car is on, session ${d.session}: ${counts}.`:
   `<span class="warn">${esc((d.note||st).replace(/^./,c=>c.toUpperCase()))}</span>`+(d.size>4096?` · ${kb(d.size)} to download.`:'.')+
-   (d.frames?`<br>${counts}.`:'');
+   tail+(d.frames?`<br>${counts}.`:'');
  const b=(t,f,c)=>`<button class="b${c?' '+c:''}" onclick="${f}">${t}</button>`;
- $('#rrBtns').innerHTML=st==='off'?b('Start recording…','rawArm()','p'):
+ const hist=d.bb?`<label class="say" style="margin:0 6px"><input type="checkbox" id="rrHist" ${RR_HIST?'checked':''} onchange="RR_HIST=this.checked"> start with the black box's ${dur(d.bb.span/1000)}</label>`:'';
+ $('#rrBtns').innerHTML=st==='off'?b('Start recording…','rawArm()','p')+hist:
   st==='recording'?b('Stop','rawStop()','d')+b('Download so far','rawGet()'):
-  st==='full'||st==='stopped'?b('Download','rawGet()','p')+b('Record again…','rawArm()')+b('Back to drive logs…','rawRelease()','d'):''}
+  st==='full'||st==='stopped'?b('Download','rawGet()','p')+b('Record again…','rawArm()')+hist+b('Back to drive logs…','rawRelease()','d'):'';
+ renderBb()}
+/* The black box (PSRAM), from the same /api/rawrec. */
+const BB_WHY={0:'kept from here',1:'the check-engine light came on',2:'a new trouble code',4:'a bus-off'};
+function renderBb(){
+ const d=RR,x=d&&d.bb;$('#bbCard').hidden=!x;if(!x)return;
+ const b=(t,f,c)=>`<button class="b${c?' '+c:''}" onclick="${f}">${t}</button>`;
+ $('#bbSub').textContent=`${kb(x.size)} of PSRAM`+(x.span?` · the last ${dur(x.span/1000)}`:'');
+ $('#bbBarBox').hidden=x.state!=='saving';$('#bbBar').style.width=(x.pct||0)+'%';
+ const why=esc(BB_WHY[x.why]||'an event'),ago=x.ago?` ${dur(x.ago/1000)} ago`:'';
+ $('#bbSay').innerHTML=
+  x.state==='rolling'?`<span class="ok">● Rolling</span>: ${kb(x.bytes)}${x.span?`, ${dur(x.span/1000)} of bus`:''}.`:
+  x.state==='window'?`<span class="warn">● Keeping</span> for ${why}${ago}: the minute after it, then it holds.`:
+  x.state==='held'?`<span class="warn">● Held</span> for ${why}${ago}: ${kb(x.bytes)}, ${dur(x.span/1000)} of bus - saved when the car next stands still or before the master sleeps.`+(x.note?` <span class="warn">${esc(x.note)}</span>`:''):
+  x.state==='saving'?`Saving to the log space: ${x.pct} %…`:'';
+ if(x.state!=='held'&&x.note)$('#bbSay').innerHTML+=`<br>${esc(x.note)}`;
+ $('#bbBtns').innerHTML=b('Download it','bbGet()','p')+
+  (x.state==='rolling'?b('Keep','rawAct(\'/api/rawrec/bb/keep\',\'Keeping the black box\')'):'')+
+  (x.state==='held'?b('Let it roll on','rawAct(\'/api/rawrec/bb/resume\',\'Rolling again\')','d'):'')+
+  (x.saved?b(`Download the saved one (${kb(x.saved)})`,'rawGet(\'/api/rawrec/bb/saved\',\'blackbox-saved\')')+
+   b('Delete it','if(confirm(\'Delete the saved black box?\'))rawAct(\'/api/rawrec/bb/delete\',\'Deleted\')','d'):'')}
+function bbGet(){rawGet('/api/rawrec/bb','blackbox')}
 async function rawAct(u,msg){
  try{const r=await fetch(u,{method:'POST'}),j=await r.json();toast(r.ok?msg:j.error||'Failed')}catch(e){toast('Failed')}
  setTimeout(pollRaw,500)}
 function rawArm(){
+ const hist=RR&&RR.bb&&RR_HIST;
  if(confirm('Erase the log space - every drive log in it - and record everything on the bus?\n\nThe erase takes up to a minute and '+
   'needs the car standing: the master hears little of the bus meanwhile. The recording then runs whenever the car is on, until '+
-  'you stop it or the 8 MB are full (roughly 20 minutes of this car\'s bus).'))rawAct('/api/rawrec/arm','Erasing the log space…')}
+  'you stop it or the 8 MB are full (roughly 20 minutes of this car\'s bus)'+
+  (RR&&RR.bb?' - then it goes on in the black box, joined to the download.':'.')+
+  (hist?'\n\nIt starts with the black box\'s minutes from before, written to the flash first.':'')))
+  rawAct('/api/rawrec/arm'+(hist?'?history=1':''),'Erasing the log space…')}
 function rawStop(){if(confirm('Stop the raw recording? It stays on the master for download until you record again.'))rawAct('/api/rawrec/stop','Stopped')}
 function rawRelease(){if(confirm('Erase the raw recording and give the log space back to the drive logs?'))rawAct('/api/rawrec/release','Drive logs back')}
 /* The download, read here as it comes (up to 8 MB over the master's Wi-Fi,
    half a minute or more), with nothing else polled meanwhile. */
-async function rawGet(){
+async function rawGet(url='/api/rawrec/file',name='canrec'){
  if(UPD)return;
  UPD=true;
  const c=new AbortController();let stall=setTimeout(()=>c.abort(),15000);
- try{const r=await fetch('/api/rawrec/file',{signal:c.signal});
+ try{const r=await fetch(url,{signal:c.signal});
   if(!r.ok)throw new Error('HTTP '+r.status);
   const total=+r.headers.get('Content-Length')||0,rd=r.body.getReader(),parts=[];let got=0,shown=0;
   for(;;){const {done,value}=await rd.read();if(done)break;
@@ -1673,7 +1723,7 @@ async function rawGet(){
    if(Date.now()-shown>300){shown=Date.now();$('#rrSay').textContent=`Downloading… ${kb(got)}${total?' of '+kb(total):''}`}}
   if(total&&got!==total)throw new Error('cut off');
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(parts,{type:'application/octet-stream'}));
-  a.download='canrec-'+new Date().toISOString().slice(0,16).replace(/[-:]/g,'').replace('T','-')+'.bin';a.click();
+  a.download=name+'-'+new Date().toISOString().slice(0,16).replace(/[-:]/g,'').replace('T','-')+'.bin';a.click();
   setTimeout(()=>URL.revokeObjectURL(a.href),1000);toast('Downloaded')}
  catch(e){toast('Download failed')}
  finally{clearTimeout(stall);UPD=false;pollRaw()}}
@@ -1683,7 +1733,7 @@ const KIND=['stored','pending','permanent'],
  MOD=['Engine','CVT / TCM','Body (BIU)','ABS / VDC','Steering (EPS)','Airbag (SRS)','Cluster','Climate (A/C)','Other'],
  PROTO=['','OBD-II','UDS','KWP2000'],
  LIST_SAY=['not asked yet','answered','no reply','refused'];
-let CODES=null,LOGS=null,BIU=null,BIU_CFG_SIG='';
+let CODES=null,LOGS=null,BIU=null;
 const ago=s=>s<90?`${s} s ago`:s<5400?`${Math.round(s/60)} min ago`:`${Math.round(s/3600)} h ago`;
 function pollCodes(){return solo('codes',pollCodesOnce)}
 async function pollCodesOnce(){
@@ -1740,23 +1790,6 @@ async function serviceReset(){
   if(r.ok)await load(true);pollCodes()}catch(e){toast('Failed')}}
 
 /* ───────────── 5th-Gen BM Legacy BIU & CVT Gateway (Car tab) ───────────── */
-const BIU_SW=[
- [0,'Door FL'],[1,'Door FR'],[2,'Door RR'],[3,'Door RL'],[4,'Trunk/Boot'],[5,'Handbrake'],
- [6,'Belt Driver'],[7,'Belt Pass'],[8,'Brake Stop'],[9,'Park Sw'],[10,'Shift-Lock'],
- [11,'Defog Sw'],[12,'Defog Relay'],[13,'Wiper Deicer'],[14,'Wiper'],[15,'Washer'],
- [18,'Lights'],[19,'High Beam'],[20,'Fog Front'],[21,'Fog Rear'],[16,'Hazard'],[17,'Room Lamp'],
- [22,'CVT Paddle +'],[23,'CVT Paddle −'],[24,'SPORT'],[25,'CVTF Temp Lamp'],[26,'ECO'],[27,'VDC Off']];
-const BIU_OPTS=[
- [0,0,'Rear defogger','15 min','Continuous'],
- [0,1,'Wiper deicer','15 min','Continuous'],
- [0,2,'Security alarm','OFF','ON'],
- [0,5,'Key lockout prev.','OFF','ON'],
- [1,0,'Answer-back chirp','OFF','ON'],
- [1,1,'Hazard flash ans.','OFF','ON'],
- [1,2,'Auto-locking','OFF','ON'],
- [1,3,'Select unlock','All doors','Driver first'],
- [1,5,'Door open warn','OFF','ON'],
- [1,7,'Seatbelt chime','OFF','ON']];
 function pollBiu(){return solo('biu',pollBiuOnce)}
 async function pollBiuOnce(){
  if(TAB!=='car'||TEACH||UPD)return;
@@ -1766,73 +1799,37 @@ async function pollBiuOnce(){
 function hexDiff(arr,prev){
  return(arr||[]).map((b,i)=>{const chg=prev&&prev.length>i&&prev[i]!==b;
   return`<span class="${chg?'warn':'mono'}" style="${chg?'font-weight:700;text-decoration:underline':''}">${h2(b)}</span>`}).join(' ')}
+/* The computers to talk to: what Find found (and what was added), nothing built in. */
+function biuTargets(){
+ const sel=$('#biuTarget');if(!sel)return;
+ const f=(CC&&CC.found)||[],key=JSON.stringify(f.map(x=>[x.tx,x.rx]));
+ if(sel.dataset.k===key)return;sel.dataset.k=key;
+ const cur=sel.value;
+ sel.innerHTML='<option value="">'+(f.length?'A computer found…':'Find the computers first (above), or type IDs')+'</option>'+
+  f.map(x=>`<option value="${x.tx},${x.rx}">${compAddr(x.tx)} → ${compAddr(x.rx)}${(x.ask||[]).some(a=>a[0]===1)?' · '+esc(compWho(x)).slice(0,40):''}</option>`).join('');
+ if(cur)sel.value=cur}
+function biuOutputs(){
+ const sel=$('#biuOutPick');if(!sel)return;
+ const tx=BIU&&BIU.tx,f=((CC&&CC.found)||[]).find(x=>x.tx===tx),outs=f?(f.outs||[]):[];
+ sel.innerHTML='<option value="">'+(outs.length?'An output it listed…':'No outputs listed yet')+'</option>'+
+  outs.map(([id,c,st])=>`<option value="0x${h2(id)}">30 ${h2(id)}${c?' · refused '+h2(c):st.length?' · state '+hexj(st):''}</option>`).join('')}
 function renderBiu(){
  const d=BIU;if(!d)return;
+ biuTargets();biuOutputs();
  const act=d.act||{};
- $('#biuSub').textContent=d.busy?`working… ${d.pct||0}%`:d.conn?`${d.part?d.part+' · ':''}${d.age!=null?ago(d.age):'connected'}`:'not connected yet';
+ $('#biuSub').textContent=d.busy?`working… ${d.pct||0}%`:d.conn?`${compAddr(d.tx)}${d.part?' · '+d.part:''} · ${d.age!=null?ago(d.age):'connected'}`:'';
  $('#biuBarBox').hidden=!d.busy;$('#biuBar').style.width=(d.pct||0)+'%';
- $('#biuBtn').disabled=!!d.busy;$('#biuRefBtn').disabled=!!d.busy;
+ $('#biuBtn').disabled=!!d.busy;$('#biuRefBtn').disabled=!!d.busy||!d.conn;
  $('#biuStopBtn').hidden=!act.active;
- $('#biuSay').innerHTML=d.note?esc(d.note):'Press <b>Connect &amp; read</b> with ignition ON to identify the BM BIU (0x750), read its live blocks and query Lineartronic CVTF temperature.';
- $('#biuWriteSay').innerHTML=act.active?`<span class="warn"><b>Output 0x${h2(act.id)} active</b> (${Math.ceil((act.left_ms||0)/100)/10} s left before auto-release)…</span>`:
+ $('#biuSay').innerHTML=d.note?esc(d.note):'';
+ $('#biuWriteSay').innerHTML=act.active?`<span class="warn"><b>Output 0x${h2(act.id)} active</b> (${Math.ceil((act.left_ms||0)/100)/10} s left before it is given back)…</span>`:
   (d.write_note?esc(d.write_note):'');
-
- const dc=d.dec||{},tiles=[];
- const tile=(n,v,u)=>`<div class="val"><div class="n">${esc(n)}</div><div class="x">${esc(v)}<u>${esc(u||'')}</u></div></div>`;
- if(dc.cvt_ok)tiles.push(tile('CVTF Temp (0x7E1)',dc.cvt_c,'°C'));
- if(dc.have40){
-  tiles.push(tile('BIU Batt',dc.batt.toFixed(1),'V'),tile('IGN / ACC',`${dc.ign.toFixed(1)} / ${dc.acc.toFixed(1)}`,'V'),
-   tile('Ambient Temp',dc.amb.toFixed(1),'°C'),tile('Illum Duty',dc.illum.toFixed(0),'%'),
-   tile('Fuel Sender',dc.fuel_ohm.toFixed(1),'Ω'),tile('Reg. Keys',dc.keys,''));
- }
- if(dc.have41){
-  tiles.push(tile('Gateway Wheel',dc.wheel.toFixed(1),'km/h'),tile('Gateway Coolant',dc.clt,'°C'),
-   tile('Blower Fan',dc.blower,'step'),tile('Fuel Flow',dc.fuel_cc.toFixed(2),'cc/s'),
-   tile('CVT Stage',dc.cvt_stage||'—',''));
- }
- if(dc.have54)tiles.push(tile('BIU Mode',dc.factory?'Factory':'Market',''));
- let swHtml='';
- if(dc.have50||dc.have51){
-  swHtml='<div class="grp" style="margin-top:12px">Body &amp; CVT switches (21 50 / 21 51)</div><div class="row" style="gap:5px">'+
-   BIU_SW.map(([b,lbl])=>{const on=((dc.sw>>>b)&1)!==0;
-    return`<span class="pill ${on?(b===25?'crit':'ok'):''}" style="${on?'':'opacity:.55'}">${esc(lbl)}: <b>${on?'ON':'off'}</b></span>`}).join('')+'</div>';
- }
- $('#biuDec').innerHTML=(tiles.length?`<div class="vals" style="margin-top:8px">${tiles.join('')}</div>`:'')+swHtml;
-
- const cfgSig=JSON.stringify([dc.have52,dc.room_delay,dc.autolock_s,dc.temp_half,dc.have53,dc.opt]);
- if(cfgSig!==BIU_CFG_SIG){
-  BIU_CFG_SIG=cfgSig;
-  let ch='';
-  if(dc.have52){
-   const rd=dc.room_delay||0,al=Math.round((dc.autolock_s||0)/10),th=dc.temp_half||0;
-   ch+=`<div class="grp" style="margin-top:14px">BIU Time &amp; Ambient Offset (21 52 → 3B 8A · KOEO)</div>
-    <div class="row" style="gap:8px;align-items:center">
-     <label class="muted">Room lamp delay <select id="biuCfgRoom">
-      ${['Normal','OFF','Short','Long'].map((t,i)=>`<option value="${i}"${i===rd?' selected':''}>${t}</option>`).join('')}</select></label>
-     <label class="muted">Auto-lock <select id="biuCfgLock">
-      ${[0,1,2,3,4,5,6].map(i=>`<option value="${i}"${i===al?' selected':''}>${i*10} s</option>`).join('')}</select></label>
-     <label class="muted">Temp offset <select id="biuCfgTemp">
-      ${[-4,-3,-2,-1,0,1,2,3].map(h=>`<option value="${h}"${h===th?' selected':''}>${(h*0.5>=0?'+':'')+(h*0.5).toFixed(1)} °C</option>`).join('')}</select></label>
-     <button class="b p" onclick="biuWriteTimeTemp()">Write 3B 8A</button></div>`;
-  }
-  if(dc.have53&&(dc.opt||[]).length>=2){
-   const ob=dc.opt;
-   const eq=ob.length>=4?` · Vehicle coding: <b>${(ob[3]&0x10)?'AT / Lineartronic CVT':'MT'}</b>, <b>${(ob[3]&0x20)?'Wagon (BR)':'B4 Sedan (BM)'}</b>`:'';
-   ch+=`<div class="grp" style="margin-top:14px">BIU Comfort Options (21 53 → 3B 8C · KOEO)${eq}</div>
-    <div class="row" style="gap:6px">${BIU_OPTS.map(([by,bt,nm0,offT,onT])=>{
-     const on=((ob[by]>>>bt)&1)!==0;
-     return`<button class="b s ${on?'p':''}" title="Toggle ${esc(nm0)} (KOEO)" onclick="biuToggleOpt(${by},${bt},${on?0:1},'${esc(nm0)}')">${esc(nm0)}: <b>${esc(on?onT:offT)}</b></button>`}).join('')}</div>`;
-  }
-  $('#biuCust').innerHTML=ch;
- }
-
  const blks=d.blocks||[];
  $('#biuBlocks').innerHTML=blks.length?blks.map(b=>`<div class="lr" style="padding:6px 0"><div class="lt">
   <span class="mono"><b>21 ${h2(b.lid)}</b> <span class="muted">(${b.data.length} B · #${b.reads})</span></span>
-  <button class="b s" onclick="compRead(${d.tx},${d.rx},${b.lid})">Add to frame table</button></div>
+  ${isRead(d.tx,d.rx,b.lid)?'<span class="ok">read into the frame table</span>':`<button class="b s" onclick="compRead(${d.tx},${d.rx},${b.lid},0)">Add to frame table</button>`}</div>
   <div class="mono" style="white-space:normal;word-break:break-all;margin-top:3px">${hexDiff(b.data,b.prev)}</div></div>`).join(''):
-  '<p class="say" style="margin:0">No BIU blocks read yet.</p>';
-
+  d.conn?'<p class="say" style="margin:0">It answered no data block.</p>':'';
  const cm=d.cmd||{};
  if(cm.busy)$('#biuCmdRes').innerHTML='<p class="say" style="margin:0">Sending…</p>';
  else if(cm.done){
@@ -1844,34 +1841,28 @@ function renderBiu(){
   </div>`;
  }
 }
+const biuIds=()=>[parseInt($('#biuTx').value),parseInt($('#biuRx').value)];
 async function biuProbe(){
- try{const r=await fetch('/api/biu/probe',{method:'POST'}),j=await r.json();toast(r.ok?'Connecting to BIU…':j.error||'Failed')}
+ const [tx,rx]=biuIds();
+ if(!(tx>0)||!(rx>0)){toast('Pick a computer, or type its two IDs');return}
+ try{const r=await fetch(`/api/biu/probe?tx=${tx}&rx=${rx}`,{method:'POST'}),j=await r.json();toast(r.ok?'Asking it…':j.error||'Failed')}
  catch(e){toast('Failed')}
  setTimeout(pollBiu,400)}
 async function biuRefresh(){
- try{const r=await fetch('/api/biu/refresh',{method:'POST'}),j=await r.json();toast(r.ok?'Refreshing BIU…':j.error||'Failed')}
+ try{const r=await fetch('/api/biu/refresh',{method:'POST'}),j=await r.json();toast(r.ok?'Reading its blocks…':j.error||'Failed')}
  catch(e){toast('Failed')}
  setTimeout(pollBiu,400)}
-async function biuWriteTimeTemp(){
- const rm=document.getElementById('biuCfgRoom'),lk=document.getElementById('biuCfgLock'),tp=document.getElementById('biuCfgTemp');
- if(!rm||!lk||!tp)return;
- if(!confirm('Write room-lamp delay, auto-lock timer and ambient temp offset to the BIU (3B 8A)?\n\nRequires car stationary with engine OFF, ignition ON (KOEO).'))return;
- try{const r=await fetch(`/api/biu/custom?kind=1&a=${rm.value}&b=${lk.value}&c=${tp.value}`,{method:'POST'}),j=await r.json();
-  toast(r.ok?'Writing 3B 8A…':j.error||'Refused');setTimeout(pollBiu,600)}catch(e){toast('Failed')}}
-async function biuToggleOpt(by,bt,val,label){
- if(!confirm(`Change BIU option "${label}" via 3B 8C?\n\nRequires car stationary with engine OFF, ignition ON (KOEO).`))return;
- try{const r=await fetch(`/api/biu/custom?kind=2&a=${by}&b=${bt}&c=${val}`,{method:'POST'}),j=await r.json();
-  toast(r.ok?'Writing 3B 8C…':j.error||'Refused');setTimeout(pollBiu,600)}catch(e){toast('Failed')}}
 async function biuActuate(){
- const id=$('#biuOutId').value,val=$('#biuOutVal').value,ms=$('#biuOutMs').value;
- if(!confirm(`Momentarily test BIU output ${id} = ${val} for ${(ms/1000).toFixed(1)} s?\n\nRequires KOEO (engine OFF, ignition ON, stationary). Control returns to the BIU automatically.`))return;
+ const id=$('#biuOutId').value.trim(),val=$('#biuOutVal').value.trim(),ms=$('#biuOutMs').value;
+ if(!(parseInt(id)>0)){toast('Which output?');return}
+ if(!confirm(`Set output ${id} of ${compAddr(BIU&&BIU.tx||0)} to ${val} for ${(ms/1000).toFixed(1)} s?\n\nEngine off, ignition on, standing. It is given back by itself.`))return;
  try{const r=await fetch(`/api/biu/actuate?id=${encodeURIComponent(id)}&val=${encodeURIComponent(val)}&ms=${ms}`,{method:'POST'}),j=await r.json();
   toast(r.ok?'Testing output…':j.error||'Refused');setTimeout(pollBiu,350)}catch(e){toast('Failed')}}
 function biuPickTarget(){
- const p=$('#biuTarget').value.split(',');if(p.length===2){$('#biuTx').value=p[0];$('#biuRx').value=p[1]}}
+ const p=$('#biuTarget').value.split(',');if(p.length===2){$('#biuTx').value=compAddrIn(+p[0]);$('#biuRx').value=compAddrIn(+p[1])}}
+const compAddrIn=n=>'0x'+n.toString(16).toUpperCase();
 function biuPickPreset(){
- const v=$('#biuPreset').value;if(!v)return;
- const [tx,rx,hx]=v.split(',');$('#biuTx').value=tx;$('#biuRx').value=rx;$('#biuHex').value=hx;$('#biuPreset').value=''}
+ const v=$('#biuPreset').value;if(!v)return;$('#biuHex').value=v;$('#biuPreset').value=''}
 async function biuSend(){
  const tx=$('#biuTx').value.trim(),rx=$('#biuRx').value.trim(),hx=$('#biuHex').value.trim();
  if(!hx){toast('Enter hex bytes first');return}
@@ -1881,9 +1872,11 @@ async function biuSend(){
 /* ───────────── the car's computers (Car tab) ───────────── */
 /* Who a computer said it is, every way it was asked (Computers.h CompAsk);
    nothing here knows any computer in advance. */
-const ASKS=['OBD-II','SSM','KWP2000','UDS name','UDS part no.'];
+const ASKS=['OBD-II','SSM','KWP2000','UDS name','UDS part no.','its name (1A A0)'];
 const hexj=a=>(a||[]).map(h2).join('');
-const txt=a=>(a||[]).map(c=>c>=32&&c<127?String.fromCharCode(c):' ').join('').replace(/\s+/g,' ').trim();
+/* ASCII, and JIS X 0201 half-width katakana (0xA1-0xDF), as the car's A/C
+   unit gives its name (B4 B1 BA DD: ｴｱｺﾝ). */
+const txt=a=>(a||[]).map(c=>c>=32&&c<127?String.fromCharCode(c):c>=0xA1&&c<=0xDF?String.fromCharCode(0xFF61+c-0xA1):' ').join('').replace(/\s+/g,' ').trim();
 function compWho(f){
  const a=f.ask||[],ok=q=>a[q]&&a[q][0]===1,d=q=>a[q]?a[q][2]:[],out=[];
  if(ok(0))out.push('<b>OBD-II</b> (an emissions computer)');
@@ -1891,6 +1884,7 @@ function compWho(f){
  if(ok(2))out.push(`<b>KWP2000</b> "${esc(txt(d(2).slice(2)))}"`);
  if(ok(3))out.push(`<b>UDS</b> "${esc(txt(d(3).slice(3)))}"`);
  if(ok(4))out.push(`part no. "${esc(txt(d(4).slice(3)))}"`);
+ if(ok(5)&&txt(d(5).slice(2)))out.push(`name "${esc(txt(d(5).slice(2)))}"`);
  if(!out.length){const no=a.map((x,q)=>x&&x[0]===2?ASKS[q]:null).filter(Boolean);
   out.push(a.some(x=>x&&x[0])?'answers "are you there" only'+(no.length?` (refuses ${no.join(', ')})`:''):'not asked yet')}
  return out.join(' · ')}
@@ -1901,17 +1895,22 @@ async function pollCompOnce(){
  try{CC=await req('/api/computers',null,5000)}catch(e){return}
  renderComp();
  if(CC.phase)setTimeout(pollComp,1000)}
-const isRead=(tx,rx,l)=>(C.reads||[]).some(r=>(r.tx===tx&&r.lid===l)||(r.rx===rx&&r.lid===l));
+const isRead=(tx,rx,l,did)=>(C.reads||[]).some(r=>(r.tx===tx||r.rx===rx)&&(did?(r.did||0)===did:!r.did&&r.lid===l));
+const h4=n=>h2(n>>8&0xFF)+h2(n&0xFF);
+const rdName=r=>r.did?`22 ${h4(r.did)}`:`21 ${h2(r.lid)}`;
 function renderComp(){
  const d=CC;if(!d)return;
- const found=d.found||[],PH=['','asking','asking every 29-bit computer','asking who they are','searching','verifying','reading its outputs'];
- $('#ccSub').textContent=d.phase?`${PH[d.phase]||''} ${d.phase===4?'21 '+h2(d.at):d.phase===6?'30 '+h2(d.at):hex(d.at,3)}…`:found.length?`${found.length} found`:'';
+ biuTargets();if(BIU)biuOutputs();
+ if(CC_LEARN&&!d.learning&&!d.phase){CC_LEARN=false;if(d.learned)compReadAll()}
+ $('#ccLearnBtn').disabled=!!d.phase||!!d.learning;
+ const found=d.found||[],PH=['','asking','asking every 29-bit computer','asking who they are','searching','verifying','reading its outputs','asking its identifiers'];
+ $('#ccSub').textContent=d.phase?`${PH[d.phase]||''} ${d.phase===4?'21 '+h2(d.at):d.phase===6?'30 '+h2(d.at):d.phase===7?'22 '+h4(d.at):hex(d.at,3)}…`:found.length?`${found.length} found`:'';
  $('#ccBarBox').hidden=!d.phase;$('#ccBar').style.width=(d.pct||0)+'%';$('#ccBtn').disabled=!!d.phase;
  $('#ccList').innerHTML=found.length?found.map((f,i)=>{
   const s=d.searching===i&&d.phase===4?`<span class="muted">searching its data blocks… ${d.pct} %</span>`:
    f.search===3?'<span class="muted">no data blocks to search: it has no service 21</span>':
    f.search===2?(f.lids.length?f.lids.map(([l,n])=>`<span style="white-space:nowrap;margin-right:10px">21 ${h2(l)} · ${n} B `+
-    (isRead(f.tx,f.rx,l)?'<span class="ok">read</span>':`<button class="b s p" onclick="compRead(${f.tx},${f.rx},${l})">Read</button>`)+'</span>').join(''):
+    (isRead(f.tx,f.rx,l)?'<span class="ok">read</span>':`<button class="b s p" onclick="compRead(${f.tx},${f.rx},${l},0)">Read</button>`)+'</span>').join(''):
     '<span class="muted">no block answered</span>'):
    `<button class="b s" onclick="compSearch(${i})"${d.phase?' disabled':''}>Find its data</button>`;
   const o=d.searching===i&&d.phase===6?`<span class="muted">reading the state of its outputs… ${d.pct} %</span>`:
@@ -1920,8 +1919,16 @@ function renderComp(){
    f.outputs===2?((f.outs||[]).length?(f.outs||[]).map(([id,c,st])=>`<span style="white-space:nowrap;margin-right:10px">output 30 ${h2(id)}: `+
     (c?`<span class="warn">${esc(nrcSay(c))}</span>`:`state ${st.length?hexj(st):'–'}`)+'</span>').join(''):'<span class="muted">no outputs</span>'):
    `<button class="b s" title="Asks each output its state (30 id 01) - switches nothing" onclick="compOutputs(${i})"${d.phase?' disabled':''}>Find its outputs</button>`;
-  return`<div class="lr"><div class="lt"><span class="mono"><b>${compAddr(f.tx)}</b> → ${compAddr(f.rx)}</span></div>
+  const dd=d.searching===i&&d.phase===7?`<span class="muted">asking for its identifiers… ${d.pct} %</span>`:
+   f.dids===3?'<span class="muted">no identifiers to read: it has no service 22</span>':
+   f.dids===4?'<span class="muted">service 22 there, but no list of its identifiers (22 xx00)</span>':
+   f.dids===2?((f.dl||[]).length?(f.dl||[]).map(([id,n,c])=>`<span style="white-space:nowrap;margin-right:10px">22 ${h4(id)} · `+
+    (n?`${n} B `+(isRead(f.tx,f.rx,0,id)?'<span class="ok">read</span>':f.tx>0x7FF||f.tx<0x700?'':`<button class="b s p" onclick="compRead(${f.tx},${f.rx},0,${id})">Read</button>`):
+     `<span class="muted">${c?'refused '+h2(c):'no answer'}</span>`)+'</span>').join(''):'<span class="muted">no identifiers listed</span>'):
+   `<button class="b s" title="Asks for its lists of identifiers (22 xx00) and reads each once" onclick="compDids(${i})"${d.phase?' disabled':''}>Find its identifiers</button>`;
+  return`<div class="lr"><div class="lt"><span class="mono"><b>${compAddr(f.tx)}</b> → ${compAddr(f.rx)}</span>${f.added?' <span class="muted">added by hand</span>':''}</div>
    <div style="white-space:normal">${compWho(f)}</div><div class="ls" style="justify-content:flex-start;flex-wrap:wrap">${s}</div>
+   <div class="ls" style="justify-content:flex-start;flex-wrap:wrap">${dd}</div>
    <div class="ls" style="justify-content:flex-start;flex-wrap:wrap">${o}</div></div>`}).join(''):
   `<p class="say" style="margin:0">${d.phase?'Asking…':d.scanned?'Nothing answered.':'Not looked yet.'}</p>`;
  $('#ccSay').innerHTML=(d.note?`<span class="warn">Stopped: ${esc(d.note)}</span>. `:'')+
@@ -1929,14 +1936,33 @@ function renderComp(){
   (d.scanned&&found.length<=2?'Fewer than expected? A computer may answer only on another bus (the body computer is the gateway to it): '+
    'record the bus while a scan tool reads it (Bus tab, Raw recording, master\'s requests off) and the tool\'s requests are in the file. ':'');
  const rs=d.reads||[];
- $('#ccRead').innerHTML=(C.reads||[]).length?(C.reads||[]).map((r,i)=>{const s=rs[i]&&rs[i].tx===r.tx&&rs[i].lid===r.lid?rs[i]:null;
-  return`<div class="lr"><div class="lt"><span><span class="mono"><b>${compAddr(r.tx)}</b> → ${compAddr(r.rx)} <b>21 ${h2(r.lid)}</b></span> every ${r.ms} ms</span>
+ $('#ccRead').innerHTML=(C.reads||[]).length?(C.reads||[]).map((r,i)=>{const s=rs[i]&&rs[i].tx===r.tx&&rs[i].lid===r.lid&&(rs[i].did||0)===(r.did||0)?rs[i]:null;
+  return`<div class="lr"><div class="lt"><span><span class="mono"><b>${compAddr(r.tx)}</b> → ${compAddr(r.rx)} <b>${rdName(r)}</b></span> every ${r.ms} ms</span>
    <button class="x" title="Stop reading it" onclick="compUnread(${i})">✕</button></div>
    <div class="ls"><span>${s?`${s.reads} answers (${s.len} bytes), ${s.fails} failed · ${s.age==null?'no answer yet':s.age<2000?'last just now':'last '+ago(Math.round(s.age/1000))}`+
    (s.note?` · <span class="warn">${esc(s.note)}</span>`:''):'not read yet'}</span></div></div>`}).join('')+
-  '<p class="say" style="margin:8px 0 0">In the Bus tab\'s frame table as rows of their own (e.g. <b>0x750 21 50 · 0-7</b>): '+
+  '<p class="say" style="margin:8px 0 0">In the Bus tab\'s frame table as rows of their own (e.g. <b>0x750 21 50 · 0-7</b>, '+
+  'or <b>0x750 22 4101</b> - an identifier\'s first eight bytes): '+
   'teach by doing finds a door or a switch there as on any frame, and <b>Map</b> names a bit or a byte.</p>':
-  '<p class="say" style="margin:0">None. <b>Read</b> a block a computer\'s search found.</p>'}
+  '<p class="say" style="margin:0">None. <b>Read</b> a block or an identifier a computer\'s search found.</p>';
+ $('#ccRead').innerHTML+='<div class="row" style="margin-top:8px"><button class="b s" onclick="compReadAll()">Read everything found</button></div>'}
+async function compLearn(){
+ try{const r=await fetch('/api/computers/learn',{method:'POST'}),j=await r.json();toast(r.ok?'Learning what every computer has…':j.error||'Failed');
+  if(r.ok)CC_LEARN=true}
+ catch(e){toast('Failed')}
+ setTimeout(pollComp,500)}
+let CC_LEARN=false;
+/* Every block and identifier the searches found and not yet read: into the
+   reads table (blocks every 1 s, identifiers every 2 s; 48 at most). */
+async function compReadAll(){
+ if(!LOADED||!CC)return;
+ const rd=(C.reads||[]).slice();let n=0;
+ for(const f of CC.found||[]){
+  for(const [l] of f.lids||[]){if(rd.length>=48)break;if(isRead(f.tx,f.rx,l)||rd.some(r=>r.rx===f.rx&&r.tx!==f.tx))continue;rd.push({tx:f.tx,rx:f.rx,lid:l,ms:1000});n++}
+  if(f.tx<0x700||f.tx>0x7FF)continue;
+  for(const [id,len] of f.dl||[]){if(rd.length>=48)break;if(!len||isRead(f.tx,f.rx,0,id)||rd.some(r=>r.rx===f.rx&&r.tx!==f.tx))continue;rd.push({tx:f.tx,rx:f.rx,lid:0,did:id,ms:2000});n++}}
+ if(!n){toast('Nothing new to read');return}
+ C.reads=rd;setDirty(true);await save();renderComp();toast(`Reading ${n} more into the frame table`)}
 async function compScan(){
  try{const r=await fetch('/api/computers/scan',{method:'POST'}),j=await r.json();toast(r.ok?'Asking every address…':j.error||'Failed')}
  catch(e){toast('Failed')}
@@ -1948,17 +1974,28 @@ async function compOutputs(i){
  try{const r=await fetch('/api/computers/outputs?i='+i,{method:'POST'}),j=await r.json();toast(r.ok?'Asking each output its state…':j.error||'Failed')}
  catch(e){toast('Failed')}
  setTimeout(pollComp,500)}
+async function compDids(i){
+ try{const r=await fetch('/api/computers/dids?i='+i,{method:'POST'}),j=await r.json();toast(r.ok?'Asking for its identifiers…':j.error||'Failed')}
+ catch(e){toast('Failed')}
+ setTimeout(pollComp,500)}
+async function compAdd(){
+ const tx=parseInt($('#ccAddTx').value),rx=parseInt($('#ccAddRx').value);
+ if(!(tx>0)||!(rx>0)){toast('Two IDs, e.g. 0x7DE and 0x764');return}
+ try{const r=await fetch(`/api/computers/add?tx=${tx}&rx=${rx}`,{method:'POST'}),j=await r.json();toast(r.ok?'Asking it who it is…':j.error||'Failed')}
+ catch(e){toast('Failed')}
+ setTimeout(pollComp,500)}
 async function compSearch(i){
  try{const r=await fetch('/api/computers/search?i='+i,{method:'POST'}),j=await r.json();toast(r.ok?'Asking for its blocks…':j.error||'Failed')}
  catch(e){toast('Failed')}
  setTimeout(pollComp,500)}
-async function compRead(tx,rx,lid){
+async function compRead(tx,rx,lid,did){
  if(!LOADED){toast('Not loaded yet');return}
  const rd=C.reads||[];
- const dup=rd.find(r=>(r.tx===tx&&r.lid===lid)||(r.rx===rx&&(r.lid===lid||r.tx!==tx)));
+ const same=r=>(r.lid||0)===(did?0:lid)&&(r.did||0)===(did||0);
+ const dup=rd.find(r=>(r.tx===tx&&same(r))||(r.rx===rx&&(same(r)||r.tx!==tx)));
  if(dup){toast(`Already reading ${compAddr(rx)} via ${compAddr(dup.tx)} — remove it first`);return}
- if(rd.length>=16){toast('16 blocks at most');return}
- C.reads=rd.concat([{tx,rx,lid,ms:500}]);setDirty(true);await save();renderComp()}
+ if(rd.length>=48){toast('48 reads at most');return}
+ C.reads=rd.concat([did?{tx,rx,lid:0,did,ms:1000}:{tx,rx,lid,ms:500}]);setDirty(true);await save();renderComp()}
 async function compUnread(i){C.reads=(C.reads||[]).filter((_,k)=>k!==i);setDirty(true);await save();renderComp()}
 const kb=b=>b<1024?b+' B':b<1048576?(b/1024).toFixed(0)+' KB':(b/1048576).toFixed(2)+' MB';
 const dur=s=>{s=Math.round(s);return s<60?s+' s':Math.floor(s/60)+' min '+String(s%60).padStart(2,'0')+' s'};
@@ -2030,7 +2067,10 @@ async function fwInfo(){
   $('#fwInfo').innerHTML=`Version <b>${esc(d.version)}</b> · build ${esc(d.build.slice(0,8))} · slot ${esc(d.slot)}`+
    (d.trial?' · <b>new, on trial</b>: kept once it has run 30 s':'')+
    (d.rolled_back?' · <b>the last update did not run properly</b> - the master went back to this firmware':'')+
-   (d.allowed?'':` · updates refused now: ${esc(d.why)}`);
+   (d.allowed?'':` · updates refused now: ${esc(d.why)}`)+
+   (d.mem?'<br>Memory: '+(d.mem.ps_size?`<b>PSRAM ${(d.mem.ps_size/1048576).toFixed(1)} MB</b> (${(d.mem.ps_free/1048576).toFixed(1)} MB free`+
+     `${d.mem.learner_ps?', the learner\'s tables there':''})`:'<b>no PSRAM</b> on this module - everything in the internal memory, as before')+
+     ` · internal ${Math.round(d.mem.int_free/1024)} KB free, lowest ${Math.round(d.mem.int_min/1024)} KB`:'');
   return d}catch(e){return null}}
 async function fwUpload(){
  const f=$('#fwFile').files[0],say=m=>$('#fwSay').textContent=m;
@@ -2281,7 +2321,7 @@ void WebPortal::setupRoutes() {
     });
 
     s_server.on("/api/config", HTTP_GET, []() {
-        JsonDocument doc;
+        JsonDocument doc(memJson());
         Cfg.toJson(doc);
         sendJson(doc);
     });
@@ -2305,7 +2345,7 @@ void WebPortal::setupRoutes() {
         s_up = UP_NONE;
         if (ok) { sendOk(); return; }
         log_w("portal: settings not saved: %s", why);
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["error"] = why;
         sendJson(d, 400);
     }, []() {
@@ -2332,13 +2372,25 @@ void WebPortal::setupRoutes() {
         Ssm2Status ss;
         ssm2GetStatus(ss);
 
-        JsonDocument doc;
+        JsonDocument doc(memJson());
         doc["uptime"] = millis() / 1000;
         doc["heap"]   = ESP.getFreeHeap();
         // The lowest it has been since boot, and the largest single block: a
         // save needs ~30 KB of the car's settings at once.
         doc["heap_min"]   = ESP.getMinFreeHeap();
         doc["heap_block"] = ESP.getMaxAllocHeap();
+        // PSRAM (Mem.h), when the module has it: the learner's tables and the
+        // big documents live there; the figures above are the internal heap.
+        MemStats ms;
+        memStats(ms);
+        if (ms.psTotal) {
+            JsonObject ps = doc["psram"].to<JsonObject>();
+            ps["size"]    = ms.psTotal;
+            ps["free"]    = ms.psFree;
+            ps["min"]     = ms.psMin;
+            ps["block"]   = ms.psBlock;
+            ps["learner"] = learnerInPsram();
+        }
         // The least stack any CAN-side task has had left: an overflow is a
         // panic, and a panic restarts the master mid-drive.
         doc["stack"]      = st.stackMinFree;
@@ -2481,7 +2533,7 @@ void WebPortal::setupRoutes() {
 
     /* The Bus tab's frame list, polled only while that tab is open. */
     s_server.on("/api/bus", HTTP_GET, []() {
-        JsonDocument doc;
+        JsonDocument doc(memJson());
         JsonArray ca = doc["census"].to<JsonArray>();
         // ?e=1 (teach by doing): each bit's flip counter as well, 128 hex digits.
         const bool edges = s_server.arg("e") == "1";
@@ -2514,7 +2566,7 @@ void WebPortal::setupRoutes() {
      * flash, so one drive can say which fault it is.
      */
     s_server.on("/api/evlog", HTTP_GET, []() {
-        JsonDocument doc;
+        JsonDocument doc(memJson());
         static EvView ev[48];
         const size_t n = masterEventLog(ev, 48);
         doc["now"] = millis();
@@ -2540,7 +2592,7 @@ void WebPortal::setupRoutes() {
         codesGetStatus(*cs);
         Ssm2Status ss;
         ssm2GetStatus(ss);
-        JsonDocument doc;
+        JsonDocument doc(memJson());
         doc["read"]  = cs->haveRead;
         doc["all"]   = cs->allScanned;
         doc["age"]   = cs->readAgeMs / 1000;
@@ -2596,14 +2648,14 @@ void WebPortal::setupRoutes() {
         char why[80];
         const int slot = s_server.hasArg("slot") ? (int)s_server.arg("slot").toInt() : -1;
         if (codesRequestClearModule(slot, why, sizeof why)) { sendOk(); return; }
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["error"] = (const char *)why;
         sendJson(d, 409);
     });
     s_server.on("/api/service/reset", HTTP_POST, []() {
         char why[80];
         if (masterServiceReset(why, sizeof why)) { sendOk(); return; }
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["error"] = why;
         String out;
         serializeJson(d, out);
@@ -2618,7 +2670,7 @@ void WebPortal::setupRoutes() {
         static constexpr size_t MAX_LIST = 64;
         LogFileInfo *li = (LogFileInfo *)malloc(MAX_LIST * sizeof(LogFileInfo));
         const size_t n = li ? driveLogList(li, MAX_LIST) : 0;
-        JsonDocument doc;
+        JsonDocument doc(memJson());
         doc["on"]      = st.on;
         doc["rec"]     = st.recording;
         doc["file"]    = st.file;
@@ -2670,7 +2722,7 @@ void WebPortal::setupRoutes() {
     s_server.on("/api/computers", HTTP_GET, []() {
         CompStatus st;
         compGetStatus(st);
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["phase"]     = st.phase;
         d["at"]        = st.at;
         d["pct"]       = st.pct;
@@ -2678,6 +2730,8 @@ void WebPortal::setupRoutes() {
         d["searching"] = st.searching;
         d["skipped"]   = st.skipped;
         d["note"]      = st.note;
+        d["learning"]  = st.learning;
+        d["learned"]   = st.learned;
         JsonArray fa = d["found"].to<JsonArray>();
         CompFound f;                           // ~350 B of the loop task's 12 KB, not static RAM
         for (size_t i = 0; compFoundAt(i, f); i++) {
@@ -2705,6 +2759,15 @@ void WebPortal::setupRoutes() {
                 JsonArray sb = e.add<JsonArray>();
                 for (uint8_t b = 0; b < f.outLen[k] && b < 4; b++) sb.add(f.outState[k][b]);
             }
+            if (f.added) o["added"] = true;
+            o["dids"] = f.dids;
+            JsonArray da = o["dl"].to<JsonArray>();
+            for (uint8_t k = 0; k < f.nDids; k++) {
+                JsonArray e = da.add<JsonArray>();
+                e.add(f.did[k]);
+                e.add(f.didLen[k]);
+                e.add(f.didCode[k]);
+            }
             JsonArray la = o["lids"].to<JsonArray>();
             for (uint8_t k = 0; k < f.nLids; k++) {
                 JsonArray l = la.add<JsonArray>();
@@ -2718,6 +2781,7 @@ void WebPortal::setupRoutes() {
             JsonObject o = ra.add<JsonObject>();
             o["tx"] = r.tx;
             o["lid"] = r.lid;
+            if (r.did) o["did"] = r.did;
             o["reads"] = r.reads;
             o["fails"] = r.fails;
             o["len"] = r.len;
@@ -2729,7 +2793,7 @@ void WebPortal::setupRoutes() {
     s_server.on("/api/computers/scan", HTTP_POST, []() {
         char why[96] = "";
         if (compRequestScan(why, sizeof why)) { sendOk(); return; }
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["error"] = why;
         sendJson(d, 409);
     });
@@ -2737,29 +2801,52 @@ void WebPortal::setupRoutes() {
         char why[96] = "";
         const long i = s_server.hasArg("i") ? s_server.arg("i").toInt() : -1;
         if (i >= 0 && compRequestOutputs((size_t)i, why, sizeof why)) { sendOk(); return; }
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["error"] = *why ? why : "which computer?";
+        sendJson(d, 409);
+    });
+    s_server.on("/api/computers/learn", HTTP_POST, []() {
+        char why[96] = "";
+        if (compRequestLearn(why, sizeof why)) { sendOk(); return; }
+        JsonDocument d(memJson());
+        d["error"] = why;
+        sendJson(d, 409);
+    });
+    s_server.on("/api/computers/dids", HTTP_POST, []() {
+        char why[96] = "";
+        const long i = s_server.hasArg("i") ? s_server.arg("i").toInt() : -1;
+        if (i >= 0 && compRequestDids((size_t)i, why, sizeof why)) { sendOk(); return; }
+        JsonDocument d(memJson());
+        d["error"] = *why ? why : "which computer?";
+        sendJson(d, 409);
+    });
+    s_server.on("/api/computers/add", HTTP_POST, []() {
+        char why[96] = "";
+        const uint32_t tx = (uint32_t)strtoul(s_server.arg("tx").c_str(), nullptr, 0);
+        const uint32_t rx = (uint32_t)strtoul(s_server.arg("rx").c_str(), nullptr, 0);
+        if (compAdd(tx, rx, why, sizeof why)) { sendOk(); return; }
+        JsonDocument d(memJson());
+        d["error"] = why;
         sendJson(d, 409);
     });
     s_server.on("/api/computers/search", HTTP_POST, []() {
         char why[96] = "";
         const long i = s_server.hasArg("i") ? s_server.arg("i").toInt() : -1;
         if (i >= 0 && compRequestSearch((size_t)i, why, sizeof why)) { sendOk(); return; }
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["error"] = *why ? why : "which computer?";
         sendJson(d, 409);
     });
 
     /*
-     * 5th-Gen Subaru BM Legacy Body Integrated Unit (BIU, 0x750 -> 0x758),
-     * Lineartronic CVT gateway readout, KOEO customization, bounded output
-     * actuation, and interactive ISO-TP command console (Biu.h).
+     * Talking to one computer (Biu.h): its data blocks, a bounded output test
+     * and the command console - no address, block or output built in.
      */
     s_server.on("/api/biu", HTTP_GET, []() {
         BiuStatus *bs = (BiuStatus *)malloc(sizeof(BiuStatus));
         if (!bs) { s_server.send(503, "application/json", "{\"error\":\"out of memory\"}"); return; }
         biuGetStatus(*bs);
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["conn"]       = bs->connected;
         d["busy"]       = bs->busy;
         d["pct"]        = bs->pct;
@@ -2774,51 +2861,6 @@ void WebPortal::setupRoutes() {
         ao["id"]      = bs->actId;
         ao["val"]     = bs->actVal;
         ao["left_ms"] = bs->actLeftMs;
-
-        const BiuDecoded &dc = bs->dec;
-        JsonObject o = d["dec"].to<JsonObject>();
-        o["have40"] = dc.have40;
-        if (dc.have40) {
-            o["batt"]     = dc.ctrlBattV;
-            o["backup"]   = dc.backupBattV;
-            o["ign"]      = dc.ignV;
-            o["acc"]      = dc.accV;
-            o["illum"]    = dc.illumPct;
-            o["amb"]      = dc.ambientC;
-            o["fuel_ohm"] = dc.fuelOhm;
-            o["keys"]     = dc.regKeys;
-        }
-        o["have41"] = dc.have41;
-        if (dc.have41) {
-            o["wheel"]     = dc.wheelKmh;
-            o["fcode"]     = dc.vdcFcode;
-            o["blower"]    = dc.blowerStep;
-            o["fuel_cc"]   = dc.fuelCcPerS;
-            o["clt"]       = dc.coolantC;
-            o["cvt_stage"] = dc.cvtStage;
-            o["shift"]     = dc.shiftPos;
-        }
-        o["have50"] = dc.have50;
-        o["have51"] = dc.have51;
-        o["sw"]     = dc.swBits;
-        o["have52"] = dc.have52;
-        if (dc.have52) {
-            o["room_delay"] = dc.roomLampDelay;
-            o["autolock_s"] = dc.autoLockSec;
-            o["temp_half"]  = dc.tempOffsetHalfC;
-        }
-        o["have53"] = dc.have53;
-        if (dc.have53) {
-            JsonArray oa = o["opt"].to<JsonArray>();
-            for (uint8_t i = 0; i < dc.optLen; i++) oa.add(dc.optBytes[i]);
-        }
-        o["have54"]  = dc.have54;
-        o["factory"] = dc.factoryMode;
-        o["cvt_ok"]  = dc.cvtTempOk;
-        if (dc.cvtTempOk) {
-            o["cvt_c"]    = dc.cvtTempC;
-            o["cvt_part"] = (const char *)dc.cvtPart;
-        }
 
         JsonArray ba = d["blocks"].to<JsonArray>();
         for (uint8_t i = 0; i < bs->nBlocks; i++) {
@@ -2855,21 +2897,14 @@ void WebPortal::setupRoutes() {
     });
     s_server.on("/api/biu/probe", HTTP_POST, []() {
         char why[96] = "";
-        if (biuRequestProbe(why, sizeof why)) { sendOk(); return; }
+        const uint32_t tx = (uint32_t)strtoul(s_server.arg("tx").c_str(), nullptr, 0);
+        const uint32_t rx = (uint32_t)strtoul(s_server.arg("rx").c_str(), nullptr, 0);
+        if (biuRequestProbe(tx, rx, why, sizeof why)) { sendOk(); return; }
         JsonDocument d; d["error"] = (const char *)why; sendJson(d, 409);
     });
     s_server.on("/api/biu/refresh", HTTP_POST, []() {
         char why[96] = "";
         if (biuRequestRefresh(why, sizeof why)) { sendOk(); return; }
-        JsonDocument d; d["error"] = (const char *)why; sendJson(d, 409);
-    });
-    s_server.on("/api/biu/custom", HTTP_POST, []() {
-        char why[96] = "";
-        const int kind = (int)s_server.arg("kind").toInt();
-        const int a    = (int)s_server.arg("a").toInt();
-        const int b    = (int)s_server.arg("b").toInt();
-        const int c    = (int)s_server.arg("c").toInt();
-        if (biuRequestCustomWrite((BiuCustomKind)kind, a, b, c, why, sizeof why)) { sendOk(); return; }
         JsonDocument d; d["error"] = (const char *)why; sendJson(d, 409);
     });
     s_server.on("/api/biu/actuate", HTTP_POST, []() {
@@ -2910,7 +2945,7 @@ void WebPortal::setupRoutes() {
         static const char *const STATE[] = {"none", "off", "erasing", "recording", "full", "stopped"};
         RawRecStatus st;
         rawRecStatus(st);
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["state"]   = STATE[st.state < 6 ? st.state : 0];
         d["used"]    = st.used;
         d["cap"]     = st.cap;
@@ -2922,12 +2957,27 @@ void WebPortal::setupRoutes() {
         d["erase"]   = st.erasePct;
         d["size"]    = rawRecSize();
         d["note"]    = st.note;
+        d["tail"]    = st.tailBytes;
+        if (st.bbOn) {
+            static const char *const BBST[] = {"off", "rolling", "window", "held", "saving"};
+            JsonObject b = d["bb"].to<JsonObject>();
+            b["size"]   = st.bbSize;
+            b["bytes"]  = st.bbBytes;
+            b["span"]   = st.bbSpanMs;
+            b["state"]  = BBST[st.bbState < 5 ? st.bbState : 0];
+            b["why"]    = st.bbWhy;
+            b["ago"]    = st.bbHeldAgoMs;
+            b["pct"]    = st.bbSavePct;
+            b["saved"]  = st.bbSavedBytes;
+            b["note"]   = st.bbNote;
+        }
         sendJson(d);
     });
     s_server.on("/api/rawrec/arm", HTTP_POST, []() {
         char why[120] = "";
-        if (rawRecArm(why, sizeof why)) { sendOk(); return; }
-        JsonDocument d;
+        const bool history = s_server.hasArg("history") && s_server.arg("history") == "1";
+        if (rawRecArm(why, sizeof why, history)) { sendOk(); return; }
+        JsonDocument d(memJson());
         d["error"] = why;
         sendJson(d, 409);
     });
@@ -2935,7 +2985,7 @@ void WebPortal::setupRoutes() {
     s_server.on("/api/rawrec/release", HTTP_POST, []() {
         char why[120] = "";
         if (rawRecRelease(why, sizeof why)) { sendOk(); return; }
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["error"] = why;
         sendJson(d, 409);
     });
@@ -2960,6 +3010,43 @@ void WebPortal::setupRoutes() {
             at += n;
         }
         free(buf);
+    });
+    /*
+     * The black box (PSRAM): straight from PSRAM as a file of the recording's
+     * format; held from the portal; let roll again; the one saved on the logs
+     * partition, downloaded or deleted.
+     */
+    s_server.on("/api/rawrec/bb", HTTP_GET, []() {
+        const uint32_t size = rawRecBbSize();
+        uint8_t *buf = size ? (uint8_t *)malloc(2048) : nullptr;
+        if (!buf) {
+            s_server.send(size ? 503 : 404, "application/json",
+                          size ? "{\"error\":\"no memory for the download\"}" : "{\"error\":\"no black box\"}");
+            return;
+        }
+        s_server.sendHeader("Content-Disposition", "attachment; filename=\"blackbox.rec\"");
+        s_server.setContentLength(size);
+        s_server.send(200, "application/octet-stream", "");
+        WiFiClient client = s_server.client();
+        for (uint32_t at = 0; at < size && client.connected();) {
+            const size_t n = size - at < 2048 ? size - at : 2048;
+            if (!rawRecBbRead(at, buf, n) || client.write(buf, n) != n) break;
+            at += n;
+        }
+        free(buf);
+    });
+    s_server.on("/api/rawrec/bb/keep", HTTP_POST, []() { rawRecTrigger(BBW_MANUAL); sendOk(); });
+    s_server.on("/api/rawrec/bb/resume", HTTP_POST, []() { rawRecBbResume(); sendOk(); });
+    s_server.on("/api/rawrec/bb/saved", HTTP_GET, []() {
+        File f = driveLogAuxOpen(rawRecBbSavedPath());
+        if (!f) { s_server.send(404, "application/json", "{\"error\":\"no black box saved\"}"); return; }
+        s_server.sendHeader("Content-Disposition", "attachment; filename=\"blackbox-saved.rec\"");
+        s_server.streamFile(f, "application/octet-stream");
+        f.close();
+    });
+    s_server.on("/api/rawrec/bb/delete", HTTP_POST, []() {
+        driveLogAuxRemove(rawRecBbSavedPath());
+        sendOk();
     });
 
     s_server.on("/api/evlog/clear", HTTP_POST, []() { masterEventLogClear(); sendOk(); });
@@ -2989,19 +3076,13 @@ void WebPortal::setupRoutes() {
     s_server.on("/api/bus_defaults", HTTP_POST, []() {
         Cfg.loadBusDefaults();
         Cfg.save();
-        masterBeforeRestart();
-        sendOk();
-        delay(300);
-        ESP.restart();
+        masterPlannedRestart(sendOk);        // answered first: a held black box is saved after
     });
 
     s_server.on("/api/defaults", HTTP_POST, []() {
         Cfg.loadDefaults();
         Cfg.save();
-        masterBeforeRestart();
-        sendOk();
-        delay(300);
-        ESP.restart();
+        masterPlannedRestart(sendOk);
     });
 
     /*
@@ -3012,7 +3093,7 @@ void WebPortal::setupRoutes() {
     s_server.on("/api/update", HTTP_GET, []() {
         FwStatus fs;
         fwStatus(fs);
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["version"]     = fs.version;
         d["build"]       = fs.build;
         d["slot"]        = fs.slot;
@@ -3024,23 +3105,28 @@ void WebPortal::setupRoutes() {
         char why[48] = "";
         d["allowed"]     = fwUpdateAllowed(why, sizeof why);
         d["why"]         = why;
+        MemStats ms;
+        memStats(ms);
+        JsonObject mo = d["mem"].to<JsonObject>();
+        mo["int_free"]   = ms.intFree;
+        mo["int_min"]    = ms.intMin;
+        mo["ps_size"]    = ms.psTotal;
+        mo["ps_free"]    = ms.psFree;
+        mo["learner_ps"] = learnerInPsram();
         sendJson(d);
     });
     static bool s_updOk = false;
     static char s_updWhy[96] = "";
     s_server.on("/api/update", HTTP_POST, []() {
         if (!s_updOk) {
-            JsonDocument d;
+            JsonDocument d(memJson());
             d["error"] = s_updWhy[0] ? s_updWhy : "no firmware received";
             String out;
             serializeJson(d, out);
             s_server.send(409, "application/json", out);
             return;
         }
-        masterBeforeRestart();
-        sendOk();
-        delay(300);
-        ESP.restart();
+        masterPlannedRestart(sendOk);
     }, []() {
         // Called as the upload arrives: the whole of it, before the answer above.
         HTTPUpload &up = s_server.upload();
@@ -3063,12 +3149,7 @@ void WebPortal::setupRoutes() {
         }
     });
 
-    s_server.on("/api/reboot", HTTP_POST, []() {
-        masterBeforeRestart();
-        sendOk();
-        delay(300);
-        ESP.restart();
-    });
+    s_server.on("/api/reboot", HTTP_POST, []() { masterPlannedRestart(sendOk); });
 
     // Captive-portal probes and anything unknown land on the page itself.
     s_server.onNotFound([]() {
