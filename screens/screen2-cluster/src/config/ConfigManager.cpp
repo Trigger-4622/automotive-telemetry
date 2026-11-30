@@ -13,7 +13,10 @@
 #include <WiFi.h>
 
 #include "DisplayManager.h"
+#include "PsramSupport.h"
+#include "Theme.h"
 #include "UIBuilder.h"
+#include "Units.h"
 #include "HardwareConfig.h"
 #include "MasterPacket.h"
 #include "TelemetryStore.h"
@@ -111,6 +114,9 @@ void ConfigManager::begin() {
                   FS_PARTITION_LABEL);
             // The gauges still run, on the built-in layout; only saving is out.
             deserializeJson(_layout, DEFAULT_LAYOUT);
+            Themes.begin(_layout["themes"].as<JsonVariantConst>());
+            Themes.select(themeDay());
+            Units.configure(unitsSpeed(), unitsTemp(), unitsPress());
             return;
         }
     }
@@ -119,6 +125,7 @@ void ConfigManager::begin() {
           (unsigned)STUDIO_HTML_GZ_LEN);
 
     if (!LittleFS.exists("/assets")) LittleFS.mkdir("/assets");
+    if (!LittleFS.exists("/themes")) LittleFS.mkdir("/themes");
     // An upload a power cut stopped half way: never applied, only in the way.
     if (LittleFS.exists(LAYOUT_UP)) LittleFS.remove(LAYOUT_UP);
 
@@ -146,6 +153,9 @@ void ConfigManager::begin() {
               "screens that come up by themselves, the car from above)");
         persistLayout();
     }
+    Themes.begin(_layout["themes"].as<JsonVariantConst>());
+    Themes.select(themeDay());
+    Units.configure(unitsSpeed(), unitsTemp(), unitsPress());
 }
 
 bool ConfigManager::saveTouchCal(const TouchCal &c) {
@@ -441,6 +451,9 @@ bool ConfigManager::applyLayoutFile(const char *path, char *why, size_t whyLen, 
         restoreStoredLayout();
         return false;
     }
+    Themes.begin(_layout["themes"].as<JsonVariantConst>());
+    Themes.select(themeDay());
+    Units.configure(unitsSpeed(), unitsTemp(), unitsPress());
     return true;
 }
 
@@ -604,12 +617,85 @@ void ConfigManager::setupRoutes() {
         // from the one above; the screens and lamps all live in it.
         lv_mem_monitor_t mon;
         lv_mem_monitor(&mon);
-        doc["lvgl_used"]  = mon.total_size - mon.free_size;
-        doc["lvgl_total"] = mon.total_size;
+        doc["lvgl_used"]       = mon.total_size - mon.free_size;
+        doc["lvgl_total"]      = mon.total_size;
+        doc["psram_total"]     = psramTotalBytes();
+        doc["psram_free"]      = psramFreeBytes();
+        doc["psram_img_cache"] = psramAssetCacheBytes();
+        doc["active_theme"]    = Themes.active().id;
         if (_screensLeftOut) doc["screens_left_out"] = _screensLeftOut;   // the layout's, no room
         String out;
         serializeJson(doc, out);
         _server.send(200, "application/json", out);
+    });
+
+    // ---- themes (shipped + custom user CRUD + live preview) ---------------
+    _server.on("/api/themes", HTTP_GET, [this]() {
+        JsonDocument doc;
+        doc["day"]    = themeDay();
+        doc["night"]  = themeNight();
+        doc["active"] = Themes.active().id;
+        Themes.toJson(doc["themes"].to<JsonArray>());
+        String out;
+        serializeJson(doc, out);
+        _server.send(200, "application/json", out);
+    });
+
+    _server.on("/api/theme", HTTP_POST, [this]() {
+        JsonDocument body;
+        if (deserializeJson(body, _server.arg("plain")) || !body.is<JsonObject>()) {
+            _server.send(400, "application/json", "{\"error\":\"bad json\"}");
+            return;
+        }
+        String err;
+        if (!Themes.saveTheme(body.as<JsonObjectConst>(), err)) {
+            JsonDocument d;
+            d["error"] = err;
+            String out;
+            serializeJson(d, out);
+            _server.send(400, "application/json", out);
+            return;
+        }
+        const char *id = body["id"] | "";
+        if (id[0]) UI.showThemePreview(id);
+        sendJsonOk();
+    });
+
+    _server.on("/api/theme/delete", HTTP_POST, [this]() {
+        String id = _server.arg("id");
+        if (!id.length()) {
+            JsonDocument body;
+            if (!deserializeJson(body, _server.arg("plain")))
+                id = String(body["id"] | "");
+        }
+        String err;
+        if (!Themes.deleteTheme(id.c_str(), err)) {
+            JsonDocument d;
+            d["error"] = err;
+            String out;
+            serializeJson(d, out);
+            _server.send(400, "application/json", out);
+            return;
+        }
+        sendJsonOk();
+    });
+
+    _server.on("/api/theme/active", HTTP_POST, [this]() {
+        JsonDocument body;
+        if (deserializeJson(body, _server.arg("plain"))) {
+            _server.send(400, "application/json", "{\"error\":\"bad json\"}");
+            return;
+        }
+        const char *id   = body["id"]   | "";
+        const char *slot = body["slot"] | "preview";
+        if (!Themes.find(id)) {
+            _server.send(404, "application/json", "{\"error\":\"unknown theme\"}");
+            return;
+        }
+        if (!strcmp(slot, "day"))        _layout["global"]["theme_day"]   = id;
+        else if (!strcmp(slot, "night")) _layout["global"]["theme_night"] = id;
+        UI.showThemePreview(id);
+        sendJsonOk();
     });
 
     // ---- asset management -------------------------------------------------
@@ -647,8 +733,12 @@ void ConfigManager::setupRoutes() {
         String name = _server.arg("name");
         name.replace("..", "");                    // no path traversal
         name.replace("/", "");
-        if (name.length() && LittleFS.remove("/assets/" + name)) sendJsonOk();
-        else _server.send(404, "application/json", "{\"error\":\"not found\"}");
+        if (name.length() && LittleFS.remove("/assets/" + name)) {
+            psramInvalidateAssets();
+            sendJsonOk();
+        } else {
+            _server.send(404, "application/json", "{\"error\":\"not found\"}");
+        }
     });
 
     /*
@@ -754,6 +844,7 @@ void ConfigManager::handleAssetUpload() {
     } else if (up.status == UPLOAD_FILE_END) {
         if (_uploadFile) {
             _uploadFile.close();
+            psramInvalidateAssets();
             log_i("Asset upload done: %u bytes", (unsigned)up.totalSize);
         }
     } else if (up.status == UPLOAD_FILE_ABORTED) {

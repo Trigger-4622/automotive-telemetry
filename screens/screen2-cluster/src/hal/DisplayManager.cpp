@@ -9,6 +9,7 @@
 #include <esp_heap_caps.h>
 
 #include "ConfigManager.h"
+#include "PsramSupport.h"
 
 DisplayManager Display;
 
@@ -157,12 +158,29 @@ void DisplayManager::begin() {
 
     lv_init();
 
-    const size_t bufPixels = LCD_WIDTH * BUF_LINES;
-    const size_t bufBytes  = bufPixels * sizeof(lv_color_t);
+    // Moving the LVGL pool into PSRAM freed 80 KB of internal SRAM, allowing
+    // two 68-line internal DMA buffers (4 flushes per frame instead of 8) when
+    // >= 220 KB of internal DMA heap is available while still keeping safe
+    // headroom for Wi-Fi / ESP-NOW.
+    uint32_t lines = BUF_LINES;
+    if (heap_caps_get_free_size(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL) >= 220U * 1024U) {
+        lines = BUF_LINES * 2;   // 68 divides 272 cleanly into 4 bursts
+    }
+    size_t bufPixels = LCD_WIDTH * lines;
+    size_t bufBytes  = bufPixels * sizeof(lv_color_t);
     s_buf1 = (lv_color_t *)heap_caps_malloc(bufBytes,
                                             MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
     s_buf2 = (lv_color_t *)heap_caps_malloc(bufBytes,
                                             MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    if ((!s_buf1 || !s_buf2) && lines > BUF_LINES) {
+        if (s_buf1) { heap_caps_free(s_buf1); s_buf1 = nullptr; }
+        if (s_buf2) { heap_caps_free(s_buf2); s_buf2 = nullptr; }
+        lines     = BUF_LINES;
+        bufPixels = LCD_WIDTH * lines;
+        bufBytes  = bufPixels * sizeof(lv_color_t);
+        s_buf1 = (lv_color_t *)heap_caps_malloc(bufBytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+        s_buf2 = (lv_color_t *)heap_caps_malloc(bufBytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    }
     if (!s_buf1 || !s_buf2) {
         // Falling back to a single buffer is far better than running with a
         // null one; LVGL simply loses the render/flush overlap.
@@ -182,8 +200,10 @@ void DisplayManager::begin() {
     _disp = lv_disp_drv_register(&_dispDrv);
 
     registerLvglFilesystem();
-    log_i("Display up: %dx%d @ %d MHz QSPI (Arduino_GFX)", LCD_WIDTH, LCD_HEIGHT,
-          LCD_SPI_HZ / 1000000);
+    psramRegisterImgDecoder();
+    log_i("Display up: %dx%d @ %d MHz QSPI (%u-line DMA x%u, PSRAM free %u KB)",
+          LCD_WIDTH, LCD_HEIGHT, LCD_SPI_HZ / 1000000, (unsigned)lines,
+          s_buf2 ? 2u : 1u, (unsigned)(psramFreeBytes() / 1024));
 }
 
 void DisplayManager::setBrightness(uint8_t level) {

@@ -114,6 +114,8 @@ size_t host::deviceBytes(lv_obj_t *o) {
     return walk(LV_SIZES_TARGET, o, n);
 }
 
+size_t host::heapBudget = LV_MEM_SIZE_TARGET;
+
 host::HeapReport host::heapReport() {
     HeapReport r{};
     lv_mem_monitor_t m;
@@ -130,7 +132,7 @@ host::HeapReport host::heapReport() {
     r.targetUsed = (size_t)(r.targetModel + (unseen > 0 ? unseen : 0) * ratio);
     // Transient render buffers are sized in pixels, the same on both.
     r.targetPeak = r.targetUsed + (r.pcPeak > r.pcUsed ? r.pcPeak - r.pcUsed : 0);
-    r.budget     = LV_MEM_SIZE_TARGET;
+    r.budget     = heapBudget;
     r.baseline64 = s_baseline64;
     return r;
 }

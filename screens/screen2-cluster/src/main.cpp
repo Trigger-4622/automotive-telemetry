@@ -47,12 +47,13 @@ static void onSwipeDown()  { UI.resetPeaksWithToast(); }
 /**
  * @brief Tap handler.
  *
- * While an alert is up a tap acknowledges it; otherwise it toggles the peak
- * readouts. Acknowledging takes priority so the gesture always means the most
- * urgent thing available.
+ * While an alert is up a tap acknowledges it; otherwise it routes the mapped
+ * touch coordinates to UIBuilder (tapping a tile cycles LIVE/MAX/MIN, tapping
+ * the page-dot strip jumps to a page, tapping Diagnostics cycles themes, or
+ * tapping elsewhere toggles peak readouts).
  */
 static void onTap() {
-    if (!UI.acknowledgeAlert()) UI.togglePeaks();
+    if (!UI.acknowledgeAlert()) UI.onTap(Touch.rawX(), Touch.rawY());
 }
 
 /** @brief Calibration capture — hand the measured drag to the wizard. */
