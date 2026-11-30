@@ -17,6 +17,25 @@
 
 UIBuilder UI;
 
+static size_t lvglFreeDevice() {
+    lv_mem_monitor_t mon;
+    lv_mem_monitor(&mon);
+    return mon.free_size;
+}
+size_t (*uiLvglFreeFn)() = lvglFreeDevice;
+
+size_t UIBuilder::screenRoom(const char *type) {
+    // Each kind at its heaviest on this board - its most cells, rows, traces,
+    // points and ticks - as the harness measures it (`screen_room`), with a
+    // quarter to spare.
+    static const struct { const char *type; uint16_t bytes; } ROOM[] = {
+        {"dash", 9728}, {"cluster", 6400}, {"bars", 7168}, {"quad", 11776}, {"chart", 7680}, {"text_list", 8192}, {"gmeter", 4608}, {"perf", 4608}, {"park", 5120}, {"car", 6144}, {"diag", 11264}, {"meter_gauge", 3072},
+    };
+    for (const auto &r : ROOM)
+        if (!strcmp(r.type, type)) return r.bytes;
+    return UI_SCREEN_ROOM;
+}
+
 /* ═══════════════════════════════ helpers ═════════════════════════════════ */
 
 /**
@@ -445,7 +464,23 @@ void UIBuilder::begin() {
 
     JsonArray screens = Config.layout()["screens"].as<JsonArray>();
     _screens.reserve(screens.size());
-    for (JsonObject cfg : screens) buildScreen(cfg);
+    // The screens that fit, in the layout's order: room for this kind of
+    // screen at its biggest, for the strip and card built after them and a
+    // margin - or this one and the rest are left out (`layout_too_big`: a layout too big for the heap made
+    // the display reboot for ever).
+    _screensLeftOut = 0;
+    for (JsonObject cfg : screens) {
+        if (_screensLeftOut ||
+            uiLvglFreeFn() < screenRoom(cfg["type"] | "arc_gauge") + UI_AFTER_SCREENS + UI_HEAP_MARGIN) {
+            _screensLeftOut++;
+            continue;
+        }
+        buildScreen(cfg);
+    }
+    Config.setScreensLeftOut(_screensLeftOut);
+    if (_screensLeftOut)
+        log_w("layout: %u of its %u screens left out - no room for them in the display's memory "
+              "(LVGL heap); take some out in the studio", (unsigned)_screensLeftOut, (unsigned)screens.size());
 
     if (_screens.empty()) {                      // defensive: never blank-screen
         JsonDocument d;
@@ -477,6 +512,12 @@ void UIBuilder::begin() {
     log_i("LVGL heap: %u of %u bytes used, largest free block %u",
           (unsigned)(mon.total_size - mon.free_size), (unsigned)mon.total_size,
           (unsigned)mon.free_biggest_size);
+    if (_screensLeftOut) {
+        char t[40];
+        snprintf(t, sizeof t, "%u SCREEN%s LEFT OUT: NO ROOM", (unsigned)_screensLeftOut,
+                 _screensLeftOut == 1 ? "" : "S");
+        showToast(t);
+    }
 }
 
 void UIBuilder::buildScreen(JsonObject cfg) {

@@ -25,6 +25,7 @@
 #include "Computers.h"
 #include "Learner.h"
 #include "MasterConfig.h"
+#include "Mem.h"
 #include "MasterTelemetry.h"
 #include "Ssm2.h"
 
@@ -277,6 +278,15 @@ details summary{cursor:pointer;color:var(--muted);font-size:13px;margin-top:10px
    bus-off and sleep. Clear it before a test drive, read it after.</p>
   <p class="say" id="evSay"></p>
   <div class="wrap"><table><thead><tr><th>Uptime</th><th>Event</th><th>Detail</th><th>Master was</th></tr></thead><tbody id="evTab"></tbody></table></div></div>
+ <div class="card" id="bbCard" hidden><h2>Black box <small id="bbSub"></small></h2>
+  <p class="say" style="margin:0 0 8px">The bus's last minutes, kept in the master's PSRAM all the time: every frame, error and event,
+   as a raw recording has them. Nothing goes to the flash while nothing happens. When something does - the check-engine light coming
+   on, a new trouble code (each once a drive: Settings › Advanced › Black box), or <b>Keep</b> here - it keeps the minutes before and
+   the minute after, and saves them beside the drive logs the next time the car stands still, or before the master sleeps; then it
+   rolls on. A raw recording can start with its minutes.</p>
+  <div class="bar" id="bbBarBox" hidden><i id="bbBar" style="width:0"></i></div>
+  <p class="say" id="bbSay" style="margin:8px 0"></p>
+  <div class="row" id="bbBtns"></div></div>
  <div class="card"><h2>Raw recording <small id="rrSub"></small></h2>
   <p class="say" style="margin:0 0 8px">Every frame on the bus, and the master's own requests, to the 8 MB log space: a recording for
    analysis off the car (<b>canrec.py</b>, in the firmware's tools folder, turns the download into a candump log). Starting it
@@ -598,7 +608,7 @@ async function save(andReboot){
    on the Car tab. A row: [key, label, type, arg, about] - type 'bool', 'sel'
    (arg: [[value, text], ...]), 'num' (arg: [min, max, step]) or 'str' (arg:
    its longest, in bytes); about: the line under the label. */
-const REBOOT_KEYS=['bitrate_kbps','wifi_channel','ap_ssid','ap_pass','portal_on','can_sp875','can_timing'];
+const REBOOT_KEYS=['bitrate_kbps','wifi_channel','ap_ssid','ap_pass','portal_on','can_sp875','can_timing','bb_on'];
 const SET_MAIN=[
  ['Requests and learning',[
   ['diag_mode','What the master may ask','sel',[[0,'Auto: listen → OBD-II → SSM2'],[1,'SSM2 requests only'],[2,'OBD-II requests only'],[3,'Both, no preference'],[4,'Listen only - nothing is transmitted']],
@@ -661,7 +671,10 @@ const SET_ADV=[
   ['ldr_dark','Light sensor: night below','num',[0,4095],'ADC'],
   ['ldr_light','Light sensor: day above','num',[0,4095],'ADC']]],
  ['Wi-Fi',[
-  ['portal_on','Start this Wi-Fi at boot','bool',0,'off: only the BOOT button, held 3 s while the master runs, brings this page back']]]];
+  ['portal_on','Start this Wi-Fi at boot','bool',0,'off: only the BOOT button, held 3 s while the master runs, brings this page back']]],
+ ['Black box',[
+  ['bb_on','Keep the bus\'s last minutes in PSRAM','bool',0,'a module with PSRAM only'],
+  ['bb_events','Keep them by itself when','sel',[[3,'The check-engine light comes on, or a new trouble code'],[7,'…or the bus goes bus-off too'],[1,'The check-engine light comes on'],[0,'Never - only Keep on the Bus tab']]]]]];
 const SET_CAR=[
  ['Trouble codes',[
   ['dtc_all_ecus','Scan all computers automatically','bool',0,'also read BIU, ABS/VDC, EPS, airbag, cluster and A/C at every scheduled code poll (Scan all ECUs always asks everyone once)']]],
@@ -700,9 +713,13 @@ let JSON_ED=false;
 function jsonShow(){$('#json').value=JSON.stringify(C,null,1);JSON_ED=false}
 $('#json').oninput=()=>{JSON_ED=true};
 function jsonApply(){
+ if(!LOADED){toast('Not loaded yet');return}
  let o;try{o=JSON.parse($('#json').value)}catch(e){toast('Not valid JSON: '+e.message);return}
- if(typeof o!=='object'||!o){toast('Expected an object');return}
- C=Object.assign(C,o);JSON_ED=false;fillBound();renderSources();setDirty(true);toast('Applied - press Save to keep it')}
+ const r=settingsFrom(o,ORIG);
+ if(r.err){toast(r.err,6000);return}
+ C=Object.assign(C,r.take);JSON_ED=false;fillBound();renderSources();setDirty(true);
+ toast('Applied - press Save to keep it'+(r.skip.length?` (${r.skip.length} the master does not have left out: `+
+  esc(r.skip.slice(0,3).join(', '))+(r.skip.length>3?'…':'')+')':''),r.skip.length?6000:2400)}
 function jsonDownload(){const a=document.createElement('a');
  a.href=URL.createObjectURL(new Blob([JSON.stringify(C,null,1)],{type:'application/json'}));
  a.download='can-master-config.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
@@ -1336,6 +1353,18 @@ function tlgToCsv(b,name){
   for(let i=0;i<n;i++){const v=dv.getFloat32(p+4+4*i,true);c.push(Number.isFinite(v)?String(+v.toPrecision(7)):'')}
   lines.push(c.join(','))}
  return lines.join('\r\n')+'\r\n'}
+/** The master's settings in an uploaded or typed object: the keys it has
+    (@p have: its settings as loaded) and the names of those it has not. A
+    display's layout, or any other file, has none of them - and used to be
+    "saved" as nothing at all, the page saying Saved. */
+function settingsFrom(o,have){
+ if(typeof o!=='object'||!o||Array.isArray(o))return{err:'Expected an object'};
+ const take={},skip=[];
+ for(const k of Object.keys(o)){if(Object.prototype.hasOwnProperty.call(have,k))take[k]=o[k];else skip.push(k)}
+ if(!Object.keys(take).length)
+  return{err:'screens' in o?'That is a display\'s layout, not the master\'s settings - nothing changed':
+             'None of these are the master\'s settings - nothing changed'};
+ return{take,skip}}
 /*</teach-core>*/
 const isSwitch=id=>(id&0xFF00)===0x1200||(id&0xFF00)===0x2100||id===0x0101;
 const TEACH_FIRST=id=>(id&0xFF00)===0x1200||(id>=0x1005&&id<=0x10FF)||(id&0xFF00)===0x3000||(id&0xFF00)===0x2100;
@@ -1618,7 +1647,7 @@ async function pollEvlogOnce(){
  $('#evSay').innerHTML=s}
 
 /* ───────────── the raw recording (Bus tab) ───────────── */
-let RR=null;
+let RR=null,RR_HIST=true;
 function pollRaw(){return solo('rr',pollRawOnce)}
 async function pollRawOnce(){
  if(TAB!=='bus'||TEACH||UPD)return;
@@ -1632,33 +1661,60 @@ function renderRaw(){
  $('#rrBar').style.width=(st==='erasing'?d.erase:d.cap?100*d.used/d.cap:0).toFixed(1)+'%';
  const counts=`${d.frames} frames since the master started (${d.tx} of them its own)`+
   (d.lost?`, <span class="warn">${d.lost} lost</span>`:', none lost')+(d.rate?` · ${kb(d.rate*60)} a minute`:'');
+ const tail=d.tail?` <span class="ok">${kb(d.tail)} more in the black box after it</span> (joined to the download; lost if the master loses power).`:'';
  $('#rrSay').innerHTML=
   st==='none'?'<span class="warn">This master\'s partition table has no log space</span>: a USB upload of this firmware adds it.':
   st==='off'?'Not recording: the log space is the drive logs\'.':
   st==='erasing'?`Erasing the log space: ${d.erase} %…`:
   st==='recording'?`<span class="ok">● Recording</span> whenever the car is on, session ${d.session}: ${counts}.`:
   `<span class="warn">${esc((d.note||st).replace(/^./,c=>c.toUpperCase()))}</span>`+(d.size>4096?` · ${kb(d.size)} to download.`:'.')+
-   (d.frames?`<br>${counts}.`:'');
+   tail+(d.frames?`<br>${counts}.`:'');
  const b=(t,f,c)=>`<button class="b${c?' '+c:''}" onclick="${f}">${t}</button>`;
- $('#rrBtns').innerHTML=st==='off'?b('Start recording…','rawArm()','p'):
+ const hist=d.bb?`<label class="say" style="margin:0 6px"><input type="checkbox" id="rrHist" ${RR_HIST?'checked':''} onchange="RR_HIST=this.checked"> start with the black box's ${dur(d.bb.span/1000)}</label>`:'';
+ $('#rrBtns').innerHTML=st==='off'?b('Start recording…','rawArm()','p')+hist:
   st==='recording'?b('Stop','rawStop()','d')+b('Download so far','rawGet()'):
-  st==='full'||st==='stopped'?b('Download','rawGet()','p')+b('Record again…','rawArm()')+b('Back to drive logs…','rawRelease()','d'):''}
+  st==='full'||st==='stopped'?b('Download','rawGet()','p')+b('Record again…','rawArm()')+hist+b('Back to drive logs…','rawRelease()','d'):'';
+ renderBb()}
+/* The black box (PSRAM), from the same /api/rawrec. */
+const BB_WHY={0:'kept from here',1:'the check-engine light came on',2:'a new trouble code',4:'a bus-off'};
+function renderBb(){
+ const d=RR,x=d&&d.bb;$('#bbCard').hidden=!x;if(!x)return;
+ const b=(t,f,c)=>`<button class="b${c?' '+c:''}" onclick="${f}">${t}</button>`;
+ $('#bbSub').textContent=`${kb(x.size)} of PSRAM`+(x.span?` · the last ${dur(x.span/1000)}`:'');
+ $('#bbBarBox').hidden=x.state!=='saving';$('#bbBar').style.width=(x.pct||0)+'%';
+ const why=esc(BB_WHY[x.why]||'an event'),ago=x.ago?` ${dur(x.ago/1000)} ago`:'';
+ $('#bbSay').innerHTML=
+  x.state==='rolling'?`<span class="ok">● Rolling</span>: ${kb(x.bytes)}${x.span?`, ${dur(x.span/1000)} of bus`:''}.`:
+  x.state==='window'?`<span class="warn">● Keeping</span> for ${why}${ago}: the minute after it, then it holds.`:
+  x.state==='held'?`<span class="warn">● Held</span> for ${why}${ago}: ${kb(x.bytes)}, ${dur(x.span/1000)} of bus - saved when the car next stands still or before the master sleeps.`+(x.note?` <span class="warn">${esc(x.note)}</span>`:''):
+  x.state==='saving'?`Saving to the log space: ${x.pct} %…`:'';
+ if(x.state!=='held'&&x.note)$('#bbSay').innerHTML+=`<br>${esc(x.note)}`;
+ $('#bbBtns').innerHTML=b('Download it','bbGet()','p')+
+  (x.state==='rolling'?b('Keep','rawAct(\'/api/rawrec/bb/keep\',\'Keeping the black box\')'):'')+
+  (x.state==='held'?b('Let it roll on','rawAct(\'/api/rawrec/bb/resume\',\'Rolling again\')','d'):'')+
+  (x.saved?b(`Download the saved one (${kb(x.saved)})`,'rawGet(\'/api/rawrec/bb/saved\',\'blackbox-saved\')')+
+   b('Delete it','if(confirm(\'Delete the saved black box?\'))rawAct(\'/api/rawrec/bb/delete\',\'Deleted\')','d'):'')}
+function bbGet(){rawGet('/api/rawrec/bb','blackbox')}
 async function rawAct(u,msg){
  try{const r=await fetch(u,{method:'POST'}),j=await r.json();toast(r.ok?msg:j.error||'Failed')}catch(e){toast('Failed')}
  setTimeout(pollRaw,500)}
 function rawArm(){
+ const hist=RR&&RR.bb&&RR_HIST;
  if(confirm('Erase the log space - every drive log in it - and record everything on the bus?\n\nThe erase takes up to a minute and '+
   'needs the car standing: the master hears little of the bus meanwhile. The recording then runs whenever the car is on, until '+
-  'you stop it or the 8 MB are full (roughly 20 minutes of this car\'s bus).'))rawAct('/api/rawrec/arm','Erasing the log space…')}
+  'you stop it or the 8 MB are full (roughly 20 minutes of this car\'s bus)'+
+  (RR&&RR.bb?' - then it goes on in the black box, joined to the download.':'.')+
+  (hist?'\n\nIt starts with the black box\'s minutes from before, written to the flash first.':'')))
+  rawAct('/api/rawrec/arm'+(hist?'?history=1':''),'Erasing the log space…')}
 function rawStop(){if(confirm('Stop the raw recording? It stays on the master for download until you record again.'))rawAct('/api/rawrec/stop','Stopped')}
 function rawRelease(){if(confirm('Erase the raw recording and give the log space back to the drive logs?'))rawAct('/api/rawrec/release','Drive logs back')}
 /* The download, read here as it comes (up to 8 MB over the master's Wi-Fi,
    half a minute or more), with nothing else polled meanwhile. */
-async function rawGet(){
+async function rawGet(url='/api/rawrec/file',name='canrec'){
  if(UPD)return;
  UPD=true;
  const c=new AbortController();let stall=setTimeout(()=>c.abort(),15000);
- try{const r=await fetch('/api/rawrec/file',{signal:c.signal});
+ try{const r=await fetch(url,{signal:c.signal});
   if(!r.ok)throw new Error('HTTP '+r.status);
   const total=+r.headers.get('Content-Length')||0,rd=r.body.getReader(),parts=[];let got=0,shown=0;
   for(;;){const {done,value}=await rd.read();if(done)break;
@@ -1667,7 +1723,7 @@ async function rawGet(){
    if(Date.now()-shown>300){shown=Date.now();$('#rrSay').textContent=`Downloading… ${kb(got)}${total?' of '+kb(total):''}`}}
   if(total&&got!==total)throw new Error('cut off');
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(parts,{type:'application/octet-stream'}));
-  a.download='canrec-'+new Date().toISOString().slice(0,16).replace(/[-:]/g,'').replace('T','-')+'.bin';a.click();
+  a.download=name+'-'+new Date().toISOString().slice(0,16).replace(/[-:]/g,'').replace('T','-')+'.bin';a.click();
   setTimeout(()=>URL.revokeObjectURL(a.href),1000);toast('Downloaded')}
  catch(e){toast('Download failed')}
  finally{clearTimeout(stall);UPD=false;pollRaw()}}
@@ -2011,7 +2067,10 @@ async function fwInfo(){
   $('#fwInfo').innerHTML=`Version <b>${esc(d.version)}</b> · build ${esc(d.build.slice(0,8))} · slot ${esc(d.slot)}`+
    (d.trial?' · <b>new, on trial</b>: kept once it has run 30 s':'')+
    (d.rolled_back?' · <b>the last update did not run properly</b> - the master went back to this firmware':'')+
-   (d.allowed?'':` · updates refused now: ${esc(d.why)}`);
+   (d.allowed?'':` · updates refused now: ${esc(d.why)}`)+
+   (d.mem?'<br>Memory: '+(d.mem.ps_size?`<b>PSRAM ${(d.mem.ps_size/1048576).toFixed(1)} MB</b> (${(d.mem.ps_free/1048576).toFixed(1)} MB free`+
+     `${d.mem.learner_ps?', the learner\'s tables there':''})`:'<b>no PSRAM</b> on this module - everything in the internal memory, as before')+
+     ` · internal ${Math.round(d.mem.int_free/1024)} KB free, lowest ${Math.round(d.mem.int_min/1024)} KB`:'');
   return d}catch(e){return null}}
 async function fwUpload(){
  const f=$('#fwFile').files[0],say=m=>$('#fwSay').textContent=m;
@@ -2262,7 +2321,7 @@ void WebPortal::setupRoutes() {
     });
 
     s_server.on("/api/config", HTTP_GET, []() {
-        JsonDocument doc;
+        JsonDocument doc(memJson());
         Cfg.toJson(doc);
         sendJson(doc);
     });
@@ -2286,7 +2345,7 @@ void WebPortal::setupRoutes() {
         s_up = UP_NONE;
         if (ok) { sendOk(); return; }
         log_w("portal: settings not saved: %s", why);
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["error"] = why;
         sendJson(d, 400);
     }, []() {
@@ -2313,13 +2372,25 @@ void WebPortal::setupRoutes() {
         Ssm2Status ss;
         ssm2GetStatus(ss);
 
-        JsonDocument doc;
+        JsonDocument doc(memJson());
         doc["uptime"] = millis() / 1000;
         doc["heap"]   = ESP.getFreeHeap();
         // The lowest it has been since boot, and the largest single block: a
         // save needs ~30 KB of the car's settings at once.
         doc["heap_min"]   = ESP.getMinFreeHeap();
         doc["heap_block"] = ESP.getMaxAllocHeap();
+        // PSRAM (Mem.h), when the module has it: the learner's tables and the
+        // big documents live there; the figures above are the internal heap.
+        MemStats ms;
+        memStats(ms);
+        if (ms.psTotal) {
+            JsonObject ps = doc["psram"].to<JsonObject>();
+            ps["size"]    = ms.psTotal;
+            ps["free"]    = ms.psFree;
+            ps["min"]     = ms.psMin;
+            ps["block"]   = ms.psBlock;
+            ps["learner"] = learnerInPsram();
+        }
         // The least stack any CAN-side task has had left: an overflow is a
         // panic, and a panic restarts the master mid-drive.
         doc["stack"]      = st.stackMinFree;
@@ -2462,7 +2533,7 @@ void WebPortal::setupRoutes() {
 
     /* The Bus tab's frame list, polled only while that tab is open. */
     s_server.on("/api/bus", HTTP_GET, []() {
-        JsonDocument doc;
+        JsonDocument doc(memJson());
         JsonArray ca = doc["census"].to<JsonArray>();
         // ?e=1 (teach by doing): each bit's flip counter as well, 128 hex digits.
         const bool edges = s_server.arg("e") == "1";
@@ -2495,7 +2566,7 @@ void WebPortal::setupRoutes() {
      * flash, so one drive can say which fault it is.
      */
     s_server.on("/api/evlog", HTTP_GET, []() {
-        JsonDocument doc;
+        JsonDocument doc(memJson());
         static EvView ev[48];
         const size_t n = masterEventLog(ev, 48);
         doc["now"] = millis();
@@ -2521,7 +2592,7 @@ void WebPortal::setupRoutes() {
         codesGetStatus(*cs);
         Ssm2Status ss;
         ssm2GetStatus(ss);
-        JsonDocument doc;
+        JsonDocument doc(memJson());
         doc["read"]  = cs->haveRead;
         doc["all"]   = cs->allScanned;
         doc["age"]   = cs->readAgeMs / 1000;
@@ -2577,14 +2648,14 @@ void WebPortal::setupRoutes() {
         char why[80];
         const int slot = s_server.hasArg("slot") ? (int)s_server.arg("slot").toInt() : -1;
         if (codesRequestClearModule(slot, why, sizeof why)) { sendOk(); return; }
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["error"] = (const char *)why;
         sendJson(d, 409);
     });
     s_server.on("/api/service/reset", HTTP_POST, []() {
         char why[80];
         if (masterServiceReset(why, sizeof why)) { sendOk(); return; }
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["error"] = why;
         String out;
         serializeJson(d, out);
@@ -2599,7 +2670,7 @@ void WebPortal::setupRoutes() {
         static constexpr size_t MAX_LIST = 64;
         LogFileInfo *li = (LogFileInfo *)malloc(MAX_LIST * sizeof(LogFileInfo));
         const size_t n = li ? driveLogList(li, MAX_LIST) : 0;
-        JsonDocument doc;
+        JsonDocument doc(memJson());
         doc["on"]      = st.on;
         doc["rec"]     = st.recording;
         doc["file"]    = st.file;
@@ -2651,7 +2722,7 @@ void WebPortal::setupRoutes() {
     s_server.on("/api/computers", HTTP_GET, []() {
         CompStatus st;
         compGetStatus(st);
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["phase"]     = st.phase;
         d["at"]        = st.at;
         d["pct"]       = st.pct;
@@ -2722,7 +2793,7 @@ void WebPortal::setupRoutes() {
     s_server.on("/api/computers/scan", HTTP_POST, []() {
         char why[96] = "";
         if (compRequestScan(why, sizeof why)) { sendOk(); return; }
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["error"] = why;
         sendJson(d, 409);
     });
@@ -2730,14 +2801,14 @@ void WebPortal::setupRoutes() {
         char why[96] = "";
         const long i = s_server.hasArg("i") ? s_server.arg("i").toInt() : -1;
         if (i >= 0 && compRequestOutputs((size_t)i, why, sizeof why)) { sendOk(); return; }
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["error"] = *why ? why : "which computer?";
         sendJson(d, 409);
     });
     s_server.on("/api/computers/learn", HTTP_POST, []() {
         char why[96] = "";
         if (compRequestLearn(why, sizeof why)) { sendOk(); return; }
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["error"] = why;
         sendJson(d, 409);
     });
@@ -2745,7 +2816,7 @@ void WebPortal::setupRoutes() {
         char why[96] = "";
         const long i = s_server.hasArg("i") ? s_server.arg("i").toInt() : -1;
         if (i >= 0 && compRequestDids((size_t)i, why, sizeof why)) { sendOk(); return; }
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["error"] = *why ? why : "which computer?";
         sendJson(d, 409);
     });
@@ -2754,7 +2825,7 @@ void WebPortal::setupRoutes() {
         const uint32_t tx = (uint32_t)strtoul(s_server.arg("tx").c_str(), nullptr, 0);
         const uint32_t rx = (uint32_t)strtoul(s_server.arg("rx").c_str(), nullptr, 0);
         if (compAdd(tx, rx, why, sizeof why)) { sendOk(); return; }
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["error"] = why;
         sendJson(d, 409);
     });
@@ -2762,7 +2833,7 @@ void WebPortal::setupRoutes() {
         char why[96] = "";
         const long i = s_server.hasArg("i") ? s_server.arg("i").toInt() : -1;
         if (i >= 0 && compRequestSearch((size_t)i, why, sizeof why)) { sendOk(); return; }
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["error"] = *why ? why : "which computer?";
         sendJson(d, 409);
     });
@@ -2775,7 +2846,7 @@ void WebPortal::setupRoutes() {
         BiuStatus *bs = (BiuStatus *)malloc(sizeof(BiuStatus));
         if (!bs) { s_server.send(503, "application/json", "{\"error\":\"out of memory\"}"); return; }
         biuGetStatus(*bs);
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["conn"]       = bs->connected;
         d["busy"]       = bs->busy;
         d["pct"]        = bs->pct;
@@ -2874,7 +2945,7 @@ void WebPortal::setupRoutes() {
         static const char *const STATE[] = {"none", "off", "erasing", "recording", "full", "stopped"};
         RawRecStatus st;
         rawRecStatus(st);
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["state"]   = STATE[st.state < 6 ? st.state : 0];
         d["used"]    = st.used;
         d["cap"]     = st.cap;
@@ -2886,12 +2957,27 @@ void WebPortal::setupRoutes() {
         d["erase"]   = st.erasePct;
         d["size"]    = rawRecSize();
         d["note"]    = st.note;
+        d["tail"]    = st.tailBytes;
+        if (st.bbOn) {
+            static const char *const BBST[] = {"off", "rolling", "window", "held", "saving"};
+            JsonObject b = d["bb"].to<JsonObject>();
+            b["size"]   = st.bbSize;
+            b["bytes"]  = st.bbBytes;
+            b["span"]   = st.bbSpanMs;
+            b["state"]  = BBST[st.bbState < 5 ? st.bbState : 0];
+            b["why"]    = st.bbWhy;
+            b["ago"]    = st.bbHeldAgoMs;
+            b["pct"]    = st.bbSavePct;
+            b["saved"]  = st.bbSavedBytes;
+            b["note"]   = st.bbNote;
+        }
         sendJson(d);
     });
     s_server.on("/api/rawrec/arm", HTTP_POST, []() {
         char why[120] = "";
-        if (rawRecArm(why, sizeof why)) { sendOk(); return; }
-        JsonDocument d;
+        const bool history = s_server.hasArg("history") && s_server.arg("history") == "1";
+        if (rawRecArm(why, sizeof why, history)) { sendOk(); return; }
+        JsonDocument d(memJson());
         d["error"] = why;
         sendJson(d, 409);
     });
@@ -2899,7 +2985,7 @@ void WebPortal::setupRoutes() {
     s_server.on("/api/rawrec/release", HTTP_POST, []() {
         char why[120] = "";
         if (rawRecRelease(why, sizeof why)) { sendOk(); return; }
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["error"] = why;
         sendJson(d, 409);
     });
@@ -2924,6 +3010,43 @@ void WebPortal::setupRoutes() {
             at += n;
         }
         free(buf);
+    });
+    /*
+     * The black box (PSRAM): straight from PSRAM as a file of the recording's
+     * format; held from the portal; let roll again; the one saved on the logs
+     * partition, downloaded or deleted.
+     */
+    s_server.on("/api/rawrec/bb", HTTP_GET, []() {
+        const uint32_t size = rawRecBbSize();
+        uint8_t *buf = size ? (uint8_t *)malloc(2048) : nullptr;
+        if (!buf) {
+            s_server.send(size ? 503 : 404, "application/json",
+                          size ? "{\"error\":\"no memory for the download\"}" : "{\"error\":\"no black box\"}");
+            return;
+        }
+        s_server.sendHeader("Content-Disposition", "attachment; filename=\"blackbox.rec\"");
+        s_server.setContentLength(size);
+        s_server.send(200, "application/octet-stream", "");
+        WiFiClient client = s_server.client();
+        for (uint32_t at = 0; at < size && client.connected();) {
+            const size_t n = size - at < 2048 ? size - at : 2048;
+            if (!rawRecBbRead(at, buf, n) || client.write(buf, n) != n) break;
+            at += n;
+        }
+        free(buf);
+    });
+    s_server.on("/api/rawrec/bb/keep", HTTP_POST, []() { rawRecTrigger(BBW_MANUAL); sendOk(); });
+    s_server.on("/api/rawrec/bb/resume", HTTP_POST, []() { rawRecBbResume(); sendOk(); });
+    s_server.on("/api/rawrec/bb/saved", HTTP_GET, []() {
+        File f = driveLogAuxOpen(rawRecBbSavedPath());
+        if (!f) { s_server.send(404, "application/json", "{\"error\":\"no black box saved\"}"); return; }
+        s_server.sendHeader("Content-Disposition", "attachment; filename=\"blackbox-saved.rec\"");
+        s_server.streamFile(f, "application/octet-stream");
+        f.close();
+    });
+    s_server.on("/api/rawrec/bb/delete", HTTP_POST, []() {
+        driveLogAuxRemove(rawRecBbSavedPath());
+        sendOk();
     });
 
     s_server.on("/api/evlog/clear", HTTP_POST, []() { masterEventLogClear(); sendOk(); });
@@ -2953,19 +3076,13 @@ void WebPortal::setupRoutes() {
     s_server.on("/api/bus_defaults", HTTP_POST, []() {
         Cfg.loadBusDefaults();
         Cfg.save();
-        masterBeforeRestart();
-        sendOk();
-        delay(300);
-        ESP.restart();
+        masterPlannedRestart(sendOk);        // answered first: a held black box is saved after
     });
 
     s_server.on("/api/defaults", HTTP_POST, []() {
         Cfg.loadDefaults();
         Cfg.save();
-        masterBeforeRestart();
-        sendOk();
-        delay(300);
-        ESP.restart();
+        masterPlannedRestart(sendOk);
     });
 
     /*
@@ -2976,7 +3093,7 @@ void WebPortal::setupRoutes() {
     s_server.on("/api/update", HTTP_GET, []() {
         FwStatus fs;
         fwStatus(fs);
-        JsonDocument d;
+        JsonDocument d(memJson());
         d["version"]     = fs.version;
         d["build"]       = fs.build;
         d["slot"]        = fs.slot;
@@ -2988,23 +3105,28 @@ void WebPortal::setupRoutes() {
         char why[48] = "";
         d["allowed"]     = fwUpdateAllowed(why, sizeof why);
         d["why"]         = why;
+        MemStats ms;
+        memStats(ms);
+        JsonObject mo = d["mem"].to<JsonObject>();
+        mo["int_free"]   = ms.intFree;
+        mo["int_min"]    = ms.intMin;
+        mo["ps_size"]    = ms.psTotal;
+        mo["ps_free"]    = ms.psFree;
+        mo["learner_ps"] = learnerInPsram();
         sendJson(d);
     });
     static bool s_updOk = false;
     static char s_updWhy[96] = "";
     s_server.on("/api/update", HTTP_POST, []() {
         if (!s_updOk) {
-            JsonDocument d;
+            JsonDocument d(memJson());
             d["error"] = s_updWhy[0] ? s_updWhy : "no firmware received";
             String out;
             serializeJson(d, out);
             s_server.send(409, "application/json", out);
             return;
         }
-        masterBeforeRestart();
-        sendOk();
-        delay(300);
-        ESP.restart();
+        masterPlannedRestart(sendOk);
     }, []() {
         // Called as the upload arrives: the whole of it, before the answer above.
         HTTPUpload &up = s_server.upload();
@@ -3027,12 +3149,7 @@ void WebPortal::setupRoutes() {
         }
     });
 
-    s_server.on("/api/reboot", HTTP_POST, []() {
-        masterBeforeRestart();
-        sendOk();
-        delay(300);
-        ESP.restart();
-    });
+    s_server.on("/api/reboot", HTTP_POST, []() { masterPlannedRestart(sendOk); });
 
     // Captive-portal probes and anything unknown land on the page itself.
     s_server.onNotFound([]() {

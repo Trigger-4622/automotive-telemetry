@@ -434,6 +434,12 @@ public:
                                         their own partition, 1200 at most on the
                                         settings partition (older table).      */
     std::vector<uint16_t> logIds;  /**< Recorded metrics, in column order.  */
+    /** The black box (RawRec.h): the bus's last minutes in PSRAM. Read at
+     *  boot (the ring is taken then). */
+    bool     bbOn        = true;
+    /** What holds it by itself (RawRecBbWhy, each once a drive): 1 the
+     *  check-engine light coming on, 2 a new trouble code, 4 a bus-off. */
+    uint8_t  bbEvents    = 3;
     /** @brief What a drive log records out of the box: enough to compare
      *         SI-Drive modes (boost against its target, load, timing). */
     static void defaultLogIds(std::vector<uint16_t> &ids);

@@ -3,6 +3,7 @@
  * @brief LittleFS-backed runtime configuration.
  */
 #include "MasterConfig.h"
+#include "Mem.h"
 #include "MasterTelemetry.h"
 
 #include <LittleFS.h>
@@ -229,6 +230,7 @@ void MasterConfig::loadDefaults() {
     oilEveryKm = 7500; oilAtKm = -1;
     logOn = false; logHz = 10; logMaxKb = 8000;
     defaultLogIds(logIds);
+    bbOn = true; bbEvents = 3;
 
     unlock();
     reseedPids();
@@ -295,7 +297,7 @@ void MasterConfig::begin() {
         return;
     }
 
-    JsonDocument doc;
+    JsonDocument doc(jsonAlloc ? jsonAlloc : memJson());   // PSRAM when there is some (Mem.h)
     const DeserializationError err = deserializeJson(doc, f);
     f.close();
     if (err) {
@@ -463,7 +465,7 @@ bool MasterConfig::applyFile(const char *path, char *why, size_t whyLen) {
             snprintf(why, whyLen, "the upload was not stored on the master");
             return false;
         }
-        JsonDocument doc = jsonAlloc ? JsonDocument(jsonAlloc) : JsonDocument();
+        JsonDocument doc(jsonAlloc ? jsonAlloc : memJson());
         const DeserializationError e = deserializeJson(doc, f);
         f.close();
         if (e || !fromJson(doc.as<JsonVariantConst>(), true)) {
@@ -497,7 +499,7 @@ bool MasterConfig::save() {
 }
 
 bool MasterConfig::saveLocked() {
-    JsonDocument doc = jsonAlloc ? JsonDocument(jsonAlloc) : JsonDocument();
+    JsonDocument doc(jsonAlloc ? jsonAlloc : memJson());
     toJson(doc);
     // Out of memory part way through, ArduinoJson drops what does not fit
     // without a word: written, that would be a valid-looking file without
@@ -620,6 +622,8 @@ void MasterConfig::toJson(JsonDocument &doc) const {
     doc["log_on"]       = logOn;
     doc["log_hz"]       = logHz;
     doc["log_max_kb"]   = logMaxKb;
+    doc["bb_on"]        = bbOn;
+    doc["bb_events"]    = bbEvents;
     JsonArray li = doc["log_ids"].to<JsonArray>();
     for (uint16_t id : logIds) li.add(id);
     JsonArray ra = doc["reads"].to<JsonArray>();
@@ -832,6 +836,8 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
     // Up to the logs' own 8 MB partition; on the settings partition (the
     // older partition table) the logger itself keeps them to 1200 KB.
     logMaxKb   = (uint16_t)jint(v["log_max_kb"], logMaxKb, 64, 8000);
+    bbOn       = v["bb_on"] | bbOn;
+    bbEvents   = (uint8_t)jint(v["bb_events"], bbEvents, 0, 7);
     if (v["log_ids"].is<JsonArrayConst>()) {
         logIds.clear();
         for (JsonVariantConst a : v["log_ids"].as<JsonArrayConst>()) {

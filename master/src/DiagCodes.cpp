@@ -4,6 +4,7 @@
  *        ECM identity over ISO-TP CAN - see DiagCodes.h.
  */
 #include "DiagCodes.h"
+#include "RawRec.h"
 #include "Biu.h"
 #include "Computers.h"
 
@@ -747,6 +748,22 @@ static void publish() {
                 seen |= out[k].raw == c[i].raw && out[k].module == c[i].module;
             if (!seen) out[total++] = c[i];
         }
+    // A code this drive has not seen before: the black box keeps it. (The
+    // codes of the first read were there before - not new.)
+    static uint32_t seen[CODES_MAX];
+    static uint8_t  nSeen = 0;
+    static bool     first = true;
+    bool fresh = false;
+    for (uint8_t i = 0; i < total; i++) {
+        const uint32_t key = (uint32_t)out[i].raw | (uint32_t)out[i].module << 16;
+        bool known = false;
+        for (uint8_t k = 0; k < nSeen; k++) known |= seen[k] == key;
+        if (known) continue;
+        if (nSeen < CODES_MAX) seen[nSeen++] = key;
+        fresh = true;
+    }
+    if (fresh && !first) rawRecTrigger(BBW_CODE);
+    first = false;
     publishMetric(METRIC_ID_DTC_TOTAL, (float)total, SRC_DERIVED);
     for (uint8_t i = 0; i < total && i < DTC_SLOTS; i++)
         publishMetric(METRIC_ID_DTC_1 + i, dtcPack(out[i].raw, out[i].kind, out[i].module), SRC_DERIVED);
@@ -775,6 +792,7 @@ static void codesTask(void *) {
         float v; uint32_t age; uint8_t src;
         if (metricLookup(METRIC_ID_MIL, v, age, src) && age < 5000) {
             if (lastMil >= 0 && v != lastMil) nextRead = now + 1000;
+            if (lastMil == 0 && v >= 1) rawRecTrigger(BBW_MIL);   // came on: the black box keeps it
             lastMil = v;
         }
         if (metricLookup(METRIC_ID_DTC_COUNT, v, age, src) && age < 5000) {

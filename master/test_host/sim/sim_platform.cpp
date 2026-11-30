@@ -30,17 +30,29 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "sim.h"
+#include <esp_heap_caps.h>
+#include <map>
+#include <algorithm>
+#include <cstdint>
+#include <cstdlib>
 
 /* ═════════════════════════════ FreeRTOS ═════════════════════════════════ */
+
+static std::map<std::string, uint32_t> s_stackOf;          // task name -> the stack it was given
 
 BaseType_t xTaskCreatePinnedToCore(TaskFunction_t fn, const char *name, uint32_t stack, void *arg,
                                    UBaseType_t prio, TaskHandle_t *handle, BaseType_t) {
     if (handle) *handle = (TaskHandle_t)(uintptr_t)stack;   // what uxTaskGetStackHighWaterMark reports from
+    s_stackOf[name] = stack;
     sim::tasksCreated.push_back(name);
     simrtos::createTask(fn, name, arg, (int)prio);
     return pdPASS;
 }
 UBaseType_t uxTaskGetStackHighWaterMark(TaskHandle_t task) { return (UBaseType_t)((uintptr_t)task / 2); }
+TaskHandle_t xTaskGetCurrentTaskHandle() {
+    const auto it = s_stackOf.find(simrtos::currentName());
+    return (TaskHandle_t)(uintptr_t)(it != s_stackOf.end() ? it->second : 12 * 1024);
+}
 void vTaskDelay(TickType_t ticks) { simrtos::sleepUs(simTicksUs(ticks)); }
 TickType_t xTaskGetTickCount() { return (TickType_t)(simrtos::nowUs() / 1000); }
 
@@ -195,6 +207,85 @@ size_t HardwareSerialMock::printf(const char *fmt, ...) {
 size_t HardwareSerialMock::println(const char *s) { if (sim::verbose) std::printf("%s\n", s); return 0; }
 size_t HardwareSerialMock::print(const char *s) { if (sim::verbose) std::printf("%s", s); return 0; }
 
+/* ═════════════════════════════ PSRAM ═══════════════════════════════════
+ * heap_caps_*: the internal heap is the C heap (its size is sim::heapFree, a
+ * constant); PSRAM is sim::psramBytes, each block counted so a scenario sees
+ * how much went there and nothing can take more than the module has. */
+namespace sim {
+uint32_t psramBytes = []() -> uint32_t {
+    const char *e = std::getenv("SIM_PSRAM_KB");
+    return e ? (uint32_t)std::strtoul(e, nullptr, 10) * 1024u : 0u;
+}();
+uint32_t psramUsed = 0, psramPeak = 0;
+size_t psramBlocks = 0;
+}
+static std::map<void *, size_t> s_psBlocks;
+
+static void *psTake(size_t size, bool zero) {
+    if (!sim::psramBytes || !size || sim::psramUsed + size > sim::psramBytes) return nullptr;
+    void *p = zero ? std::calloc(1, size) : std::malloc(size);
+    if (!p) return nullptr;
+    s_psBlocks[p] = size;
+    sim::psramUsed += (uint32_t)size;
+    sim::psramPeak = std::max(sim::psramPeak, sim::psramUsed);
+    sim::psramBlocks = s_psBlocks.size();
+    return p;
+}
+void *heap_caps_malloc(size_t size, uint32_t caps) {
+    if (caps & MALLOC_CAP_SPIRAM) return psTake(size, false);
+    return std::malloc(size);
+}
+void *heap_caps_calloc(size_t n, size_t size, uint32_t caps) {
+    if (caps & MALLOC_CAP_SPIRAM) return n && size <= SIZE_MAX / n ? psTake(n * size, true) : nullptr;
+    return std::calloc(n, size);
+}
+void *heap_caps_realloc(void *ptr, size_t size, uint32_t caps) {
+    if (!ptr) return heap_caps_malloc(size, caps);
+    auto it = s_psBlocks.find(ptr);
+    if (it == s_psBlocks.end()) {                         // an internal block
+        if (!(caps & MALLOC_CAP_SPIRAM)) return std::realloc(ptr, size);
+        return nullptr;                                   // (not moved out: the callers fall back inside)
+    }
+    const size_t old = it->second;
+    if (caps & MALLOC_CAP_SPIRAM) {                       // grows or shrinks in PSRAM
+        if (sim::psramUsed - old + size > sim::psramBytes) return nullptr;
+        void *q = std::realloc(ptr, size);
+        if (!q) return nullptr;
+        s_psBlocks.erase(it);
+        s_psBlocks[q] = size;
+        sim::psramUsed = (uint32_t)(sim::psramUsed - old + size);
+        sim::psramPeak = std::max(sim::psramPeak, sim::psramUsed);
+        return q;
+    }
+    void *q = std::malloc(size);                          // moved inside
+    if (!q) return nullptr;
+    std::memcpy(q, ptr, std::min(old, size));
+    heap_caps_free(ptr);
+    return q;
+}
+void heap_caps_free(void *ptr) {
+    if (!ptr) return;
+    auto it = s_psBlocks.find(ptr);
+    if (it != s_psBlocks.end()) {
+        sim::psramUsed -= (uint32_t)it->second;
+        s_psBlocks.erase(it);
+        sim::psramBlocks = s_psBlocks.size();
+    }
+    std::free(ptr);
+}
+size_t heap_caps_get_total_size(uint32_t caps) {
+    return (caps & MALLOC_CAP_SPIRAM) ? sim::psramBytes : sim::heapFree + 140000;
+}
+size_t heap_caps_get_free_size(uint32_t caps) {
+    return (caps & MALLOC_CAP_SPIRAM) ? sim::psramBytes - sim::psramUsed : sim::heapFree;
+}
+size_t heap_caps_get_minimum_free_size(uint32_t caps) {
+    return (caps & MALLOC_CAP_SPIRAM) ? sim::psramBytes - sim::psramPeak : sim::heapFree;
+}
+size_t heap_caps_get_largest_free_block(uint32_t caps) {
+    return (caps & MALLOC_CAP_SPIRAM) ? sim::psramBytes - sim::psramUsed : sim::heapFree / 2;
+}
+
 EspClassMock ESP;
 uint32_t EspClassMock::getFreeHeap() { return sim::heapFree; }
 uint32_t EspClassMock::getMinFreeHeap() { return sim::heapFree; }
@@ -312,7 +403,7 @@ int  mountFails = 0;
 bool blank = false;
 int  formats = 0;
 std::set<std::string> held;
-int  renames = 0, removes = 0;
+int  renames = 0, removes = 0, noSpace = 0;
 size_t totalBytes = 1536 * 1024;
 std::set<std::string> dirs;
 bool   logsPartition = true;
@@ -399,6 +490,9 @@ bool LittleFSFS::remove(const char *p) {
 }
 bool LittleFSFS::rename(const char *from, const char *to) {
     simfs::renames++;
+    // esp_littlefs: "Cannot rename; src/dst ... is open" (EBUSY) - either end
+    // held by a reader (a portal download) and nothing moves.
+    if (simfs::held.count(key(from)) || simfs::held.count(key(to))) return false;
     if (!simfs::files.count(key(from))) return false;
     if (simfs::files.count(key(to)) && !simfs::renameOverwrites) return false;
     simfs::files[key(to)] = simfs::files[key(from)];
@@ -449,7 +543,18 @@ size_t File::write(const uint8_t *buf, size_t len) {
         n = std::min((long)len, simfs::writeBudget);
         simfs::writeBudget -= (long)n;
     }
-    simfs::files[_st->path].append((const char *)buf, n);
+    // The partition full (LFS_ERR_NOSPC): nothing of the write lands. Blocks
+    // as usedBytesOf() counts them: the file's last block has room to spare.
+    std::string &data = simfs::files[_st->path];
+    const bool logs = _st->path.compare(0, 5, "@logs") == 0;
+    const size_t total = logs ? simfs::logsBytes : simfs::totalBytes;
+    const size_t blocksNow = (data.size() + 4095) / 4096, blocksThen = (data.size() + n + 4095) / 4096;
+    if (blocksThen > blocksNow &&
+        simfs::usedBytesOf(logs ? "@logs" : "") + (blocksThen - blocksNow) * 4096 > total) {
+        simfs::noSpace++;
+        return 0;
+    }
+    data.append((const char *)buf, n);
     return n;
 }
 void File::close() { _st.reset(); }

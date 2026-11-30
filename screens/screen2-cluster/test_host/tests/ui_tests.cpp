@@ -2116,6 +2116,110 @@ SCENARIO(rule_only_screens) {
     CHECK(UI._active == 1, "out of reverse: back on %zu, want 1", UI._active);
 }
 
+/* The heaviest screen of each kind: a grid and a list at their most, six
+ * bars, a chart of 240 points and four traces, a tachometer of 41 ticks, the
+ * car with its path, the parking screen's path view, the dash and the
+ * landscape cluster (an arc gauge on the round board) - capped by each board
+ * as it builds them. */
+static void addHeavyScreens(JsonArray s) {
+    static const char *const IDS[] = {"0x010C", "0x010D", "0x0105", "0x010F", "0x0111",
+                                      "0x0104", "0x010B", "0x0142", "0x0146", "0x015C"};
+    auto value = [](JsonArray a, const char *id) {
+        JsonObject c = a.add<JsonObject>();
+        c["metric_id"] = id; c["label"] = "COOLANT TEMP"; c["units"] = "km/h"; c["decimals"] = 1;
+        c["min"] = 0; c["max"] = 8000;
+    };
+    JsonObject q = s.add<JsonObject>();
+    q["type"] = "quad";
+    JsonArray cells = q["cells"].to<JsonArray>();
+    for (int i = 0; i < 8; i++) value(cells, IDS[i]);
+    JsonObject l = s.add<JsonObject>();
+    l["type"] = "text_list";
+    JsonArray rows = l["rows"].to<JsonArray>();
+    for (int i = 0; i < 10; i++) value(rows, IDS[i]);
+    JsonObject b = s.add<JsonObject>();
+    b["type"] = "bars";
+    JsonArray bars = b["rows"].to<JsonArray>();
+    for (int i = 0; i < 6; i++) value(bars, IDS[i]);
+    JsonObject c = s.add<JsonObject>();
+    c["type"] = "chart"; c["metric_id"] = "0x010C"; c["min"] = 0; c["max"] = 8000; c["points"] = 240;
+    JsonArray series = c["series"].to<JsonArray>();
+    for (int i = 0; i < 4; i++) value(series, IDS[i]);
+    JsonObject m = s.add<JsonObject>();
+    m["type"] = "meter_gauge"; m["metric_id"] = "0x010C"; m["min"] = 0; m["max"] = 8000; m["major_tick_every"] = 1e-6;
+    s.add<JsonObject>()["type"] = "car";
+    JsonObject p = s.add<JsonObject>();
+    p["type"] = "park"; p["view"] = "path";
+    s.add<JsonObject>()["type"] = "dash";
+    s.add<JsonObject>()["type"] = "cluster";
+}
+
+/* The figures the layout guard works with hold: every screen of the shipped
+ * layout and the heaviest of each kind within its kind's room on the device
+ * (UIBuilder::screenRoom),
+ * the lamp strip and the alert card within UI_AFTER_SCREENS. Built with the
+ * guard out of the way, to measure them all. */
+SCENARIO(screen_room) {
+    JsonDocument d = shippedLayout();
+    JsonArray s = d["screens"].as<JsonArray>();
+    addHeavyScreens(s);
+    std::string text;
+    serializeJson(d, text);
+    hostfs::files["/layout.json"] = text;
+    host::lvglInit();
+    uiLvglFreeFn = []() -> size_t { return (size_t)1 << 30; };
+    Config.begin();
+    Telemetry.begin(Config.emaAlpha(), Config.staleMs());
+    UI.begin();
+    UI.startupSweep();
+    run(2500);
+    CHECK(UI._screensLeftOut == 0 && UI._screens.size() == s.size(), "all %zu built to be measured (%zu)",
+          s.size(), UI._screens.size());
+    size_t worst = 0, at = 0;
+    for (size_t i = 0; i < UI._screens.size(); i++) {
+        const char *type = s[i]["type"] | "arc_gauge";
+        const size_t n = host::deviceBytes(UI._screens[i].scr);
+        if (n > worst) { worst = n; at = i; }
+        CHECK(n <= UIBuilder::screenRoom(type), "screen %zu (%s): %zu of the %zu bytes its kind is given",
+              i, type, n, UIBuilder::screenRoom(type));
+    }
+    CHECK(worst <= UI_SCREEN_ROOM, "the biggest screen (%zu, %s) %zu of the %zu bytes for a kind not listed", at,
+          s[at]["type"] | "?", worst, UI_SCREEN_ROOM);
+    const size_t after = host::deviceBytes(UI._strip) + host::deviceBytes(UI._alertCard);
+    CHECK(after <= UI_AFTER_SCREENS, "the lamp strip and the alert card %zu of the %zu bytes allowed",
+          after, UI_AFTER_SCREENS);
+    printf("    biggest screen %zu B (%s), strip and card %zu B\n", worst, s[at]["type"] | "?", after);
+}
+
+/* A layout too big for the display's memory - screens added in the studio
+ * for as long as one likes. LVGL does not report running out of its heap:
+ * the next widget came back null and the display rebooted into the same
+ * layout, for ever (only a USB erase got out of it; a plain upload keeps the
+ * layout). The screens that fit are built now, in the layout's order, the
+ * rest left out - said by a toast, the log and the studio's device info. */
+SCENARIO(layout_too_big) {
+    JsonDocument d = shippedLayout();
+    JsonArray s = d["screens"].as<JsonArray>();
+    const size_t shipped = s.size();
+    addHeavyScreens(s);
+    addHeavyScreens(s);
+    boot(d);
+    const host::HeapReport h = heapLine("a layout too big");
+    CHECK(UI._screensLeftOut > 0 && UI._screens.size() + UI._screensLeftOut == s.size(),
+          "%zu of %zu screens built, %zu left out", UI._screens.size(), s.size(), UI._screensLeftOut);
+    CHECK(UI._screens.size() >= shipped, "the layout's first screens - the shipped ones - all built");
+    CHECK(h.targetUsed + UI_HEAP_MARGIN <= h.budget,
+          "the device's LVGL heap estimate %zu of %zu bytes: within it, the margin kept", h.targetUsed, h.budget);
+    bool said = false;
+    for (auto &line : host::logs) said |= line.find("screens left out") != std::string::npos;
+    CHECK(said, "the log says so");
+    Config.enterConfigMode();
+    Config._server.request(HTTP_GET, "/api/info");
+    char want[48];
+    snprintf(want, sizeof want, "\"screens_left_out\":%zu", UI._screensLeftOut);
+    CHECK(Config._server.body.find(want) != std::string::npos, "and the studio's device info: %s", want);
+}
+
 /* A layout uploaded to the display keeps the display's own network settings
  * wherever the file says nothing of them - the master's channel above all:
  * a file from another display must not take this one off it. What the file
