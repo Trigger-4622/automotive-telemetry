@@ -38,14 +38,21 @@
 
 /* ═════════════════════════════ FreeRTOS ═════════════════════════════════ */
 
+static std::map<std::string, uint32_t> s_stackOf;          // task name -> the stack it was given
+
 BaseType_t xTaskCreatePinnedToCore(TaskFunction_t fn, const char *name, uint32_t stack, void *arg,
                                    UBaseType_t prio, TaskHandle_t *handle, BaseType_t) {
     if (handle) *handle = (TaskHandle_t)(uintptr_t)stack;   // what uxTaskGetStackHighWaterMark reports from
+    s_stackOf[name] = stack;
     sim::tasksCreated.push_back(name);
     simrtos::createTask(fn, name, arg, (int)prio);
     return pdPASS;
 }
 UBaseType_t uxTaskGetStackHighWaterMark(TaskHandle_t task) { return (UBaseType_t)((uintptr_t)task / 2); }
+TaskHandle_t xTaskGetCurrentTaskHandle() {
+    const auto it = s_stackOf.find(simrtos::currentName());
+    return (TaskHandle_t)(uintptr_t)(it != s_stackOf.end() ? it->second : 12 * 1024);
+}
 void vTaskDelay(TickType_t ticks) { simrtos::sleepUs(simTicksUs(ticks)); }
 TickType_t xTaskGetTickCount() { return (TickType_t)(simrtos::nowUs() / 1000); }
 

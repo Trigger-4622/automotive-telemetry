@@ -545,11 +545,19 @@ static struct { TaskHandle_t h; const char *name; uint16_t size; } s_tasks[] = {
     // figures say which of them could be smaller.
     { nullptr, "ssm2", 6144 }, { nullptr, "codes", 6144 }, { nullptr, "learner", 6144 },
     { nullptr, "drivelog", 6144 },
+    // The raw recorder: 4 KB, 6 with a black box (it writes the saved one
+    // through LittleFS) - it says which. Never reported before: its name was
+    // not in this table.
+    { nullptr, "rawrec", 4096 },
 };
 
-void masterWatchStack(const char *name) {
+void masterWatchStack(const char *name, uint16_t size) {
     for (auto &t : s_tasks)
-        if (!t.h && !strcmp(t.name, name)) { t.h = xTaskGetCurrentTaskHandle(); return; }
+        if (!t.h && !strcmp(t.name, name)) {
+            t.h = xTaskGetCurrentTaskHandle();
+            if (size) t.size = size;
+            return;
+        }
 }
 
 size_t masterStacks(StackView *out, size_t max) {

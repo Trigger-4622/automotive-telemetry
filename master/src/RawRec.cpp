@@ -713,7 +713,7 @@ static void doArm() {
 }
 
 static void recTask(void *) {
-    masterWatchStack("rawrec");
+    masterWatchStack("rawrec", s_bb ? 6144 : 4096);
     for (;;) {
         if (s_armReq) doArm();
         xSemaphoreTake(s_wmx, portMAX_DELAY);
@@ -849,7 +849,8 @@ void rawRecBegin() {
     }
     // Before the learner sizes its tables (setup() calls this first), so the
     // stack comes out of the heap, not out of the reserve the learner keeps.
-    if (!task) xTaskCreatePinnedToCore(recTask, "rawrec", 4096, nullptr, 5, &task, 0);
+    // With a black box it saves through LittleFS too: 6 KB, as the drive log's.
+    if (!task) xTaskCreatePinnedToCore(recTask, "rawrec", s_bb ? 6144 : 4096, nullptr, 5, &task, 0);
 }
 
 bool rawRecOwnsPartition() {

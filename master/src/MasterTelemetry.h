@@ -231,9 +231,10 @@ struct StackView {
 size_t masterStacks(StackView *out, size_t max);
 /**
  * @brief Called by a task started outside main.cpp, as its first act: adds
- *        it to the stack watch under @p name (ssm2, codes, learner, drivelog).
+ *        it to the stack watch under @p name (ssm2, codes, learner, drivelog,
+ *        rawrec), each with its row in main.cpp's table.
  */
-void masterWatchStack(const char *name);
+void masterWatchStack(const char *name, uint16_t size = 0);   ///< size: its stack, if not the table's
 
 /**
  * @brief Copy the current counters.

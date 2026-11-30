@@ -98,12 +98,13 @@ def convert_log(path, out):
     return n, tick / 20000, len(index), 8 + 4 * len(index) + len(body)
 
 
-def build(project, extra_ids, readers, replay, settings, ota=False, once=False, upload=False, psram=False):
+def build(project, extra_ids, readers, replay, settings, ota=False, once=False, upload=False, psram=False,
+          blackbox=False):
     env = dict(os.environ)
     env["QEMU_SHIM_FLAGS"] = (f"-DQEMU_EXTRA_IDS={extra_ids} -DQEMU_READERS={1 if readers else 0} "
                               f"-DQEMU_REPLAY={1 if replay else 0} -DQEMU_SETTINGS={1 if settings else 0} "
                               f"-DQEMU_OTA={1 if ota else 0} -DQEMU_REPLAY_ONCE={1 if once else 0} "
-                              f"-DQEMU_UPLOAD={1 if upload else 0}")
+                              f"-DQEMU_UPLOAD={1 if upload else 0} -DQEMU_BB={1 if blackbox else 0}")
     pio_env = "master-qemu-ota" if ota else "master-qemu-psram" if psram else "master-qemu"
     r = subprocess.run([sys.executable, "-m", "platformio", "run", "-d", project, "-e", pio_env],
                        capture_output=True, text=True, env=env)
@@ -212,6 +213,10 @@ def main():
                          "as the portal's upload does")
     ap.add_argument("--psram", action="store_true",
                     help="the PSRAM build on a machine with 8 MB of octal PSRAM (Mem.h)")
+    ap.add_argument("--blackbox", action="store_true",
+                    help="with --psram: the black box kept at 60 s (the portal's Keep), the car standing "
+                         "from 150 s - held, then saved to the logs partition through LittleFS "
+                         "(240 s unless --seconds says otherwise)")
     ap.add_argument("--ota", action="store_true",
                     help="the firmware update over Wi-Fi as the portal does it, with the board's own "
                          "partition table: update, kept after its trial, update again, a crash before "
@@ -232,6 +237,12 @@ def main():
     a = ap.parse_args()
     if a.upload and not a.settings:
         sys.exit("--upload uploads the --settings file")
+    if a.blackbox and not a.psram:
+        sys.exit("--blackbox: the black box is in PSRAM - add --psram")
+    if a.blackbox and a.replay:
+        sys.exit("--blackbox stops the made-up car at 150 s: not with --replay")
+    if a.blackbox and a.seconds == 120:
+        a.seconds = 240
     if a.ota and a.replay:
         sys.exit("--ota uses the board's partition table: a recorded drive does not fit it")
     if a.ota and a.seconds == 120:
@@ -272,7 +283,10 @@ def main():
         print("   the firmware update test, on the board's partition table")
     if a.psram:
         print("   the PSRAM build, with 8 MB of octal PSRAM")
-    build_dir = build(project, a.extra_ids, a.readers, a.replay, a.settings, a.ota, a.once, a.upload, a.psram)
+    if a.blackbox:
+        print("   the black box kept at 60 s, the car standing from 150 s")
+    build_dir = build(project, a.extra_ids, a.readers, a.replay, a.settings, a.ota, a.once, a.upload, a.psram,
+                      a.blackbox)
     work = tempfile.mkdtemp(prefix="qemu_master_")
     flash = os.path.abspath(a.flash) if a.flash else os.path.join(work, "flash.bin")
     kept = bool(a.flash) and os.path.exists(flash)
@@ -349,6 +363,18 @@ def main():
         bb = re.search(r"rawrec: black box (\d+) KB in PSRAM", log)
         check(bb and int(bb.group(1)) >= 4096, "the black box in PSRAM beside the learner",
               f"{bb.group(1)} KB" if bb else "none")
+    if a.blackbox:
+        held = re.search(r"rawrec: black box held - (\d+) KB", log)
+        check(held and int(held.group(1)) > 64, "kept at 60 s: the minute after it, then held",
+              f"{held.group(1)} KB" if held else "not held")
+        saving = re.search(r"rawrec: saving the black box \((\d+) KB\)", log)
+        saved = re.search(r"rawrec: black box saved (\d+) KB at (\d+) s: ([^\r\n]*)", log)
+        check(saving and saved and int(saved.group(2)) >= 155,
+              "saved to the logs partition once the car stood still",
+              f"{saved.group(1)} KB at {saved.group(2)} s ({saved.group(3)})" if saved
+              else "saving, never finished" if saving else "never saved")
+        bad = re.findall(r"rawrec: black box not saved[^\r\n]*", log)
+        check(not bad, "no save given up", bad[0] if bad else "")
 
     ids = [int(x) for x in re.findall(r"\[bus \] (\d+) distinct IDs", log)]
     want = min(n_ids + 1, 128)                   # + the ECU's answers (0x7E8)
@@ -432,6 +458,10 @@ def main():
         low = min(last, key=lambda t: int(t[1]))
         print("       least stack left: " + ", ".join(f"{n} {f}/{s}" for n, f, s in last))
         check(int(low[1]) >= 1024, "every task kept 1 KB of stack or more", f"least: {low[0]} {low[1]} bytes")
+        if a.blackbox:
+            rr = [t for t in last if t[0] == "rawrec"]
+            check(rr and int(rr[0][2]) == 6144, "the recorder's stack watched (6 KB with a black box)",
+                  f"{rr[0][1]}/{rr[0][2]} left after the save" if rr else "not in the list")
     else:
         m2 = re.findall(r"least stack left (\d+) B \((\w+)\)", log)
         if m2:

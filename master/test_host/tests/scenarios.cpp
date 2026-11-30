@@ -1135,9 +1135,10 @@ static void scVerifyCarry() {
 }
 
 /**
- * Every task's stack is watched, the four started outside main.cpp as well
- * (they never were): the least each has had left is what says whether a stack
- * - 61 KB of the heap between them - could be smaller.
+ * Every task's stack is watched, the five started outside main.cpp as well
+ * (they never were; the raw recorder's not until 2026-11-30): the least each
+ * has had left is what says whether a stack - 61 KB of the heap between them -
+ * could be smaller.
  */
 static void scStackWatch() {
     boot();
@@ -1152,10 +1153,18 @@ static void scStackWatch() {
     }
     bool all = true;
     for (const char *want : {"twai_rx", "obd_poll", "broadcast", "housekeep", "busguard", "loopTask",
-                             "ssm2", "codes", "learner", "drivelog"})
+                             "ssm2", "codes", "learner", "drivelog", "rawrec"})
         all &= (" " + names + " ").find(std::string(" ") + want + " ") != std::string::npos;
-    check(all && n == 10, "all ten tasks report their stack", names);
+    check(all && n == 11, "all eleven tasks report their stack", names);
     check(sane, "each with its size and the least it has had left");
+    // The raw recorder saves a held black box through LittleFS: 6 KB then, 4 without one.
+    uint32_t rr = 0;
+    for (size_t i = 0; i < n; i++)
+        if (!strcmp(sv[i].name, "rawrec")) rr = sv[i].size;
+    RawRecStatus rs;
+    rawRecStatus(rs);
+    check(rr == (rs.bbOn ? 6144u : 4096u), "the raw recorder's stack: 6 KB with a black box, 4 without",
+          fmt("%u bytes, black box %u KB", (unsigned)rr, (unsigned)(rs.bbSize / 1024)));
     runUntil(70);
     check(serialOut.find("[stack] least left of size: twai_rx ") != std::string::npos &&
           serialOut.find(" drivelog ") != std::string::npos, "and the serial log lists them once a minute");

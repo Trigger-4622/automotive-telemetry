@@ -56,6 +56,8 @@ python master/test_qemu/run.py --readers             # + a task on the other cor
 python master/test_qemu/run.py --src ../other-checkout/master   # the same test on another version
 python master/test_qemu/run.py --ota                 # the firmware update over Wi-Fi, twice, and a rollback
 python master/test_qemu/run.py --psram               # the PSRAM build on a machine with 8 MB of octal PSRAM
+python master/test_qemu/run.py --psram --blackbox    # + the black box kept at 60 s, the car standing from
+                                                     #   150 s: held, then saved to the logs partition
 ```
 
 It builds (`platformio.ini` here: the sources of `../src`, the shim beside

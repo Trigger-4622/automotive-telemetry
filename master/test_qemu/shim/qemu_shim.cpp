@@ -55,10 +55,17 @@
 #if QEMU_UPLOAD && !QEMU_SETTINGS
 #error "QEMU_UPLOAD uploads the settings file: it needs QEMU_SETTINGS"
 #endif
+#ifndef QEMU_BB
+#define QEMU_BB 0                 /**< 1: the black box kept at 60 s ("Keep"), the car standing from
+                                       150 s - saved to the logs partition through LittleFS. */
+#endif
 
 #if QEMU_READERS
 #include "Learner.h"
 #include "MasterTelemetry.h"
+#endif
+#if QEMU_BB
+#include "RawRec.h"
 #endif
 
 /* ═══════════════════════════════ the car ═════════════════════════════════ */
@@ -88,6 +95,9 @@ Car carNow() {
     c.speed   = SPEED[step];
     c.pedal   = PEDAL[step];
     c.coolant = 20.0f + (float)((ms / 3000) % 70);          // warms up, a degree every 3 s
+#if QEMU_BB
+    if (ms > 150000) { c.rpm = 800; c.speed = 0; c.pedal = 0; }   // stopped: a held black box is saved
+#endif
     return c;
 }
 
@@ -835,6 +845,10 @@ void __wrap__ZN9WebPortal4loopEv(void *) {
 #if QEMU_UPLOAD
     static bool uploaded = false;                   // once the learner has sized, the car running a while
     if (!uploaded && millis() > 45000) { uploaded = true; uploadMeasure(); }
+#endif
+#if QEMU_BB
+    static bool kept = false;                       // "Keep" on the portal's Bus tab
+    if (!kept && millis() > 60000) { kept = true; rawRecTrigger(BBW_MANUAL); }
 #endif
     // The indicators as the screens see them: count every change of each.
     static float lastTurn[2] = {NAN, NAN};

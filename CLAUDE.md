@@ -26,6 +26,7 @@ python master/test_qemu/run.py --replay d1.log --once --flash two.bin     # ...o
 python master/test_qemu/run.py --ota                # ...a Wi-Fi firmware update, kept, a second one crashing, rolled back
 python master/test_qemu/run.py --settings cfg.json --upload   # ...the portal's settings upload at falling free heap, now and as it was
 python master/test_qemu/run.py --psram              # ...the PSRAM build on a machine with 8 MB of octal PSRAM
+python master/test_qemu/run.py --psram --blackbox   # ...the black box kept, the car stopping, saved through LittleFS
 python master/tools/build_portal.py           # after editing master/tools/portal_page.html or WebPortal.cpp.in
 python master/tools/known_catalogue.py        # after adding metric IDs to MasterPacket.h
 python master/tools/canrec.py canrec.bin [--events]   # a raw bus recording or a black box (portal Bus tab) -> candump log
@@ -404,8 +405,9 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   61 KB of the heap and nothing here can measure them: each task's least
   headroom is in the serial log (`[stack]`, once a minute) and `/api/live`
   (`stacks`: [least left, size]) - a task started outside main.cpp reports in
-  with `masterWatchStack()` (`stack_watch`). Cut a stack only from the car's
-  figures.
+  with `masterWatchStack()` and needs its row in main.cpp's `s_tasks` (the
+  raw recorder had none until 2026-11-30; `stack_watch`). Cut a stack only
+  from the car's figures.
 - **Let errors pass** (`tx_passive`, default on; "passive transmit mode" in
   the code): the master never sends an error frame. A controller cannot stop
   signalling errors, or acknowledging, while it transmits (only listen-only
@@ -694,7 +696,12 @@ when it does not (`lamp_hazard_switch`).
   erased (arming, a save while standing, the drive log, the settings): each
   such moment is an E7 in the stream. The download from PSRAM is the
   recording's format (`canrec.py` reads it); its oldest may go during a slow
-  download (it then ends early). `bb_on` off: no ring (`blackbox_off`). Not
+  download (it then ends early). `bb_on` off: no ring (`blackbox_off`). The
+  recorder's task has 6 KB of stack with a black box (it saves through
+  LittleFS), 4 KB without. QEMU `--psram --blackbox` (2026-11-30, 240 s): kept
+  at 60 s, held at 120 s with 597 KB (the test's car, about 1,000 frames a
+  second), saved - 601 KB - at 162 s, 7 s after the car stopped; the recorder
+  had 3,328 bytes of stack left after the save (about 1.3 KB with 4 KB). Not
   tried on the board: the minutes this car's bus fills, the frames a save
   while standing costs, the download over the AP.
 - **The car's computers** (master, `master/src/Computers.*`; portal Car
