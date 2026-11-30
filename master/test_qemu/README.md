@@ -407,3 +407,33 @@ speed and pedal stepped between eight levels each, so the check "values
 learned from the bus" found nothing, with PSRAM or without, and on main.
 Only the coolant, which warms a degree every 3 s, still got through (0x451,
 verified over 31 s). The car steps through sixteen levels now.
+
+## 2026-11-30: every value at once, and the black box (PR #29)
+
+With PSRAM the learner looks for 128 values and 48 switches at a time (20
+and 12 without), and the black box keeps the bus's last minutes in PSRAM.
+`--blackbox` (with `--psram`) presses "Keep" at 60 s and brings the car to a
+stop at 150 s, so the held black box is saved through the real LittleFS
+onto the logs partition.
+
+| | 8 MB PSRAM, 300 s | No PSRAM, 300 s | `--psram --blackbox`, 240 s |
+|---|---|---|---|
+| Boots, panics, restarts | 1, 0, 0 | 1, 0, 0 | 1, 0, 0 |
+| Learner's tables | 400 fields x 128 values, 400 bits x 48 switches: 1830 KB in PSRAM | 172 fields, 226 bits (x 20, 12): 147 KB internal | as with PSRAM |
+| Black box | 5328 KB in PSRAM | none | kept at 60 s, held at 120 s with 597 KB, saved (601 KB) at 162 s |
+| Frames a second | 1015 | 1014 | 1018 |
+| Learned and verified | engine speed, road speed, throttle, load, coolant | the same five | the first four: the coolant was found at 220 s and needs 30 s more |
+| Disagreements, rejections | 0, 0 | 0, 0 | 0, 0 |
+| Internal heap at the end, lowest | 210 KB, 202 KB | 77 KB, 41 KB | 210 KB, 202 KB |
+| Least stack left | busguard 2216 of 4096 | busguard 1988 of 4096 | busguard 2208 of 4096 |
+| The recorder's stack left | 3816 of 6144 | 3240 of 4096 | 3328 of 6144, after the save |
+
+The recorder's task saves the black box through LittleFS, which took
+another 480 bytes of its stack (3808 left before the save, 3328 after): with
+the 4 KB it had, that would have been about 1.3 KB. It has 6 KB now when
+there is a black box, and is in the `[stack]` list (it never was).
+
+The test car's 0x232 carries the pedal in byte 0 (x 2.55) and byte 1
+(x 2.0), so the 8-bit field and the 16-bit big-endian one over both bytes
+fit it equally well: one run learned load from one, another from the other,
+each verified with no disagreement.

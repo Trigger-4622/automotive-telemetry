@@ -382,11 +382,11 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   malloc above 4 KB would go to PSRAM). The boot log says which ("boot: PSRAM 8191 KB" / "boot: no PSRAM
   on this module"), serial `[stats]` adds "PSRAM: ... KB free of ...",
   `/api/live` `psram` {size, free, min, block, learner}, the portal's Device
-  card shows both. QEMU `--psram` (2026-11-29, 600 s): PSRAM found, the
-  learner 400 x 400 in it, internal heap at the end 228 KB (lowest 223)
-  against 83 (lowest 51) without; no panic, stacks as before; 300 s with the
-  test's car, the five values it offers learned and verified with PSRAM and
-  without (`test_qemu/README.md`). The sim models
+  card shows both. QEMU `--psram` (2026-11-30, 300 s): PSRAM found, the
+  learner's 1830 KB and the 5328 KB black box in it, internal heap at the end
+  210 KB (lowest 202) against 77 (lowest 41) without; no panic, stacks as
+  before; the five values the test's car offers learned and verified with
+  PSRAM and without (`test_qemu/README.md`). The sim models
   it (`sim::psramBytes`, SIM_PSRAM_KB, `run.py --psram`); every scenario
   passes both ways - run both after touching the learner (`psram_*`). Not
   tried on the board: which module it has (the boot line), the learner's CPU
