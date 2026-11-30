@@ -291,6 +291,27 @@ struct DashView {
     uint32_t  fuelRgb = 0, tempRgb = 0;
 };
 
+/** @name The layout's room in LVGL's heap (UIBuilder::begin)
+ *  LVGL does not report running out of its heap: the next widget comes back
+ *  null and the display reboots - into the same layout, for ever (a layout
+ *  from the studio with screens added; only a USB erase got out of it, a
+ *  plain upload keeps the layout). A screen is built only with room left for
+ *  the most a screen of its kind takes on this board (screenRoom), for what
+ *  is built after the screens (the lamp strip and the alert card) and a
+ *  margin for run time;
+ *  else it and the rest of the layout are left out, and the display says so.
+ *  The figures are the harness's (`screen_room`, `layout_too_big`).
+ *  @{ */
+static constexpr size_t UI_SCREEN_ROOM   = 12288;   /**< A kind not in screenRoom(): the biggest. */
+static constexpr size_t UI_AFTER_SCREENS = 5120;   /**< The lamp strip and the alert card.     */
+static constexpr size_t UI_HEAP_MARGIN   = 2048;  /**< Left for run time (toasts, text).       */
+/** @} */
+
+/** @brief LVGL heap free, for the guard above: lv_mem_monitor's on the device.
+ *         The PC harness points it at its estimate of the device's (its own
+ *         heap is 64-bit and far bigger). */
+extern size_t (*uiLvglFreeFn)();
+
 /**
  * @brief Builds the screens and drives them from the telemetry store.
  *
@@ -298,6 +319,10 @@ struct DashView {
  */
 class UIBuilder {
 public:
+    /** @brief The most a screen of @p type takes in LVGL's heap on this board,
+     *         its page dot included: the layout guard's figure (UI_SCREEN_ROOM
+     *         for a kind it does not list). */
+    static size_t screenRoom(const char *type);
     /**
      * @brief Build every screen from the layout and start the UI timer.
      * @pre ConfigManager::begin has run, so the layout is parsed.
@@ -714,6 +739,7 @@ private:
     bool       _gaugeAlarms  = true;
     size_t     _active       = 0;       /**< Index of the visible screen.    */
     int        _diagIndex    = -1;      /**< Diagnostics screen, -1 if none. */
+    size_t     _screensLeftOut = 0;     /**< Of the layout: no room in LVGL's heap. */
     bool       _sweepActive  = false;   /**< Boot sweep is running.          */
     bool       _configActive = false;   /**< Config screen has taken over.   */
     bool       _peaksShown   = false;   /**< Peak readouts are visible.      */

@@ -1482,7 +1482,11 @@ async function pollDevice(){
                    (info.fs_total/1024).toFixed(0)+' KB',
       'Uptime':info.uptime_s+' s',
       'Display memory (LVGL)':info.lvgl_total?(info.lvgl_used/1024).toFixed(1)+' / '+
-                   (info.lvgl_total/1024).toFixed(0)+' KB':'—'
+                   (info.lvgl_total/1024).toFixed(0)+' KB':'—',
+      // The layout had more screens than the display's memory holds: the
+      // first ones were built, these left out (UI_SCREEN_ROOM, layout_too_big).
+      ...(info.screens_left_out?{'Screens left out':info.screens_left_out+
+          ' of the layout - no room for them in the display\'s memory; take some out and save'}:{})
     }).map(([k,v])=>`<tr><th>${k}</th><td>${esc(v)}</td></tr>`).join('');
     const live=await (await req('/api/live',{},4000)).json();
     $('#liveTable tbody').innerHTML=(live.metrics||[]).map(m=>{

@@ -123,6 +123,18 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
 - LVGL heap is the real limit on the screens. The PC build is 64-bit, so the
   harness estimates device use from `-m32` struct sizes (`boot_all_screens`
   prints it). Check it after any UI addition; the cluster once overflowed.
+  A layout too big for it (`layout_too_big`, 2026-11-30): LVGL does not report
+  running out - the next widget comes back null and the display reboots into
+  the same layout for ever (a plain upload keeps it; only a USB erase got out).
+  `UIBuilder::begin` builds a screen only with room for its kind at its biggest
+  (`UIBuilder::screenRoom`, each board's own table: every kind at its most
+  cells, rows, traces, points and ticks plus a quarter, measured by
+  `screen_room`), the lamp strip and alert card after (`UI_AFTER_SCREENS`) and
+  2 KB (`UI_HEAP_MARGIN`); else it and the rest of the layout are left out - a
+  toast, the log, `/api/info` `screens_left_out` and the studio's device info
+  say so. The harness answers the guard (`uiLvglFreeFn`) with its device
+  estimate. A new kind of screen, or an option that makes one bigger: into
+  `addHeavyScreens` and its row of `screenRoom`.
 - LVGL 8 cannot zoom `ALPHA_8BIT` images (draws nothing); U+00B7 is not in the
   fonts (use U+2022).
 - ArduinoJson 7 takes a `const char[N]` for a string literal and keeps only
@@ -357,7 +369,10 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   saves) has 12 KB (`SET_LOOP_TASK_STACK_SIZE`). Heap now, lowest and largest
   block: serial `[stats]` and `/api/live` (`heap`, `heap_min`, `heap_block`);
   the loop task's stack is in the `[ctrl ]` headroom figure. The sim's heap is
-  a constant 180 KB, so it cannot show exhaustion itself.
+  a constant 180 KB, so it cannot show exhaustion itself. Its LittleFS refuses
+  a write that does not fit the partition (`simfs::noSpace`, LFS_ERR_NOSPC)
+  and, as esp_littlefs does, a rename onto or from a file held open
+  (`simfs::held`) - the real file system's two ways of refusing a save.
 - **PSRAM** (`master/src/Mem.*`, 2026-11-29): the master builds with
   `board_build.arduino.memory_type = qio_opi` (quad flash, octal PSRAM - the
   N16R8 module, the cluster's setting). ESP-IDF sets the PSRAM up at boot and,
@@ -475,7 +490,15 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   when saved (a longer password used to be cut to 31 - not the one typed), a
   softAP that still fails comes up as `Telemetry-Master-Config`, open, and with
   `portal_on` false the BOOT button held 3 s switches the portal back on and
-  restarts (`portal_ap_safe`, `portal_rescue`). The master sends ESP-NOW from
+  restarts (`portal_ap_safe`, `portal_rescue`). Every restart the page asks
+  for (Reboot, Factory reset, Safe bus settings, a firmware update) goes
+  through `masterPlannedRestart()`: the page answered first, then
+  `masterBeforeRestart()` - a held black box saved, up to a minute - then the
+  restart; answered after, the page's 8 s wait said "Failed" for a restart that
+  still came (`restart_answers_first`; portal_tests.js checks no handler calls
+  `masterBeforeRestart()` itself). The page's settings Upload and its JSON
+  editor take only the master's own keys (`settingsFrom` in teach-core): a
+  display's layout used to be "saved" as nothing. The master sends ESP-NOW from
   its AP MAC with the portal up and from its station MAC without - a display's
   `master_mac` filter must follow. Screens: a channel, name or password the AP
   cannot take falls back to the built-in one (`config_ap_always_starts`).
@@ -696,9 +719,17 @@ when it does not (`lamp_hazard_switch`).
   erased (arming, a save while standing, the drive log, the settings): each
   such moment is an E7 in the stream. The download from PSRAM is the
   recording's format (`canrec.py` reads it); its oldest may go during a slow
-  download (it then ends early). `bb_on` off: no ring (`blackbox_off`). The
-  recorder's task has 6 KB of stack with a black box (it saves through
-  LittleFS), 4 KB without. QEMU `--psram --blackbox` (2026-11-30, 240 s): kept
+  download (it then ends early). `bb_on` off: no ring (`blackbox_off`). A save
+  owes the drive log its room (`driveLogAuxOwe`): a drive logged meanwhile
+  deletes its own oldest drives instead of taking it - it used to, and the
+  save's last sectors did not fit and the whole save was thrown away
+  (`blackbox_beside_drive_log`). esp_littlefs neither unlinks nor renames onto
+  or from an open file, so a save that finishes while the portal downloads the
+  previous one takes its place once the download lets go
+  (`blackbox_saved_while_downloading`), and a boot that finds blackbox.tmp
+  keeps it when it is whole (`blackbox_tidy_at_boot`; both used to lose the
+  newer one). The recorder's task has 6 KB of stack with a black box (it
+  saves through LittleFS), 4 KB without. QEMU `--psram --blackbox` (2026-11-30, 240 s): kept
   at 60 s, held at 120 s with 597 KB (the test's car, about 1,000 frames a
   second), saved - 601 KB - at 162 s, 7 s after the car stopped; the recorder
   had 3,328 bytes of stack left after the save (about 1.3 KB with 4 KB). Not

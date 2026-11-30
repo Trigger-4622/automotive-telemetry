@@ -4,6 +4,7 @@
  * master broadcasts.
  */
 #include <Arduino.h>
+
 #include <lvgl.h>
 
 #include <string>
@@ -13,6 +14,8 @@
 #include "MasterPacket.h"
 #include "TelemetryStore.h"
 #include "host.h"
+
+extern size_t (*uiLvglFreeFn)();   // UIBuilder.cpp: the layout guard's question
 
 static lv_color_t          s_fb[LCD_WIDTH * LCD_HEIGHT];
 static lv_color_t          s_draw[LCD_WIDTH * 40];
@@ -24,6 +27,12 @@ static void flushCb(lv_disp_drv_t *d, const lv_area_t *a, lv_color_t *px) {
     for (int y = a->y1; y <= a->y2; y++)
         memcpy(&s_fb[y * LCD_WIDTH + a->x1], px + (y - a->y1) * w, w * sizeof(lv_color_t));
     lv_disp_flush_ready(d);
+}
+
+/** LVGL heap left on the device, as the walk of every object estimates it. */
+static size_t deviceLvglFree() {
+    const host::HeapReport r = host::heapReport();
+    return r.budget > r.targetUsed ? r.budget - r.targetUsed : 0;
 }
 
 void host::lvglInit() {
@@ -39,6 +48,9 @@ void host::lvglInit() {
     lv_theme_default_init(lv_disp_get_default(), lv_palette_main(LV_PALETTE_CYAN),
                           lv_palette_main(LV_PALETTE_RED), false, LV_FONT_DEFAULT);
     heapBaseline();
+    // The UI's layout guard asks how much LVGL heap is left: the device's, as
+    // this harness estimates it, not this PC's own 4 MB.
+    uiLvglFreeFn = deviceLvglFree;
 }
 
 host::Mem host::lvglMem() {

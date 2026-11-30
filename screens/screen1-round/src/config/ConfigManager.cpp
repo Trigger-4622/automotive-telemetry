@@ -582,6 +582,7 @@ void ConfigManager::setupRoutes() {
         lv_mem_monitor(&mon);
         doc["lvgl_used"]  = mon.total_size - mon.free_size;
         doc["lvgl_total"] = mon.total_size;
+        if (_screensLeftOut) doc["screens_left_out"] = _screensLeftOut;   // the layout's, no room
         String out;
         serializeJson(doc, out);
         _server.send(200, "application/json", out);
