@@ -26,8 +26,9 @@ if (!core) { console.log('FAIL: no teach-core block in portal_page.html'); proce
 const T = {};
 vm.createContext(T);
 vm.runInContext(core + '\n;globalThis.__x={teachFind,teachBits,teachPositions,teachTurns,teachSlot,teachPlan,posValue,posLabel,extract,hb,TEACH_MIN_READS,' +
-    'motionRef,teachFindMotion,dtcName,tlgToCsv};', T);
-const { teachFind, teachSlot, teachPlan, posValue, posLabel, TEACH_MIN_READS, motionRef, teachFindMotion, dtcName, tlgToCsv, hb } = T.__x;
+    'motionRef,teachFindMotion,dtcName,tlgToCsv,settingsFrom};', T);
+const { teachFind, teachSlot, teachPlan, posValue, posLabel, TEACH_MIN_READS, motionRef, teachFindMotion, dtcName, tlgToCsv,
+        settingsFrom, hb } = T.__x;
 
 let failures = 0;
 function check(ok, what, info) {
@@ -844,6 +845,29 @@ console.log('--- the page: tabs, and every setting in one place');
     const missing = [...new Set([...script.matchAll(/\$\('#([A-Za-z0-9_-]+)/g)].map(m => m[1]))]
         .filter(i => !i.endsWith('-') && !ids.has(i));                // '#t-'+tab is put together at run time
     check(!missing.length, 'every element the script uses exists', missing.join(' '));
+}
+
+/*
+ * Uploads and restarts. The settings Upload (and the JSON editor) take only
+ * the master's own keys: a display's layout used to be "saved" as nothing,
+ * the page saying Saved. Every restart the page asks for answers it first
+ * (masterPlannedRestart): with a black box held the save before a restart
+ * takes a minute, and the page's 8 s wait said "Failed".
+ */
+{
+    const have = { cfg_ver: 6, diag_mode: 0, signals: [], log_on: false, bb_on: true };
+    const layout = { version: 6, screens: [{ type: 'dash' }], global: {}, network: { channel: 1 } };
+    const lr = settingsFrom(layout, have);
+    check(!!lr.err && /layout/.test(lr.err), "a display's layout is refused, saying what it is", lr.err);
+    check(!!settingsFrom([1, 2], have).err && !!settingsFrom(null, have).err && !!settingsFrom(5, have).err,
+          'an array, null or a number is refused');
+    check(!!settingsFrom({}, have).err && !!settingsFrom({ foo: 1 }, have).err, 'an object with none of its keys is refused');
+    const r = settingsFrom({ log_on: true, bb_on: false, future_key: 1, toString: 2 }, have);
+    check(!r.err && r.take.log_on === true && r.take.bb_on === false && !('future_key' in r.take) &&
+          r.skip.join() === 'future_key,toString', "its own keys taken, the others named and left out", JSON.stringify(r));
+    const src = fs.readFileSync(path.join(__dirname, '..', 'tools', 'WebPortal.cpp.in'), 'utf8');
+    check(!/masterBeforeRestart\s*\(/.test(src) && (src.match(/masterPlannedRestart\(sendOk\)/g) || []).length === 4,
+          'Reboot, Factory reset, Safe bus settings and the firmware update answer the page before the restart');
 }
 
 console.log(failures ? `FAILED: ${failures} check(s)` : 'all portal checks passed');

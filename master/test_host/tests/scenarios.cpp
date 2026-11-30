@@ -6613,6 +6613,185 @@ static void scBlackBoxNoRoom() {
     commonChecks();
 }
 
+/** Run until the black box rolls again (a save done, or given up). */
+static bool bbWaitRolling(double maxS) {
+    RawRecStatus st;
+    for (double until = tNow() + maxS; tNow() < until; runUntil(tNow() + 0.5)) {
+        rawRecStatus(st);
+        if (st.bbState == BB_ROLLING) return true;
+    }
+    return false;
+}
+static const char *BB_TMP_FILE = "/bb/blackbox.tmp";
+
+/**
+ * A black box saved while a drive is logged, on a full log space: the save
+ * made its room once, at its start (oldest drives first, and 32 KB to spare),
+ * and the drive log - writing meanwhile, up to 2 KB a second, through a save
+ * of a minute on the car's flash - took it back: the save's last sectors did
+ * not fit and the whole save was thrown away. Here the spare is used up as
+ * the save begins, as a long save's drive does by its end. The drive log
+ * leaves the save's room alone now (driveLogAuxOwe): it deletes its oldest
+ * drive for itself instead.
+ */
+static void scBlackBoxBesideDriveLog() {
+    std::string ids;
+    for (int i = 0; i < 24; i++) ids += (i ? "," : "") + std::to_string(0x0104 + i);
+    storedConfig(("{\"log_on\":true,\"log_hz\":20,\"log_ids\":[" + ids + "]}").c_str());
+    sim::psramBytes = 8u << 20;                     // the N16R8's: a black box of about 5 MB
+    s_bbStopAt = 1e9;
+    sim::speedOverride = [](double t) { return t < s_bbStopAt ? 40.0 : 0.0; };
+    simfs::logsBlank = false;                       // the log space in use for a while:
+    const std::string old = simfs::logKey("/log/00001.tlg");
+    simfs::files[old] = std::string("TLG1", 4) + std::string(4092, '\0');   // an older drive
+    boot();
+    runUntil(700);
+    rawRecTrigger(BBW_MANUAL);
+    runUntil(tNow() + 65);
+    RawRecStatus st;
+    rawRecStatus(st);
+    const uint32_t held = st.bbBytes;
+    check(st.bbState == BB_HELD && held > 2u << 20, "a black box of minutes held", fmt("%u KB", held / 1024));
+    LogFileInfo li[8];
+    const size_t drives = driveLogList(li, 8);
+    const int noSpace0 = simfs::noSpace;
+    s_bbStopAt = tNow();
+    for (double until = tNow() + 30; tNow() < until; runUntil(tNow() + 0.1)) {
+        rawRecStatus(st);
+        if (st.bbState == BB_SAVING) break;
+    }
+    check(st.bbState == BB_SAVING, "standing still: saving");
+    // The older drive grown until what is free is what the save has left to
+    // write, and 8 KB: the drive log's next writes take it.
+    const std::string tmpKey = simfs::logKey(BB_TMP_FILE);
+    const size_t left = held + 4096 - (simfs::files.count(tmpKey) ? simfs::files[tmpKey].size() : 0);
+    const long grow = (long)simfs::logsBytes - (long)(left + 8 * 1024) - (long)simfs::usedBytesOf("@logs");
+    if (grow > 0) simfs::files[old].append((size_t)grow, '\0');
+    check(bbWaitRolling(120), "the save finished");
+    rawRecStatus(st);
+    const std::string key = simfs::logKey(BB_FILE);
+    check(simfs::files.count(key) && simfs::files[key].size() == held + 4096,
+          "the whole black box saved, the drive log writing meanwhile",
+          fmt("%zu bytes of %u: %s", simfs::files.count(key) ? simfs::files[key].size() : 0, held + 4096, st.bbNote));
+    check(simfs::noSpace == noSpace0, "no write of it refused for want of space",
+          fmt("%d refused", simfs::noSpace - noSpace0));
+    check(!simfs::files.count(old) && driveLogList(li, 8) >= 1,
+          "the drive log made room for itself: its oldest drive went, the drive in hand stays",
+          fmt("%zu drives before, %zu after", drives, driveLogList(li, 8)));
+    commonChecks();
+}
+
+/**
+ * The saved black box downloaded from the portal (open) while a new one is
+ * saved: esp_littlefs neither deletes nor renames over an open file, so the
+ * new one could not take its place - it stayed blackbox.tmp, said "saved",
+ * and the next boot threw it away as a leftover. It takes the place once the
+ * download lets go now.
+ */
+static void scBlackBoxSavedWhileDownloading() {
+    sim::psramBytes = 4u << 20;
+    s_bbStopAt = 1e9;
+    sim::speedOverride = [](double t) { return t < s_bbStopAt ? 40.0 : 0.0; };
+    boot();
+    runUntil(60);
+    rawRecTrigger(BBW_MANUAL);
+    runUntil(130);
+    s_bbStopAt = tNow();
+    check(bbWaitRolling(60), "a first black box saved");
+    const std::string key = simfs::logKey(BB_FILE), tmp = simfs::logKey(BB_TMP_FILE);
+    const std::string first = simfs::files[key];
+    s_bbStopAt = 1e9;                               // driving on
+    runUntil(tNow() + 20);
+    simfs::held.insert(key);                        // the portal downloads the saved one
+    rawRecTrigger(BBW_MANUAL);
+    runUntil(tNow() + 70);
+    RawRecStatus st;
+    rawRecStatus(st);
+    const uint32_t held = st.bbBytes;
+    check(st.bbState == BB_HELD, "a second one held");
+    s_bbStopAt = tNow();
+    check(bbWaitRolling(60), "standing still: saved");
+    check(simfs::files[key] == first, "the one being downloaded left alone");
+    check(simfs::files.count(tmp) && simfs::files[tmp].size() == held + 4096,
+          "the new one complete beside it, waiting",
+          fmt("%zu bytes", simfs::files.count(tmp) ? simfs::files[tmp].size() : 0));
+    simfs::held.clear();                            // the download ends
+    runUntil(tNow() + 2);
+    check(simfs::files[key].size() == held + 4096 && !simfs::files.count(tmp),
+          "then it takes the old one's place", fmt("%zu bytes", simfs::files[key].size()));
+    rawRecStatus(st);
+    check(st.bbSavedBytes == held + 4096, "and the portal offers it", fmt("%u", st.bbSavedBytes));
+    commonChecks();
+}
+
+/** A recording's file as the black box writes it: a header that gives the
+ *  file's size, then @p pages of records (blank here). */
+static std::string bbFileImage(uint8_t mark, size_t pages) {
+    std::string f(4096 + 256 * pages, '\xFF');
+    std::memcpy(&f[0], "CANREC1\0", 8);
+    const uint32_t size = (uint32_t)f.size();
+    f[8] = 3; f[9] = 0; f[10] = 0; f[11] = 1;                    // version 3, 256-byte pages
+    f[12] = 0; f[13] = 0x10; f[14] = 0; f[15] = 0;               // data at 4096
+    for (int i = 0; i < 4; i++) f[16 + i] = (char)(size >> (8 * i));
+    f[4096] = (char)mark;                                         // which one it is
+    return f;
+}
+
+/**
+ * A boot finding blackbox.tmp beside blackbox.rec: a newer save that never
+ * took the older one's place (the older one was being downloaded, then the
+ * power went). Complete, it is the one kept; it used to be thrown away. Cut
+ * short beside a complete older one, the older one stays.
+ */
+static void scBlackBoxTidyAtBoot() {
+    sim::psramBytes = 4u << 20;
+    simfs::logsBlank = false;
+    const std::string key = simfs::logKey(BB_FILE), tmp = simfs::logKey(BB_TMP_FILE);
+    const std::string older = bbFileImage(0xE5, 8), newer = bbFileImage(0xE2, 12);
+    simfs::files[key] = older;
+    simfs::files[tmp] = newer;
+    boot();
+    runUntil(5);
+    check(simfs::files.count(key) && simfs::files[key] == newer && !simfs::files.count(tmp),
+          "the newer one, complete, kept in its place",
+          fmt("%zu bytes", simfs::files.count(key) ? simfs::files[key].size() : 0));
+    commonChecks();
+}
+
+static bool s_answered = false;
+static size_t s_bbFilesAtAnswer = 0;
+/**
+ * A restart from the portal (Reboot, Factory reset, Safe bus settings, a
+ * firmware update) with a black box held: the page is answered first, then
+ * the black box saved - up to ~5 MB, a minute on the flash - then the
+ * restart. Answered after, the page's 8 s wait ran out and it said "Failed"
+ * for a restart that still came (and a second press restarted it again).
+ */
+static void scRestartAnswersFirst() {
+    sim::psramBytes = 4u << 20;
+    sim::speedOverride = [](double) { return 40.0; };   // moving: held, not saved yet
+    boot();
+    sim::restartReturns = true;
+    runUntil(100);
+    rawRecTrigger(BBW_MANUAL);
+    runUntil(170);
+    RawRecStatus st;
+    rawRecStatus(st);
+    const uint32_t held = st.bbBytes;
+    check(st.bbState == BB_HELD, "a black box held");
+    masterPlannedRestart([]() {
+        s_answered = true;
+        s_bbFilesAtAnswer = simfs::files.count(simfs::logKey(BB_FILE)) +
+                            simfs::files.count(simfs::logKey(BB_TMP_FILE));
+    });
+    check(s_answered && s_bbFilesAtAnswer == 0, "the page answered before the black box was saved");
+    const std::string key = simfs::logKey(BB_FILE);
+    check(simfs::files.count(key) && simfs::files[key].size() == held + 4096, "then the black box saved",
+          fmt("%zu bytes", simfs::files.count(key) ? simfs::files[key].size() : 0));
+    check(sim::restarts == 1, "then the restart", fmt("%d", sim::restarts));
+    check(simBugs() == 0, "no misuse of the driver", fmt("%d", simBugs()));
+}
+
 static const Scenario SCENARIOS[] = {
     {"auto", scAuto, 0}, {"silent", scSilent, 0}, {"mode_switch", scModeSwitch, 0},
     {"guard", scGuard, 0}, {"guard_off", scGuardOff, 0}, {"idle_errors", scIdleErrors, 0},
@@ -6719,6 +6898,9 @@ static const Scenario SCENARIOS[] = {
     {"blackbox_flash_full", scBlackBoxFlashFull, 0}, {"blackbox_event_saved", scBlackBoxEventSaved, 0},
     {"blackbox_sleep_saves", scBlackBoxSleepSaves, 0}, {"blackbox_off", scBlackBoxOff, 0},
     {"blackbox_no_room", scBlackBoxNoRoom, 0},
+    {"blackbox_beside_drive_log", scBlackBoxBesideDriveLog, 0},
+    {"blackbox_saved_while_downloading", scBlackBoxSavedWhileDownloading, 0},
+    {"blackbox_tidy_at_boot", scBlackBoxTidyAtBoot, 0}, {"restart_answers_first", scRestartAnswersFirst, 0},
     {"ssm_nrc12_batch1", scSsmNrc12Batch1, 0}, {"comp_scan_dedup", scCompScanDedup, 0},
     {"learn_guards_and_arb", scLearnGuardsAndArb, 0},
     {"auto_disable_unsupported", scAutoDisableUnsupported, 0},

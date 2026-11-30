@@ -403,7 +403,7 @@ int  mountFails = 0;
 bool blank = false;
 int  formats = 0;
 std::set<std::string> held;
-int  renames = 0, removes = 0;
+int  renames = 0, removes = 0, noSpace = 0;
 size_t totalBytes = 1536 * 1024;
 std::set<std::string> dirs;
 bool   logsPartition = true;
@@ -490,6 +490,9 @@ bool LittleFSFS::remove(const char *p) {
 }
 bool LittleFSFS::rename(const char *from, const char *to) {
     simfs::renames++;
+    // esp_littlefs: "Cannot rename; src/dst ... is open" (EBUSY) - either end
+    // held by a reader (a portal download) and nothing moves.
+    if (simfs::held.count(key(from)) || simfs::held.count(key(to))) return false;
     if (!simfs::files.count(key(from))) return false;
     if (simfs::files.count(key(to)) && !simfs::renameOverwrites) return false;
     simfs::files[key(to)] = simfs::files[key(from)];
@@ -540,7 +543,18 @@ size_t File::write(const uint8_t *buf, size_t len) {
         n = std::min((long)len, simfs::writeBudget);
         simfs::writeBudget -= (long)n;
     }
-    simfs::files[_st->path].append((const char *)buf, n);
+    // The partition full (LFS_ERR_NOSPC): nothing of the write lands. Blocks
+    // as usedBytesOf() counts them: the file's last block has room to spare.
+    std::string &data = simfs::files[_st->path];
+    const bool logs = _st->path.compare(0, 5, "@logs") == 0;
+    const size_t total = logs ? simfs::logsBytes : simfs::totalBytes;
+    const size_t blocksNow = (data.size() + 4095) / 4096, blocksThen = (data.size() + n + 4095) / 4096;
+    if (blocksThen > blocksNow &&
+        simfs::usedBytesOf(logs ? "@logs" : "") + (blocksThen - blocksNow) * 4096 > total) {
+        simfs::noSpace++;
+        return 0;
+    }
+    data.append((const char *)buf, n);
     return n;
 }
 void File::close() { _st.reset(); }

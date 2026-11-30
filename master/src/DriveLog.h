@@ -91,6 +91,10 @@ bool driveLogAuxReady();
  *         @p bytes - the oldest drives deleted first, as for a drive; it does
  *         not count against log_max_kb. Not open: no room, or not ready. */
 File driveLogAuxCreate(const char *path, size_t bytes);
+/** @brief The file being written beside the drives still needs @p bytes: the
+ *         drive log leaves them free (deleting its oldest drives for its own
+ *         writes instead). 0 when it is done. */
+void driveLogAuxOwe(size_t bytes);
 bool driveLogAuxRemove(const char *path);
 bool driveLogAuxRename(const char *from, const char *to);
 /** @brief Its size, 0 if it is not there. */

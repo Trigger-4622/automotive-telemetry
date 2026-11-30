@@ -295,6 +295,13 @@ void masterResetCensus();
  *         the evidence log, which are otherwise flushed only every few seconds. */
 void masterBeforeRestart();
 
+/**
+ * @brief A restart the portal asked for: @p answer (the page's reply) first,
+ *        then masterBeforeRestart() - a held black box is saved there, which
+ *        can take a minute - then the restart.
+ */
+void masterPlannedRestart(void (*answer)());
+
 /** @brief Restart verification: counters cleared, VERIFIED/REJECTED entries
  *         return to AUTO. */
 void masterResetSignalVerify();

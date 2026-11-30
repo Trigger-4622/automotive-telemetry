@@ -3865,6 +3865,20 @@ void masterBeforeRestart() {
     if (Cfg.txRecessiveHold) gpio_hold_en((gpio_num_t)CAN_TX_GPIO);
 }
 
+void masterPlannedRestart(void (*answer)()) {
+    /*
+     * The page first. What a restart waits for can be long: a black box held
+     * is saved now (PSRAM does not outlast the restart) - up to ~5 MB, about a
+     * minute of flash writes. Answered after it, the page's 8 s wait ran out
+     * and it said "Failed" for a restart that still came, and a second press
+     * restarted the master again (`restart_answers_first`).
+     */
+    if (answer) answer();
+    delay(200);                      // the answer on its way out
+    masterBeforeRestart();
+    ESP.restart();
+}
+
 void masterResetCensus() {
     // Done by the RX task: clearing the table under it while it appends a new
     // identifier would leave a half-written row behind the new count.

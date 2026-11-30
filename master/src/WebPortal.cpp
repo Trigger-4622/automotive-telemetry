@@ -713,9 +713,13 @@ let JSON_ED=false;
 function jsonShow(){$('#json').value=JSON.stringify(C,null,1);JSON_ED=false}
 $('#json').oninput=()=>{JSON_ED=true};
 function jsonApply(){
+ if(!LOADED){toast('Not loaded yet');return}
  let o;try{o=JSON.parse($('#json').value)}catch(e){toast('Not valid JSON: '+e.message);return}
- if(typeof o!=='object'||!o){toast('Expected an object');return}
- C=Object.assign(C,o);JSON_ED=false;fillBound();renderSources();setDirty(true);toast('Applied - press Save to keep it')}
+ const r=settingsFrom(o,ORIG);
+ if(r.err){toast(r.err,6000);return}
+ C=Object.assign(C,r.take);JSON_ED=false;fillBound();renderSources();setDirty(true);
+ toast('Applied - press Save to keep it'+(r.skip.length?` (${r.skip.length} the master does not have left out: `+
+  esc(r.skip.slice(0,3).join(', '))+(r.skip.length>3?'…':'')+')':''),r.skip.length?6000:2400)}
 function jsonDownload(){const a=document.createElement('a');
  a.href=URL.createObjectURL(new Blob([JSON.stringify(C,null,1)],{type:'application/json'}));
  a.download='can-master-config.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
@@ -1349,6 +1353,18 @@ function tlgToCsv(b,name){
   for(let i=0;i<n;i++){const v=dv.getFloat32(p+4+4*i,true);c.push(Number.isFinite(v)?String(+v.toPrecision(7)):'')}
   lines.push(c.join(','))}
  return lines.join('\r\n')+'\r\n'}
+/** The master's settings in an uploaded or typed object: the keys it has
+    (@p have: its settings as loaded) and the names of those it has not. A
+    display's layout, or any other file, has none of them - and used to be
+    "saved" as nothing at all, the page saying Saved. */
+function settingsFrom(o,have){
+ if(typeof o!=='object'||!o||Array.isArray(o))return{err:'Expected an object'};
+ const take={},skip=[];
+ for(const k of Object.keys(o)){if(Object.prototype.hasOwnProperty.call(have,k))take[k]=o[k];else skip.push(k)}
+ if(!Object.keys(take).length)
+  return{err:'screens' in o?'That is a display\'s layout, not the master\'s settings - nothing changed':
+             'None of these are the master\'s settings - nothing changed'};
+ return{take,skip}}
 /*</teach-core>*/
 const isSwitch=id=>(id&0xFF00)===0x1200||(id&0xFF00)===0x2100||id===0x0101;
 const TEACH_FIRST=id=>(id&0xFF00)===0x1200||(id>=0x1005&&id<=0x10FF)||(id&0xFF00)===0x3000||(id&0xFF00)===0x2100;
@@ -3060,19 +3076,13 @@ void WebPortal::setupRoutes() {
     s_server.on("/api/bus_defaults", HTTP_POST, []() {
         Cfg.loadBusDefaults();
         Cfg.save();
-        masterBeforeRestart();
-        sendOk();
-        delay(300);
-        ESP.restart();
+        masterPlannedRestart(sendOk);        // answered first: a held black box is saved after
     });
 
     s_server.on("/api/defaults", HTTP_POST, []() {
         Cfg.loadDefaults();
         Cfg.save();
-        masterBeforeRestart();
-        sendOk();
-        delay(300);
-        ESP.restart();
+        masterPlannedRestart(sendOk);
     });
 
     /*
@@ -3116,10 +3126,7 @@ void WebPortal::setupRoutes() {
             s_server.send(409, "application/json", out);
             return;
         }
-        masterBeforeRestart();
-        sendOk();
-        delay(300);
-        ESP.restart();
+        masterPlannedRestart(sendOk);
     }, []() {
         // Called as the upload arrives: the whole of it, before the answer above.
         HTTPUpload &up = s_server.upload();
@@ -3142,12 +3149,7 @@ void WebPortal::setupRoutes() {
         }
     });
 
-    s_server.on("/api/reboot", HTTP_POST, []() {
-        masterBeforeRestart();
-        sendOk();
-        delay(300);
-        ESP.restart();
-    });
+    s_server.on("/api/reboot", HTTP_POST, []() { masterPlannedRestart(sendOk); });
 
     // Captive-portal probes and anything unknown land on the page itself.
     s_server.onNotFound([]() {

@@ -1060,19 +1060,13 @@ void WebPortal::setupRoutes() {
     s_server.on("/api/bus_defaults", HTTP_POST, []() {
         Cfg.loadBusDefaults();
         Cfg.save();
-        masterBeforeRestart();
-        sendOk();
-        delay(300);
-        ESP.restart();
+        masterPlannedRestart(sendOk);        // answered first: a held black box is saved after
     });
 
     s_server.on("/api/defaults", HTTP_POST, []() {
         Cfg.loadDefaults();
         Cfg.save();
-        masterBeforeRestart();
-        sendOk();
-        delay(300);
-        ESP.restart();
+        masterPlannedRestart(sendOk);
     });
 
     /*
@@ -1116,10 +1110,7 @@ void WebPortal::setupRoutes() {
             s_server.send(409, "application/json", out);
             return;
         }
-        masterBeforeRestart();
-        sendOk();
-        delay(300);
-        ESP.restart();
+        masterPlannedRestart(sendOk);
     }, []() {
         // Called as the upload arrives: the whole of it, before the answer above.
         HTTPUpload &up = s_server.upload();
@@ -1142,12 +1133,7 @@ void WebPortal::setupRoutes() {
         }
     });
 
-    s_server.on("/api/reboot", HTTP_POST, []() {
-        masterBeforeRestart();
-        sendOk();
-        delay(300);
-        ESP.restart();
-    });
+    s_server.on("/api/reboot", HTTP_POST, []() { masterPlannedRestart(sendOk); });
 
     // Captive-portal probes and anything unknown land on the page itself.
     s_server.onNotFound([]() {

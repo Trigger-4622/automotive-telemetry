@@ -136,6 +136,8 @@ static uint64_t s_savePos = 0;             /**< Saving: the next position to the
 static File     s_saveFile;
 static uint32_t s_stillSince = 0;
 static bool     s_bbTidied = false;        /**< A save cut short by a power loss kept.   */
+static bool     s_bbPlace = false;         /**< Saved, waiting to take the old one's place. */
+static uint32_t s_bbPlaceMs = 0;           /**< When that was last tried.                */
 static char     s_bbNote[80] = "";
 static uint64_t s_dlLo = 0, s_dlHi = 0;    /**< rawRecBbSize(): the download's stream.   */
 static bool     s_dlHeld = false;
@@ -143,6 +145,7 @@ static bool     s_dlHeld = false;
 static void put16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
 static void put32(uint8_t *p, uint32_t v) { for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i)); }
 static void put64(uint8_t *p, uint64_t v) { for (int i = 0; i < 8; i++) p[i] = (uint8_t)(v >> (8 * i)); }
+static uint32_t get32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
 static size_t uleb(uint8_t *p, uint64_t v) {
     size_t n = 0;
     do {
@@ -472,10 +475,40 @@ static void headerBytes(uint8_t *h, uint32_t size) {
 /** Give up a save: the file goes, the black box rolls again. */
 static void saveAbort(const char *why) {
     if (s_saveFile) s_saveFile.close();
+    driveLogAuxOwe(0);
     driveLogAuxRemove(BB_TMP);
     snprintf(s_bbNote, sizeof s_bbNote, "not saved: %s", why);
     log_w("rawrec: black box %s", s_bbNote);
     bbRollAgain();
+}
+
+/**
+ * blackbox.tmp into blackbox.rec's place. Neither moves while the portal
+ * downloads the old one - esp_littlefs will not unlink an open file, nor
+ * rename onto or from one - so a save that finished meanwhile stayed
+ * blackbox.tmp, and the next boot threw it away as a leftover
+ * (`blackbox_saved_while_downloading`): false then, and it is tried again.
+ */
+static bool bbPlace() {
+    s_bbPlaceMs = millis();
+    if (!driveLogAuxSize(BB_TMP)) { s_bbPlace = false; return true; }   // nothing to place
+    // LittleFS renames over a file; the removal first is for a layer that will not.
+    if (driveLogAuxRename(BB_TMP, BB_PATH) ||
+        (driveLogAuxRemove(BB_PATH) && driveLogAuxRename(BB_TMP, BB_PATH))) {
+        s_bbPlace = false;
+        return true;
+    }
+    return false;
+}
+
+/** A saved file whole: its header's size is its own (written at the save's
+ *  start; a power cut leaves a shorter file). */
+static bool bbFileComplete(const char *path, size_t size) {
+    File f = driveLogAuxOpen(path);
+    uint8_t h[20];
+    const bool got = f && f.read(h, sizeof h) == sizeof h;
+    if (f) f.close();
+    return got && !memcmp(h, MAGIC, 8) && get32(h + 16) == size;
 }
 
 /**
@@ -491,6 +524,10 @@ static void saveStep(bool all) {
                      rawRecOwnsPartition() ? "holds a raw recording" : "is not there");
             return;
         }
+        // An earlier one still waiting for its place gives way to this one, which
+        // replaces both; the old one goes now if no download has it open (else
+        // this one takes its place at the end, when it can).
+        if (s_bbPlace && !bbPlace()) { driveLogAuxRemove(BB_TMP); s_bbPlace = false; }
         driveLogAuxRemove(BB_PATH);
         driveLogAuxRemove(BB_TMP);
         const uint32_t bytes = DATA_OFF + (uint32_t)(s_holdHi - s_holdLo);
@@ -509,6 +546,7 @@ static void saveStep(bool all) {
         }
         if (!ok) { saveAbort("a write failed"); return; }
         s_savePos = s_holdLo;
+        driveLogAuxOwe((size_t)(s_holdHi - s_savePos));   // the drive log leaves it free
         s_hold = H_SAVING;
         log_i("rawrec: saving the black box (%u KB)", (unsigned)(bytes / 1024));
         if (!all) return;
@@ -517,12 +555,15 @@ static void saveStep(bool all) {
         const uint64_t left = s_holdHi - s_savePos;
         if (!left) {
             s_saveFile.close();
-            driveLogAuxRename(BB_TMP, BB_PATH);
+            driveLogAuxOwe(0);
+            s_bbPlace = true;
+            const bool placed = bbPlace();
             static const char *const WHY[] = {"kept from the portal", "the check-engine light came on",
                                               "a new trouble code", "", "a bus-off"};
-            snprintf(s_bbNote, sizeof s_bbNote, "saved %u KB at %lu s: %s",
+            snprintf(s_bbNote, sizeof s_bbNote, "saved %u KB at %lu s: %s%s",
                      (unsigned)((DATA_OFF + s_holdHi - s_holdLo) / 1024),
-                     (unsigned long)(millis() / 1000), s_holdWhy < 5 ? WHY[s_holdWhy] : "");
+                     (unsigned long)(millis() / 1000), s_holdWhy < 5 ? WHY[s_holdWhy] : "",
+                     placed ? "" : " (in the old one's place once its download ends)");
             log_i("rawrec: black box %s", s_bbNote);
             bbRollAgain();
             return;
@@ -536,6 +577,7 @@ static void saveStep(bool all) {
         if (ok && k1 < k) ok = s_saveFile.write(s_bb, k - k1) == k - k1;
         if (!ok) { saveAbort("a write failed (the logs partition full?)"); return; }
         s_savePos += k;
+        driveLogAuxOwe((size_t)(s_holdHi - s_savePos));
         if (!all) return;
         vTaskDelay(1);
     }
@@ -718,10 +760,21 @@ static void recTask(void *) {
         if (s_armReq) doArm();
         xSemaphoreTake(s_wmx, portMAX_DELAY);
         if (s_bb && !s_bbTidied && driveLogAuxReady()) {
-            s_bbTidied = true;               // a save a power cut ended: what got there is kept
-            if (driveLogAuxSize(BB_TMP) > DATA_OFF && !driveLogAuxSize(BB_PATH)) driveLogAuxRename(BB_TMP, BB_PATH);
+            /*
+             * blackbox.tmp is always newer than blackbox.rec: a save a power
+             * cut ended (what got there is kept, where there is no other), or
+             * a finished one that could not take the old one's place yet - the
+             * old one was being downloaded (`blackbox_tidy_at_boot`; it used to
+             * be thrown away). Cut short beside a whole older one, it goes.
+             */
+            s_bbTidied = true;
+            const size_t t = driveLogAuxSize(BB_TMP);
+            if (t > DATA_OFF && (bbFileComplete(BB_TMP, t) || !driveLogAuxSize(BB_PATH))) bbPlace();
             else driveLogAuxRemove(BB_TMP);
         }
+        // A save that finished while the old one was being downloaded: its
+        // place, once a second, until the download lets go.
+        if (s_bbPlace && s_hold != H_SAVING && millis() - s_bbPlaceMs >= 1000) bbPlace();
         const RawRecState st = s_state;
         if (s_bb) {
             holdFreeze(false);

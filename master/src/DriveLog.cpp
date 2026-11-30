@@ -43,6 +43,11 @@ static bool            s_own = false;      /**< On their own partition.         
 static volatile bool   s_off = false;
 
 static size_t   reserve()  { return s_own ? OWN_RESERVE : RESERVE; }
+/** What a black box's save still has to write (driveLogAuxOwe): a drive's own
+ *  writes leave it free. They used to take the room the save had made at its
+ *  start, and its last sectors did not fit - the whole save was thrown away
+ *  (`blackbox_beside_drive_log`). */
+static volatile size_t s_auxOwed = 0;
 /** @brief The space the logs may take: log_max_kb, and on the settings
  *         partition never more than they could before. */
 static uint32_t capBytes() {
@@ -114,7 +119,7 @@ static bool makeRoom(size_t more, bool aux = false) {
         std::vector<Entry> v = scan();
         const bool capOk  = aux || logBytes(v) + more <= cap;   // a file beside them is not a drive
         const size_t used = s_fs->usedBytes(), total = s_fs->totalBytes();
-        const bool diskOk = used + more + reserve() <= total;
+        const bool diskOk = used + more + reserve() + (aux ? 0 : s_auxOwed) <= total;
         if (capOk && diskOk) return true;
         // The oldest that is not the drive being written.
         const Entry *victim = nullptr;
@@ -490,6 +495,8 @@ File driveLogAuxCreate(const char *path, size_t bytes) {
     xSemaphoreGive(s_mx);
     return f;
 }
+
+void driveLogAuxOwe(size_t bytes) { s_auxOwed = bytes; }
 
 bool driveLogAuxRemove(const char *path) {
     if (!driveLogAuxReady() || !s_fs->exists(path)) return false;
