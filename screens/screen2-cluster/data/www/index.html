@@ -103,6 +103,7 @@ select:focus,input:focus{outline:2px solid var(--accent);outline-offset:1px}
 </header>
 <nav>
   <button data-tab="screens" class="active">Screens</button>
+  <button data-tab="themes">Themes</button>
   <button data-tab="lamps">Lamps</button>
   <button data-tab="watchdog">Watchdog</button>
   <button data-tab="settings">Settings</button>
@@ -116,6 +117,7 @@ select:focus,input:focus{outline:2px solid var(--accent);outline-offset:1px}
         <div id="screenList"></div>
         <div class="btnrow">
           <button class="b" onclick="addScreen()">＋ Add</button>
+          <button class="b" onclick="addCanvasScreen()">＋ Blank Page</button>
           <button class="b danger" onclick="delScreen()">Delete</button>
           <button class="b" onclick="moveScreen(-1)">↑</button>
           <button class="b" onclick="moveScreen(1)">↓</button>
@@ -126,10 +128,27 @@ select:focus,input:focus{outline:2px solid var(--accent);outline-offset:1px}
         <h2>Live Preview</h2>
         <canvas id="cv" width="480" height="272"></canvas>
         <input type="range" id="sim" min="0" max="1000" value="400">
-        <div class="hint">Drag to simulate the metric value (480&times;272 landscape)</div>
+        <div class="hint" id="cvHint">Drag slider to simulate values &bull; on Custom Canvas pages, drag widgets directly on the preview!</div>
       </div>
     </div>
     <datalist id="assetList"></datalist>
+  </section>
+
+  <section id="tab-themes" hidden>
+    <div class="card">
+      <h2>Cluster Themes &mdash; Shipped &amp; Custom</h2>
+      <p class="hint">Pick separate <b>Day</b> and <b>Night</b> themes (switched automatically from the car's headlight/bus-light signal, or manually with a swipe up on the cluster). Create your own themes from scratch, clone and tweak any built-in theme, preview live on the display, or export/import <code>.theme.json</code> files.</p>
+      <div class="btnrow" style="margin-bottom:12px">
+        <button class="b primary" onclick="newTheme()">＋ New Theme</button>
+        <button class="b" onclick="cloneTheme()">Clone Selected</button>
+        <button class="b" onclick="downloadTheme()">Download .theme.json</button>
+        <button class="b" onclick="$('#themeUpload').click()">Upload .theme.json…</button>
+        <input type="file" id="themeUpload" accept=".json,application/json" hidden onchange="uploadThemeFile(this)">
+      </div>
+      <div id="themeCards" class="rows"></div>
+    </div>
+    <br>
+    <div class="card" id="themeEditor"></div>
   </section>
 
   <section id="tab-lamps" hidden>
@@ -430,6 +449,18 @@ const SETTINGS=[
  {sec:'display',k:'global.swipe_anim_ms',t:'Changing screen takes (ms)',kind:'num',def:180,a:'min="0" step="10"'},
  {sec:'display',k:'global.day_bg',t:'Day background',kind:'color',def:'#101418'},
  {sec:'display',k:'global.night_bg',t:'Night background',kind:'color',def:'#000000'},
+ {sec:'display',only:'cluster',k:'global.theme_day',t:'Day theme',kind:'select',def:'race',after:()=>draw(),
+  opts:[['race','Race (Black / White / Red)'],['subaru_blue','Subaru WR Blue'],['motec','MoTeC Classic'],
+        ['daylight','Daylight (High-Sun Light)'],['night','Night (Low-Glare Amber)'],['oem_cyan','Reference Cyan']]},
+ {sec:'display',only:'cluster',k:'global.theme_night',t:'Night theme (bus lights on)',kind:'select',def:'night',
+  opts:[['night','Night (Low-Glare Amber)'],['race','Race (Black / White / Red)'],['subaru_blue','Subaru WR Blue'],
+        ['motec','MoTeC Classic'],['oem_cyan','Reference Cyan'],['daylight','Daylight (High-Sun Light)']]},
+ {sec:'display',only:'cluster',k:'global.units_speed',t:'Speed &amp; distance units',kind:'select',def:'kmh',after:()=>draw(),
+  opts:[['kmh','km/h & km'],['mph','mph & miles']]},
+ {sec:'display',only:'cluster',k:'global.units_temp',t:'Temperature units',kind:'select',def:'c',after:()=>draw(),
+  opts:[['c','Celsius (°C)'],['f','Fahrenheit (°F)']]},
+ {sec:'display',only:'cluster',k:'global.units_pressure',t:'Pressure units',kind:'select',def:'bar',after:()=>draw(),
+  opts:[['bar','bar'],['psi','psi'],['kpa','kPa']]},
  {sec:'display',k:'global.brightness_day',t:'Backlight by day',kind:'level',def:100},
  {sec:'display',k:'global.brightness_night',t:'Backlight at night',kind:'level',def:B(27,31),
   hint:'A slider shows its level on the display as it moves; Save keeps it. Night is when the master says the lights are on - or a swipe up on the display forces day or night.'},
@@ -480,6 +511,41 @@ const NUMERALS=[['major_tick_every','Numeral every','num',''],['tick_label_div',
 const FACE=B([],[['dial_face','Carbon dial face','check',true]]);
 /* A list: k is its key in the screen, at most max items, add is a new one. */
 const TYPES_ALL={
+ race_dash:{only:'cluster',t:'Race Dash - shift LEDs, RPM strip, hero & 8 tiles',title:1,parts:[
+  {k:'shift_bar',t:'Top shift-light bar',x:[['enabled','Show shift-light bar','check',true],
+   ['metric_id','RPM metric','metric','0x010C'],['segments','LED count (5-24)','num',15,'min="5" max="24"'],
+   ['start','Start lighting at (rpm)','num',3500],['rpm','Flash shift at (rpm)','num',6000],
+   ['redline','Red zone from (rpm)','num',6500],['flash_hz','Shift flash rate (Hz)','num',8,'min="0" max="20"'],
+   ['style','LED pattern','select','leds',[['leds','left → right LEDs'],['mirror','outside → centre (F1/GT)'],['blocks','wide blocks']]]]},
+  {k:'rpm_strip',t:'Horizontal RPM ribbon',x:[['enabled','Show RPM ribbon','check',true],
+   ['metric_id','Metric','metric','0x010C'],['min','Min','num',0],['max','Max','num',7000],
+   ['redline','Redline','num',6500],['tick_label_div','Numeral ÷','num',1000],
+   ['units','Scale caption','text','(x1000)'],colorF('Fill colour','#F4F6F9')]},
+  {k:'hero',t:'Centre hero readout',f:GAUGE,thr:1,x:[['value_font','Digit size (px)','num',96,'min="32" max="96"'],
+   colorF('Colour','#F4F6F9')]},
+  {k:'gear',t:'Gear / CVT badge',x:[['enabled','Show gear badge','check',true],
+   ['metric_id','Gear metric','metric','0x1005'],['label','Caption','text','CVT'],colorF('Colour','#FF2A1A')]},
+  {k:'sub_hero',t:'Sub-hero readout',f:READOUT,thr:1,x:[['enabled','Show sub-hero','check',true],
+   colorF('Colour','#B8C0CC')]},
+  {k:'left',t:'Left tile',max:4,min:0,f:GAUGE,thr:1,x:[['bar','Mini bar at bottom','check',false],colorF('Colour','#F4F6F9')],
+   add:{metric_id:'0x0105',label:'COOLANT',units:'°C',decimals:0,min:40,max:130}},
+  {k:'right',t:'Right tile',max:4,min:0,f:GAUGE,thr:1,x:[['bar','Mini bar at bottom','check',false],colorF('Colour','#F4F6F9')],
+   add:{metric_id:'0x1011',label:'CVTF',units:'°C',decimals:0,min:20,max:135}}],
+  hint:'AiM / MoTeC digital motorsport cluster. Every tile, label, unit, hero metric and shift threshold is configurable; tap any tile on the display to cycle LIVE / MAX / MIN.'},
+ canvas:{only:'cluster',t:'Custom Canvas - build any page from 0',title:1,
+  list:{k:'items',t:'Widget',max:16,min:1,f:GAUGE,thr:1,
+   x:[['kind','Widget type','select','tile',[['tile','Value tile'],['readout','Frameless hero number'],
+       ['bar','Horizontal bar card'],['arc','Arc gauge'],['gear','Gear / CVT badge'],
+       ['shift','LED shift-light strip'],['text','Static text / banner']]],
+      ['x','X (0-472)','num',12,'min="0" max="472"'],['y','Y (0-264)','num',38,'min="0" max="264"'],
+      ['w','Width','num',144,'min="16" max="480"'],['h','Height','num',64,'min="12" max="272"'],
+      ['value_font','Font size (px)','num',32,'min="14" max="96"'],
+      ['anim','Entrance animation','select','none',[['none','none'],['fade','fade in'],
+       ['slide_up','slide up'],['slide_in','slide in from side']]],
+      colorF('Colour','#F4F6F9')],
+   add:{kind:'tile',metric_id:'0x0105',label:'COOLANT',units:'°C',decimals:0,min:40,max:130,
+        x:16,y:44,w:144,h:68,value_font:32,anim:'none'}},
+  hint:'Create your own page from 0: place up to 16 tiles, hero numbers, custom static text labels, bars, arcs, gear badges or shift LEDs anywhere on the 480×272 screen. Drag widgets right on the Live Preview!'},
  dash:{t:'Dash - a small instrument cluster',dash:1},
  cluster:{only:'cluster',t:'Cluster - dial, big readout, side values',parts:[
   {k:'dial',t:'Dial (needle)',f:GAUGE,thr:1,
@@ -511,20 +577,20 @@ const TYPES_ALL={
           series:{k:'series',t:'Trace',max:4,min:0,drop:1,f:READOUT,thr:1,
            x:[['color','Trace colour','color',(o,i)=>['#00E5FF','#00E5FF','#69F0AE','#40C4FF'][i%4]]],
            add:{metric_id:'0x0104',label:'NEW',units:'%',decimals:0,color:'#69F0AE'}}}),
- gmeter:{t:'G-meter',legend:'Dial',x:[['max_g','Rim (g)','num',1,'min="0.1" step="0.1"']],
+ gmeter:{t:'G-meter',title:B(0,1),legend:'Dial',x:[['max_g','Rim (g)','num',1,'min="0.1" step="0.1"']],
   hint:'A dot for the car\'s acceleration: up speeding up, down braking, left in a left-hand bend; the inner ring is half the rim. Lateral and longitudinal G come from the master: taught from the stability unit\'s frame (its Signals tab, <b>A corner or a hard stop</b>), or worked out from the speed and the yaw rate.'},
- park:{t:'Parking - the steering wheel',legend:'Wheel',x:[['metric_id','Steering angle','metric','0x1006'],
+ park:{t:'Parking - the steering wheel',title:B(0,1),legend:'Wheel',x:[['metric_id','Steering angle','metric','0x1006'],
   ['steer_max','Full lock, either way (°)','num',540,'min="90" max="1080"'],
   ['straight_deg','STRAIGHT within (°)','num',10,'min="0" max="90"'],
   ['view','Show','select','wheel',[['wheel','the steering wheel'],['path','the car from above, with its path']]],
   ['steer_ratio','Steering ratio (for the path)','num',15,'min="5" max="40" step="0.1"'],
   ['wheelbase_mm','Wheelbase (mm, for the path)','num',2750,'min="1500" max="4000"']],
   hint:'The steering wheel as it is turned, an arc from straight ahead to full lock either way, and <b>STRAIGHT</b> in green when the wheels are. The angle is the master\'s steering angle (0x1006, positive to the left), taught or mapped on its Signals tab. To have it come up in reverse, give it the condition <b>Gear is R</b> under <b>Show this screen by itself</b>.'},
- car:{t:'Car from above',legend:'Car',x:[['path','Draw the path it is about to take','check',true],
+ car:{t:'Car from above',title:B(0,1),legend:'Car',x:[['path','Draw the path it is about to take','check',true],
   ['steer_ratio','Steering ratio','num',15,'min="5" max="40" step="0.1"'],
   ['wheelbase_mm','Wheelbase (mm)','num',2750,'min="1500" max="4000"']],
   hint:'The car seen from above: the doors swung out in amber when open, boot and bonnet, the indicators at the corners, the headlights, the front wheels turned by the steering and the path the corners will take - ahead in a drive gear, back in reverse (the steering ratio and wheelbase set its curve; the Legacy BM\'s by default). The doors come from the master\'s single-door signals (0x1210-0x1213), or from "a door is open" (0x1204) where those are not taught.'},
- perf:{t:'Performance timers',
+ perf:{t:'Performance timers',title:B(0,1),
   hint:'0-100 km/h, 80-120 km/h and the quarter mile, timed on this display from the master\'s speed (and RPM). Stand still for half a second to arm a standing start; 80-120 times itself whenever the speed passes 80 on the way up. The best times last until the display is switched off.'},
  diag:{t:'Diagnostics',
   hint:'The link, memory and a live GPIO scan: hold the side button and the pin that reads <b>L</b> is the one to set as the side button on the Settings tab.'+
@@ -673,24 +739,28 @@ async function boot(){
     // Saving this would replace every screen on the display: saveLayout asks.
     demoLayout=true;
     $('#devStatus').textContent='offline (demo layout)';
-    layout={version:1,global:{},screens:[{id:'demo',type:'arc_gauge',
-      metric_id:'0x010C',label:'RPM',units:'rpm',decimals:0,min:0,max:8000,
-      arc:{start_angle:135,end_angle:45,color:'#00E5FF'}}]};
+    layout={version:1,global:{},screens:[BOARD==='cluster'
+      ?{id:'race_dash',type:'race_dash',label:'RACE DASH'}
+      :{id:'demo',type:'arc_gauge',metric_id:'0x010C',label:'RPM',units:'rpm',decimals:0,
+        min:0,max:8000,arc:{start_angle:135,end_angle:45,color:'#00E5FF'}}]};
   }
   if(!Array.isArray(layout.screens))layout.screens=[];
   cleanLayout(layout);
+  if(BOARD==='cluster'&&layout.screens[0])normalizeScreenObj(layout.screens[0]);
+  if(!demoLayout&&typeof loadDeviceThemes==='function')await loadDeviceThemes();
   renderAll();
   if(!demoLayout)loadAssets(true);
 }
 function renderAll(){renderList();renderEditor();draw();renderTab();}
 
 /* ─────────────────────────────── tabs ──────────────────────────────────── */
-const TABS=['screens','lamps','watchdog','settings','device'];
+const TABS=BOARD==='cluster'?['screens','themes','lamps','watchdog','settings','device']
+                            :['screens','lamps','watchdog','settings','device'];
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>showTab(b.dataset.tab));
 function showTab(t){
   curTab=t;
   document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('active',x.dataset.tab===t));
-  TABS.forEach(n=>$('#tab-'+n).hidden=(n!==t));
+  TABS.forEach(n=>{const s=$('#tab-'+n);if(s)s.hidden=(n!==t);});
   stopPoll();
   renderTab();
   if(t==='device'){loadAssets();poll();}
@@ -698,6 +768,7 @@ function showTab(t){
 }
 /* What the open tab shows of the layout, drawn again. */
 function renderTab(){
+  if(curTab==='themes'&&typeof renderThemes==='function')renderThemes();
   if(curTab==='lamps'){renderSet('lamps');renderWarnings();}
   if(curTab==='watchdog'){renderSet('watchdog');renderWatchdog();}
   if(curTab==='settings')['display','alerts','network','button','panel'].forEach(renderSet);
@@ -979,9 +1050,8 @@ function setVal(path,el){
 }
 /* Give a freshly switched screen what its type reads, so the editor and the
    preview have something to work with at once. */
-function normalizeType(){
-  const s=scr();
-  cellSel=0;partSel='';
+function normalizeScreenObj(s){
+  if(!s)return;
   if(s.type==='dash')dashDefaults(s);
   if((s.type==='quad'||s.type==='split')&&!Array.isArray(s.cells))
     s.cells=[{metric_id:'0x0142',label:'BATT',units:'V',decimals:1}];
@@ -994,6 +1064,38 @@ function normalizeType(){
       decimals:0,color:'#E0F2F7'};
     if(!Array.isArray(s.side))s.side=[];
   }
+  if(s.type==='race_dash'){
+    if(!s.shift_bar||typeof s.shift_bar!=='object')s.shift_bar={enabled:true,metric_id:'0x010C',segments:15,
+      start:3500,rpm:6000,redline:6500,flash_hz:8,style:'leds'};
+    if(!s.rpm_strip||typeof s.rpm_strip!=='object')s.rpm_strip={enabled:true,metric_id:'0x010C',min:0,max:7000,
+      redline:6500,tick_label_div:1000,units:'(x1000)'};
+    if(!s.hero||typeof s.hero!=='object')s.hero={metric_id:'0x010D',units:'km/h',decimals:0,min:0,max:260,value_font:96};
+    if(!s.gear||typeof s.gear!=='object')s.gear={enabled:true,metric_id:'0x1005',label:'CVT'};
+    if(!s.sub_hero||typeof s.sub_hero!=='object')s.sub_hero={enabled:true,metric_id:'0x010C',units:'RPM',decimals:0};
+    if(!Array.isArray(s.left))s.left=[
+      {metric_id:'0x0105',label:'COOLANT',units:'°C',decimals:0,min:40,max:130},
+      {metric_id:'0x010F',label:'IAT',units:'°C',decimals:0,min:-20,max:90},
+      {metric_id:'0x010E',label:'TIMING',units:'°',decimals:1,min:-10,max:55},
+      {metric_id:'0x0111',label:'THROTTLE',units:'%',decimals:0,min:0,max:100,bar:true}];
+    if(!Array.isArray(s.right))s.right=[
+      {metric_id:'0x1011',label:'CVTF',units:'°C',decimals:0,min:20,max:135},
+      {metric_id:'0x015C',label:'OIL TEMP',units:'°C',decimals:0,min:40,max:150},
+      {metric_id:'0x0104',label:'LOAD',units:'%',decimals:0,min:0,max:100,bar:true},
+      {metric_id:'0x0110',label:'MAF',units:'g/s',decimals:1,min:0,max:180}];
+  }
+  if(s.type==='canvas'&&!Array.isArray(s.items)){
+    s.items=[
+      {kind:'shift',metric_id:'0x010C',x:12,y:36,w:456,h:16,min:3500,max:6000},
+      {kind:'readout',metric_id:'0x010D',label:'SPEED',units:'km/h',decimals:0,min:0,max:260,x:164,y:58,w:152,h:106,value_font:64,anim:'fade'},
+      {kind:'gear',metric_id:'0x1005',label:'CVT',x:192,y:170,w:96,h:46,value_font:36,anim:'slide_up'},
+      {kind:'tile',metric_id:'0x0105',label:'COOLANT',units:'°C',decimals:0,min:40,max:130,x:12,y:64,w:144,h:72,value_font:32,anim:'slide_in'},
+      {kind:'tile',metric_id:'0x1011',label:'CVTF',units:'°C',decimals:0,min:20,max:135,x:324,y:64,w:144,h:72,value_font:32,anim:'slide_in'}
+    ];
+  }
+}
+function normalizeType(){
+  cellSel=0;partSel='';
+  normalizeScreenObj(scr());
 }
 /* Resolve a dotted path inside the selected screen to {parent, key},
    creating intermediate objects/arrays as needed. */
@@ -1183,9 +1285,9 @@ function bgHtml(s){
       A gradient instead of the plain background</label>`;
   if(g)h+=`<div class="grid2">${f('bg_grad.from')}${f('bg_grad.to')}</div>`;
   for(const f of BEZEL)h+=fieldHtml('',f.concat([bezelDefault(s.type)]));
-  return h+`<p class="hint">A gradient costs nothing and a texture little. An image file is read
-    from flash on every repaint, which slows a screen with a moving needle; upload them on the
-    <b>Device</b> tab.</p></fieldset>`;
+  return h+`<p class="hint">A gradient costs nothing and a texture little. ${
+    BOARD==='cluster'?'Background <code>.bin</code> images are cached in the 8 MB Octal PSRAM for zero-lag repaints; upload them on the <b>Device</b> tab.'
+                     :'An image file is read from flash on every repaint, which slows a screen with a moving needle; upload them on the <b>Device</b> tab.'}</p></fieldset>`;
 }
 function gradToggle(on){
   const s=scr();
@@ -1280,7 +1382,7 @@ function condDel(k,i){
 function condWhat(k,i,v){scr()[k][i]=v==='gear'?{gear:'R'}:{metric_id:v,op:'>',value:0};renderEditor();}
 function telltaleFieldForScreen(s){
   if(s.type==='dash')return '';
-  const def=!(BOARD==='cluster'&&s.type==='diag');
+  const def=!(BOARD==='cluster'&&(s.type==='diag'||s.type==='race_dash'));
   return `<fieldset><legend>Warning lamps on this screen</legend>
     <label class="f"><input type="checkbox" ${(s.show_telltales??def)?'checked':''}
       onchange="setVal('show_telltales',this)">
@@ -1473,16 +1575,24 @@ async function poll(tok){
 async function pollDevice(){
   try{
     const info=await (await req('/api/info',{},4000)).json();
-    $('#infoTable tbody').innerHTML=Object.entries({
+    const rows={
       'Firmware':info.firmware,'Protocol':'v'+info.proto,
       'ESP-NOW channel':info.channel,
-      'Free heap':(info.heap_free/1024).toFixed(0)+' KB',
+      'Free heap (SRAM)':(info.heap_free/1024).toFixed(0)+' KB'
+    };
+    if(info.psram_total)rows['Octal PSRAM']=((info.psram_total-info.psram_free)/1024).toFixed(0)+
+      ' / '+(info.psram_total/1024).toFixed(0)+' KB ('+(info.psram_free/1024).toFixed(0)+' KB free)';
+    if(info.psram_asset_cache!==undefined)rows['PSRAM asset cache']=(info.psram_asset_cache/1024).toFixed(0)+' KB';
+    if(info.theme)rows['Active theme']=info.theme;
+    Object.assign(rows,{
       'Filesystem':(info.fs_used/1024).toFixed(0)+' / '+
                    (info.fs_total/1024).toFixed(0)+' KB',
       'Uptime':info.uptime_s+' s',
       'Display memory (LVGL)':info.lvgl_total?(info.lvgl_used/1024).toFixed(1)+' / '+
                    (info.lvgl_total/1024).toFixed(0)+' KB':'—'
-    }).map(([k,v])=>`<tr><th>${k}</th><td>${esc(v)}</td></tr>`).join('');
+    });
+    $('#infoTable tbody').innerHTML=Object.entries(rows)
+      .map(([k,v])=>`<tr><th>${k}</th><td>${esc(v)}</td></tr>`).join('');
     const live=await (await req('/api/live',{},4000)).json();
     $('#liveTable tbody').innerHTML=(live.metrics||[]).map(m=>{
       const fl=[m.flags&1?'V':'',m.flags&2?'W':'',m.flags&4?'C':'',
@@ -1754,30 +1864,319 @@ function pvCar(x,s,cx,ay,ppm,a,rev,room){
 }
 /* @shared-end ════════════════════════════════════════════════════════════ */
 
-/* @board-begin: this board's preview drawing ══════════════════════════ */
+/* @board-begin: this board's themes, custom canvas drag, and preview ══════ */
+/* ───────────────────────────── Theme Studio ─────────────────────────────── */
+const THEME_BUILTINS=[
+  {id:'race',name:'Race',builtin:true,bg:'#0A0C0F',bg_grad:'#050608',panel:'#13171E',panel_low:'#0E1117',
+   line:'#262C36',line_soft:'#1A1F28',text:'#F4F6F9',text_dim:'#B8C0CC',muted:'#9AA7B0',dim:'#525B68',
+   accent:'#FF2A1A',accent_alt:'#FF9E00',ok:'#69F0AE',warn:'#FFC400',crit:'#FF1744',
+   shift_low:'#00E676',shift_mid:'#FFB300',shift_high:'#FF1744',radius:4,border_w:1,
+   flat:true,accent_bar:false,warn_fill:true,motorsport_font:true},
+  {id:'night',name:'Night (Amber)',builtin:true,bg:'#030304',bg_grad:'#000000',panel:'#0B0A09',panel_low:'#060505',
+   line:'#261B10',line_soft:'#18110A',text:'#FF9E2C',text_dim:'#C87619',muted:'#8C5416',dim:'#4D2E0C',
+   accent:'#FF5500',accent_alt:'#FFB300',ok:'#E08A1E',warn:'#FFB300',crit:'#FF1744',
+   shift_low:'#CC7A00',shift_mid:'#FF5500',shift_high:'#FF1744',radius:4,border_w:1,
+   flat:true,accent_bar:false,warn_fill:true,motorsport_font:true},
+  {id:'subaru_blue',name:'Subaru WR Blue',builtin:true,bg:'#080C14',bg_grad:'#04060B',panel:'#101826',panel_low:'#0B111C',
+   line:'#1F314D',line_soft:'#162338',text:'#F2F6FC',text_dim:'#B4C4DC',muted:'#7E95B8',dim:'#465978',
+   accent:'#0078FF',accent_alt:'#33A6FF',ok:'#69F0AE',warn:'#FFC400',crit:'#FF1744',
+   shift_low:'#00E676',shift_mid:'#FFC400',shift_high:'#FF1744',radius:4,border_w:1,
+   flat:true,accent_bar:true,warn_fill:true,motorsport_font:true},
+  {id:'motec',name:'MoTeC Classic',builtin:true,bg:'#070809',bg_grad:'#040506',panel:'#111417',panel_low:'#0C0E10',
+   line:'#2B3138',line_soft:'#1C2026',text:'#FFFFFF',text_dim:'#C9D1D9',muted:'#8B949E',dim:'#484F58',
+   accent:'#00E676',accent_alt:'#FFD600',ok:'#00E676',warn:'#FFD600',crit:'#FF1744',
+   shift_low:'#00E676',shift_mid:'#FFD600',shift_high:'#FF1744',radius:2,border_w:1,
+   flat:true,accent_bar:false,warn_fill:true,motorsport_font:true},
+  {id:'daylight',name:'Daylight',builtin:true,bg:'#ECAEF2'.replace('AE','F0'),bg_grad:'#DCE2EA',panel:'#FFFFFF',panel_low:'#F5F7FA',
+   line:'#BAC4D1',line_soft:'#D5DCE6',text:'#0B0F17',text_dim:'#2D3748',muted:'#5A667A',dim:'#8D99AE',
+   accent:'#D91E18',accent_alt:'#0062CC',ok:'#0B8A42',warn:'#D97706',crit:'#DC2626',
+   shift_low:'#16A34A',shift_mid:'#EA580C',shift_high:'#DC2626',radius:4,border_w:1,
+   flat:true,accent_bar:false,warn_fill:true,motorsport_font:true},
+  {id:'oem_cyan',name:'Reference Cyan',builtin:true,bg:'#101418',bg_grad:'#05080B',panel:'#0E151B',panel_low:'#080C10',
+   line:'#2A3A44',line_soft:'#1A2A33',text:'#E0F2F7',text_dim:'#C8D2D8',muted:'#9AA7B0',dim:'#5A6870',
+   accent:'#00E5FF',accent_alt:'#40C4FF',ok:'#69F0AE',warn:'#FFC400',crit:'#FF1744',
+   shift_low:'#00E676',shift_mid:'#FFC400',shift_high:'#FF1744',radius:12,border_w:1,
+   flat:false,accent_bar:false,warn_fill:false,motorsport_font:false}
+];
+let deviceThemes=[], themeSel='race';
+
+function allThemes(){
+  const map=new Map();
+  THEME_BUILTINS.forEach(t=>map.set(t.id,clone(t)));
+  deviceThemes.forEach(t=>{if(t&&t.id)map.set(t.id,Object.assign(map.get(t.id)||{},clone(t)));});
+  if(layout&&Array.isArray(layout.themes))
+    layout.themes.forEach(t=>{if(t&&t.id)map.set(t.id,Object.assign(map.get(t.id)||{},clone(t)));});
+  return [...map.values()];
+}
+function getTheme(id){
+  const list=allThemes();
+  return list.find(t=>t.id===id)||list[0];
+}
+async function loadDeviceThemes(){
+  try{
+    const r=await req('/api/themes',{},4000);
+    if(r.ok){const j=await r.json();if(Array.isArray(j.themes))deviceThemes=j.themes;}
+  }catch(e){}
+}
+function ensureLayoutTheme(id){
+  if(!Array.isArray(layout.themes))layout.themes=[];
+  let entry=layout.themes.find(t=>t&&t.id===id);
+  if(!entry){
+    entry=clone(getTheme(id));
+    delete entry.builtin;
+    layout.themes.push(entry);
+  }
+  return entry;
+}
+function renderThemes(){
+  const list=allThemes();
+  if(!list.some(t=>t.id===themeSel))themeSel=list[0].id;
+  const dayId=glob().theme_day||'race', nightId=glob().theme_night||'night';
+  $('#themeCards').innerHTML=list.map(t=>{
+    const selT=t.id===themeSel;
+    const badges=[t.id===dayId?'DAY':'',t.id===nightId?'NIGHT':'',t.builtin?'SHIPPED':'CUSTOM'].filter(Boolean);
+    return `<div class="card" style="margin-bottom:10px;cursor:pointer;outline:${selT?'2px solid var(--accent)':'none'}"
+      onclick="themeSel='${esc(t.id)}';renderThemes()">
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
+        <b style="font-size:14px">${esc(t.name||t.id)}</b>
+        <small style="margin-left:auto;color:var(--accent)">${badges.join(' • ')}</small>
+      </div>
+      <div style="display:flex;gap:4px;height:22px;border-radius:4px;overflow:hidden;border:1px solid var(--line)">
+        ${[t.bg,t.panel,t.text,t.accent,t.warn,t.crit].map(c=>`<span style="flex:1;background:${esc(c)}"></span>`).join('')}
+      </div>
+    </div>`;
+  }).join('');
+  const cur=getTheme(themeSel);
+  const cFld=(k,lbl)=>`<label class="f">${lbl}<input type="color" value="${esc(cur[k]||'#000000')}"
+    oninput="setThemeProp('${k}',this)"></label>`;
+  $('#themeEditor').innerHTML=`
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+      <h2 style="margin:0">Editing Theme: ${esc(cur.name)} (${esc(cur.id)})</h2>
+      <div class="btnrow" style="margin:0 0 0 auto">
+        <button class="b" onclick="useThemeFor('theme_day')">Set as Day Theme</button>
+        <button class="b" onclick="useThemeFor('theme_night')">Set as Night Theme</button>
+        <button class="b" onclick="liveTheme()">Preview on Display</button>
+        <button class="b primary" onclick="saveThemeToDevice()">Save Theme</button>
+        <button class="b danger" onclick="deleteSelectedTheme()">${cur.builtin?'Reset Factory':'Delete'}</button>
+      </div>
+    </div>
+    <div class="grid3">
+      <label class="f">Display Name<input value="${esc(cur.name)}" oninput="setThemeProp('name',this)"></label>
+      <label class="f">Corner Radius (0-18 px)<input type="number" min="0" max="18" data-num="1" value="${cur.radius??4}" oninput="setThemeProp('radius',this)"></label>
+      <label class="f">Tile Border (0-4 px)<input type="number" min="0" max="4" data-num="1" value="${cur.border_w??1}" oninput="setThemeProp('border_w',this)"></label>
+    </div>
+    <fieldset><legend>Surface &amp; Typography Colours</legend>
+      <div class="grid3">
+        ${cFld('bg','Screen background')}${cFld('bg_grad','Background gradient')}${cFld('panel','Tile surface')}
+        ${cFld('panel_low','Tile lower gradient')}${cFld('line','Tile border')}${cFld('line_soft','Subtle grid/divider')}
+        ${cFld('text','Primary digits')}${cFld('text_dim','Secondary digits')}${cFld('muted','Captions &amp; units')}
+      </div>
+    </fieldset>
+    <fieldset><legend>Accent, Shift-Light &amp; Alarm Colours</legend>
+      <div class="grid3">
+        ${cFld('accent','Primary accent')}${cFld('accent_alt','Secondary accent')}${cFld('ok','OK / Ready')}
+        ${cFld('warn','Warning (amber)')}${cFld('crit','Critical (red)')}${cFld('dim','Inactive / dim')}
+        ${cFld('shift_low','Shift LEDs low')}${cFld('shift_mid','Shift LEDs mid')}${cFld('shift_high','Shift LEDs flash')}
+      </div>
+    </fieldset>
+    <div class="grid2">
+      <label class="f"><input type="checkbox" ${cur.flat!==false?'checked':''} onchange="setThemeProp('flat',this)"> Flat motorsport cards (no gloss gradient)</label>
+      <label class="f"><input type="checkbox" ${cur.accent_bar?'checked':''} onchange="setThemeProp('accent_bar',this)"> Left 3px accent stripe on tiles (WR Blue style)</label>
+      <label class="f"><input type="checkbox" ${cur.warn_fill!==false?'checked':''} onchange="setThemeProp('warn_fill',this)"> Solid amber/red tile fill on warnings</label>
+      <label class="f"><input type="checkbox" ${cur.motorsport_font!==false?'checked':''} onchange="setThemeProp('motorsport_font',this)"> Tabular Rajdhani motorsport numerals</label>
+    </div>`;
+}
+function setThemeProp(k,el){
+  const t=ensureLayoutTheme(themeSel);
+  const v=fieldVal(el);
+  if(v!==undefined)t[k]=v;
+  draw();
+  if(k==='name'||el.type==='color')renderThemes();
+}
+function slugThemeId(raw){
+  return String(raw||'custom').toLowerCase().replace(/[^a-z0-9_-]+/g,'_').replace(/^_+|_+$/g,'').slice(0,22)||'custom';
+}
+function newTheme(){
+  const raw=prompt('Theme ID (letters/numbers/underscores, e.g. track_gold):','custom_'+(allThemes().length+1));
+  if(!raw)return;
+  const id=slugThemeId(raw);
+  if(allThemes().some(t=>t.id===id))return toast('A theme with ID "'+id+'" already exists',1);
+  if(!Array.isArray(layout.themes))layout.themes=[];
+  const base=clone(THEME_BUILTINS[0]);delete base.builtin;
+  base.id=id;base.name=raw.trim().slice(0,26)||id;
+  layout.themes.push(base);
+  themeSel=id;renderThemes();draw();
+  toast('Created theme "'+base.name+'" — customize colours below');
+}
+function cloneTheme(){
+  const src=getTheme(themeSel);
+  const raw=prompt('New Theme ID for clone of '+src.name+':',src.id+'_copy');
+  if(!raw)return;
+  const id=slugThemeId(raw);
+  if(allThemes().some(t=>t.id===id))return toast('A theme with ID "'+id+'" already exists',1);
+  if(!Array.isArray(layout.themes))layout.themes=[];
+  const copy=clone(src);delete copy.builtin;
+  copy.id=id;copy.name=(src.name+' Copy').slice(0,26);
+  layout.themes.push(copy);
+  themeSel=id;renderThemes();draw();
+  toast('Cloned to "'+copy.name+'"');
+}
+function useThemeFor(slot){
+  glob()[slot]=themeSel;
+  renderThemes();draw();
+  toast((slot==='theme_day'?'Day':'Night')+' theme set to "'+getTheme(themeSel).name+'" — Save to keep');
+}
+async function liveTheme(){
+  if(demoLayout)return toast('Connect to the cluster Wi-Fi AP to preview live on hardware');
+  await saveThemeToDevice(true);
+  try{
+    const r=await req('/api/theme/active',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({id:themeSel})},4000);
+    toast(r.ok?'Showing "'+getTheme(themeSel).name+'" live on cluster':'Live preview failed: '+await replyError(r),!r.ok);
+  }catch(e){toast('Live preview failed: '+failText(e),1);}
+}
+async function saveThemeToDevice(silent){
+  const cur=ensureLayoutTheme(themeSel);
+  if(demoLayout){if(!silent)toast('Saved in layout JSON (offline mode) — Download or Save when connected');return;}
+  try{
+    const r=await req('/api/theme',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(cur)},5000);
+    if(!r.ok)throw new Error(await replyError(r));
+    await loadDeviceThemes();
+    renderThemes();
+    if(!silent)toast('Theme "'+cur.name+'" saved to cluster ✔');
+  }catch(e){if(!silent)toast('Theme save failed: '+failText(e),1);}
+}
+async function deleteSelectedTheme(){
+  const cur=getTheme(themeSel);
+  if(!confirm((cur.builtin?'Reset "'+cur.name+'" to factory defaults?':'Delete custom theme "'+cur.name+'"?')))return;
+  if(Array.isArray(layout.themes))layout.themes=layout.themes.filter(t=>t&&t.id!==themeSel);
+  if(!demoLayout){
+    try{await req('/api/theme/delete?id='+encodeURIComponent(themeSel),{method:'POST'},5000);
+        await loadDeviceThemes();}catch(e){}
+  }
+  if(!cur.builtin)themeSel='race';
+  renderThemes();draw();
+  toast(cur.builtin?'Reset to factory theme':'Deleted custom theme');
+}
+function downloadTheme(){
+  const cur=clone(getTheme(themeSel));delete cur.builtin;
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([JSON.stringify(cur,null,2)],{type:'application/json'}));
+  a.download=cur.id+'.theme.json';document.body.appendChild(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+}
+async function uploadThemeFile(el){
+  const f=el.files[0];el.value='';if(!f)return;
+  try{
+    const j=JSON.parse(await f.text());
+    if(!j||typeof j!=='object'||!j.id)return toast('Theme JSON needs an "id" field',1);
+    j.id=slugThemeId(j.id);delete j.builtin;
+    if(!Array.isArray(layout.themes))layout.themes=[];
+    layout.themes=layout.themes.filter(t=>t&&t.id!==j.id);
+    layout.themes.push(j);
+    themeSel=j.id;
+    await saveThemeToDevice(true);
+    renderThemes();draw();
+    toast('Imported theme "'+(j.name||j.id)+'" ✔');
+  }catch(e){toast('Invalid theme file: '+e.message,1);}
+}
+function addCanvasScreen(){
+  const n=layout.screens.length+1;
+  const s={id:'custom_'+n,type:'canvas',label:'CUSTOM '+n,items:[
+    {kind:'text',label:'CUSTOM TELEMETRY PAGE',x:140,y:40,w:220,h:20,value_font:14},
+    {kind:'readout',metric_id:'0x010D',label:'SPEED',units:'km/h',decimals:0,min:0,max:260,x:164,y:66,w:152,h:102,value_font:64,anim:'fade'},
+    {kind:'tile',metric_id:'0x0105',label:'COOLANT',units:'°C',decimals:0,min:40,max:130,x:12,y:68,w:144,h:76,value_font:32,anim:'slide_in'},
+    {kind:'tile',metric_id:'0x1011',label:'CVTF',units:'°C',decimals:0,min:20,max:135,x:324,y:68,w:144,h:76,value_font:32,anim:'slide_in'}
+  ]};
+  layout.screens.push(s);
+  sel=layout.screens.length-1;cellSel=0;partSel='';renderAll();
+  toast('Created blank Custom Canvas page — drag widgets on the preview!');
+}
+
 /* ───────────────────────────── canvas preview ──────────────────────────── */
 $('#sim').oninput=draw;
 const D2R=Math.PI/180;
+/* Interactive drag-and-drop on <canvas id="cv"> for "canvas" custom pages! */
+{
+  const cvEl=$('#cv');
+  let dragIdx=-1,ox=0,oy=0;
+  const pt=ev=>{const r=cvEl.getBoundingClientRect();
+    const cx=(ev.touches?ev.touches[0].clientX:ev.clientX)-r.left;
+    const cy=(ev.touches?ev.touches[0].clientY:ev.clientY)-r.top;
+    return [Math.round(cx*480/r.width),Math.round(cy*272/r.height)];};
+  const down=ev=>{
+    const s=scr();if(!s||s.type!=='canvas'||!Array.isArray(s.items))return;
+    const [mx,my]=pt(ev);
+    for(let i=s.items.length-1;i>=0;i--){
+      const it=s.items[i],ix=it.x??12,iy=it.y??38,iw=it.w??144,ih=it.h??64;
+      if(mx>=ix&&mx<=ix+iw&&my>=iy&&my<=iy+ih){
+        dragIdx=i;cellSel=i;ox=mx-ix;oy=my-iy;
+        renderEditor();draw();ev.preventDefault();return;
+      }
+    }
+  };
+  const move=ev=>{
+    if(dragIdx<0)return;
+    const s=scr();if(!s||s.type!=='canvas'||!s.items[dragIdx]){dragIdx=-1;return;}
+    const [mx,my]=pt(ev),it=s.items[dragIdx];
+    it.x=Math.max(0,Math.min(472,Math.round((mx-ox)/4)*4));
+    it.y=Math.max(0,Math.min(264,Math.round((my-oy)/4)*4));
+    draw();ev.preventDefault();
+  };
+  const up=()=>{if(dragIdx>=0){dragIdx=-1;renderEditor();draw();}};
+  cvEl.addEventListener('mousedown',down);
+  window.addEventListener('mousemove',move);
+  window.addEventListener('mouseup',up);
+  cvEl.addEventListener('touchstart',down,{passive:false});
+  window.addEventListener('touchmove',move,{passive:false});
+  window.addEventListener('touchend',up);
+}
+
 /* ──────────── preview drawing: the cluster's design system ─────────────── */
-/* Mirrors "landscape design system" in UIBuilder.cpp - the same measures,
-   colours and dial - so what is designed here is what the panel shows. */
+/* Reference Palette.h constants (checked by scripts/check_sync.py) + live
+   theme resolver (pvTheme) & automatic unit conversion (pvUnit). */
 const PV={accent:'#00E5FF',text:'#E0F2F7',textDim:'#C8D2D8',muted:'#9AA7B0',
   dim:'#5A6870',edge:'#1A2A33',line:'#2A3A44',card:'#0E151B',cardLow:'#080C10',
   needle:'#FF2D16',zone:'#FF9E00',off:'#1A2A33',green:'#00E676'};
+function pvTheme(){return getTheme((layout&&layout.global&&layout.global.theme_day)||'race');}
+function pvUnit(o,rawVal){
+  const g=(layout&&layout.global)||{},u=String((o&&o.units)||''),id=String((o&&o.metric_id)||'').toLowerCase();
+  let v=rawVal,un=u,dec=o?.decimals??0;
+  if(g.units_speed==='mph'&&(u==='km/h'||id==='0x010d'||id==='0x1010')){v=rawVal*0.6213712;un='mph';}
+  else if(g.units_speed==='mph'&&(u==='km'||id==='0x01a6'||id==='0x203a')){v=rawVal*0.6213712;un='mi';}
+  else if(g.units_temp==='f'&&(u==='°C'||u==='C'||id==='0x0105'||id==='0x010f'||id==='0x015c'||id==='0x1011')){v=rawVal*1.8+32;un='°F';}
+  else if(g.units_pressure==='psi'&&(u==='bar'||id==='0x1001'||id==='0x1003')){v=rawVal*14.50377;un='psi';dec=Math.max(0,dec-1);}
+  else if(g.units_pressure==='kpa'&&u==='bar'){v=rawVal*100;un='kPa';dec=0;}
+  else if(g.units_pressure==='bar'&&u==='kPa'){v=rawVal*0.01;un='bar';dec=2;}
+  else if(g.units_pressure==='psi'&&u==='kPa'){v=rawVal*0.1450377;un='psi';dec=1;}
+  return {v,un,dec};
+}
 function pvRR(x,X,Y,w,h,r){x.beginPath();if(x.roundRect)x.roundRect(X,Y,w,h,r);else x.rect(X,Y,w,h);}
 function pvBackground(x,W,H){
-  x.fillStyle=pvGrad(x,scr(),0,H,'#0d1114');x.fillRect(0,0,W,H);
-  const g=x.createRadialGradient(W/2,H/2,H*0.3,W/2,H/2,W*0.62);
-  g.addColorStop(0,'rgba(0,0,0,0)');g.addColorStop(1,'rgba(0,0,0,0.6)');
-  x.fillStyle=g;x.fillRect(0,0,W,H);
+  const th=pvTheme();
+  if(scr()&&scr().bg_grad){x.fillStyle=pvGrad(x,scr(),0,H,th.bg);x.fillRect(0,0,W,H);return;}
+  const lg=x.createLinearGradient(0,0,0,H);
+  lg.addColorStop(0,th.bg);lg.addColorStop(1,th.bg_grad||th.bg);
+  x.fillStyle=lg;x.fillRect(0,0,W,H);
 }
-function pvCard(x,X,Y,w,h){
-  const g=x.createLinearGradient(0,Y,0,Y+h);
-  g.addColorStop(0,PV.card);g.addColorStop(1,PV.cardLow);
-  x.fillStyle=g;pvRR(x,X+.5,Y+.5,w-1,h-1,12);x.fill();
-  x.strokeStyle=PV.edge;x.lineWidth=1;x.stroke();
+function pvCard(x,X,Y,w,h,alarmSt,withStripe){
+  const th=pvTheme(),rad=th.radius??4;
+  if(alarmSt==='crit'&&th.warn_fill!==false){x.fillStyle=th.crit;}
+  else if(alarmSt==='warn'&&th.warn_fill!==false){x.fillStyle=th.warn;}
+  else if(th.flat!==false){x.fillStyle=th.panel;}
+  else{const g=x.createLinearGradient(0,Y,0,Y+h);g.addColorStop(0,th.panel);g.addColorStop(1,th.panel_low||th.panel);x.fillStyle=g;}
+  pvRR(x,X+.5,Y+.5,w-1,h-1,rad);x.fill();
+  if((th.border_w??1)>0){
+    x.strokeStyle=alarmSt==='crit'?th.crit:alarmSt==='warn'?th.warn:th.line;
+    x.lineWidth=th.border_w??1;x.stroke();
+  }
+  if(withStripe&&th.accent_bar&&w>30){
+    x.fillStyle=alarmSt==='crit'?th.crit:alarmSt==='warn'?th.warn:th.accent;
+    x.fillRect(X+1,Y+3,3,h-6);
+  }
 }
-function pvRule(x,X,Y,w){x.fillStyle=PV.edge;x.fillRect(X,Y,w,1);}
+function pvRule(x,X,Y,w){x.fillStyle=pvTheme().line_soft;x.fillRect(X,Y,w,1);}
 function pvText(x,t,X,Y,font,color,align,base){
   x.font=font;x.fillStyle=color;x.textAlign=align||'left';x.textBaseline=base||'top';
   x.fillText(String(t),X,Y);
@@ -1786,29 +2185,162 @@ function pvSpaced(x,t,X,Y,font,color,align){
   x.save();if('letterSpacing' in x)x.letterSpacing='1px';
   pvText(x,t,X,Y,font,color,align||'left','top');x.restore();
 }
-function pvCaption(x,t,X,Y){pvSpaced(x,t,X,Y,'12px system-ui',PV.muted);}
-function pvHeader(x,t){if(t)pvSpaced(x,t,14,11,'14px system-ui',PV.muted);}
+function pvCaption(x,t,X,Y,col){pvSpaced(x,t,X,Y,'600 11px system-ui',col||pvTheme().muted);}
+function pvHeader(x,t){if(t)pvSpaced(x,t,14,10,'600 13px system-ui',pvTheme().muted);}
 /* The header's title: the label, or the id in capitals ("load_trend" -> "LOAD TREND"). */
 function pvTitle(s){if(s.label)return s.label;return s.id?String(s.id).replace(/_/g,' ').toUpperCase():'';}
-function pvTone(o,v,normal){const st=state(o,v);
-  return st==='crit'?(o?.thresholds?.critical?.color||PV.needle)
-       :st==='warn'?(o?.thresholds?.warning?.color||'#FFC400'):normal;}
+function pvTone(o,v,normal){const st=state(o,v),th=pvTheme();
+  return st==='crit'?(o?.thresholds?.critical?.color||th.crit)
+       :st==='warn'?(o?.thresholds?.warning?.color||th.warn):normal;}
 function pvBar(x,X,Y,w,h,f,color){
-  x.fillStyle=PV.line;pvRR(x,X,Y,w,h,h/2);x.fill();
-  if(f>0){x.fillStyle=color;pvRR(x,X,Y,Math.max(h,w*Math.min(1,f)),h,h/2);x.fill();}
+  const th=pvTheme(),r=th.flat!==false?2:h/2;
+  x.fillStyle=th.line;pvRR(x,X,Y,w,h,r);x.fill();
+  if(f>0){x.fillStyle=color;pvRR(x,X,Y,Math.max(4,w*Math.min(1,f)),h,r);x.fill();}
 }
-/* The dial's carbon face: lit hub, black rim, bezel, red index at 12. */
+function pvTile(x,X,Y,w,h,o,rawVal,valPx,wantBar){
+  const th=pvTheme(),st=state(o,rawVal),filled=(st!=='ok'&&th.warn_fill!==false);
+  pvCard(x,X,Y,w,h,st,true);
+  const {v,un,dec}=pvUnit(o,rawVal);
+  const fg=filled?(st==='warn'?'#0B0D11':'#FFFFFF'):pvTone(o,rawVal,o.color||th.text);
+  const capCol=filled?(st==='warn'?'#1E222A':'#FFD8DE'):th.muted;
+  pvCaption(x,o.label||'',X+9,Y+5,capCol);
+  if(h<66){
+    if(un)pvText(x,un,X+w-7,Y+h-(wantBar?10:5),'12px system-ui',capCol,'right','bottom');
+    const uRoom=un?(un.length*7+8):0;
+    pvText(x,v.toFixed(dec),X+w-7-uRoom,Y+h-(wantBar?7:2),`700 ${valPx}px system-ui`,fg,'right','bottom');
+  }else{
+    pvText(x,v.toFixed(dec),X+w/2,Y+h/2+3,`700 ${valPx}px system-ui`,fg,'center','middle');
+    if(un)pvText(x,un,X+w/2,Y+h-(wantBar?11:6),'12px system-ui',capCol,'center','bottom');
+  }
+  if(wantBar){
+    const f=Math.max(0,Math.min(1,(rawVal-(o.min??0))/Math.max(1,(o.max??100)-(o.min??0))));
+    pvBar(x,X+7,Y+h-6,w-14,4,f,filled?fg:th.accent);
+  }
+}
+function pvShiftBar(x,X,Y,w,h,sb,rpm){
+  const th=pvTheme(),segs=Math.max(5,Math.min(24,sb.segments??15)),gap=3;
+  const sw=Math.floor((w-(segs-1)*gap)/segs),x0=X+Math.floor((w-(segs*sw+(segs-1)*gap))/2);
+  const st=sb.start??3500,sh=sb.rpm??6000,over=rpm>=sh,mir=sb.style==='mirror';
+  for(let i=0;i<segs;i++){
+    let frac,col;
+    if(mir){
+      const half=(segs-1)*0.5,d=half>0?(half-Math.abs(i-half))/half:1;
+      frac=d;col=d<0.5?th.shift_low:d<0.82?th.shift_mid:th.shift_high;
+    }else{
+      frac=segs>1?i/(segs-1):0;col=frac<0.45?th.shift_low:frac<0.78?th.shift_mid:th.shift_high;
+    }
+    const lit=over||(rpm>=st+(sh-st)*frac);
+    x.fillStyle=over?th.shift_high:lit?col:th.line_soft;
+    pvRR(x,x0+i*(sw+gap),Y,sw,h,sb.style==='blocks'?1:3);x.fill();
+  }
+}
+function drawRaceDash(s,x,frac){
+  normalizeScreenObj(s);
+  const th=pvTheme(),W=480,H=272;
+  pvBackground(x,W,H);
+  const sb=s.shift_bar,sbOn=sb!==false&&(!sb||sb.enabled!==false);
+  const rpm=7000*frac;
+  if(sbOn)pvShiftBar(x,8,5,W-16,17,sb||{},rpm);
+  else pvHeader(x,pvTitle(s));
+  const top=sbOn?28:34,bot=248,sw=118,gap=5;
+  [['left',8],['right',W-8-sw]].forEach(([k,cx0])=>{
+    if(s[k]===false)return;
+    const arr=(s[k]||[]).slice(0,4);if(!arr.length)return;
+    const thh=Math.floor(((bot-top)-(arr.length-1)*gap)/arr.length),vp=thh>=72?38:28;
+    arr.forEach((tc,i)=>{
+      const raw=(tc.min??0)+((tc.max??100)-(tc.min??0))*frac;
+      pvTile(x,cx0,top+i*(thh+gap),sw,thh,tc,raw,vp,!!tc.bar);
+    });
+  });
+  const mx=8+sw+8,mw=W-2*mx;
+  const rs=s.rpm_strip,rsOn=rs!==false&&(!rs||rs.enabled!==false);
+  if(rsOn){
+    const rmax=rs?.max??7000,rred=rs?.redline??6500,rf=Math.min(1,rpm/rmax),redX=mx+Math.round(mw*(rred/rmax));
+    x.fillStyle=th.panel_low;pvRR(x,mx,top,mw,13,2);x.fill();
+    if(redX<mx+mw){x.fillStyle=th.crit+'55';x.fillRect(redX,top+1,mx+mw-redX-1,11);}
+    if(rf>0){x.fillStyle=rpm>=rred?th.crit:(rs?.color||th.text);pvRR(x,mx+1,top+1,Math.max(2,Math.round((mw-2)*rf)),11,1);x.fill();}
+    x.strokeStyle=th.line;x.strokeRect(mx+.5,top+.5,mw-1,12);
+    const div=rs?.tick_label_div||1000,steps=Math.min(10,Math.round(rmax/div));
+    for(let k=0;k<=steps;k++)pvText(x,k,mx+Math.round(mw*k/steps),top+14,'10px system-ui',k*div>=rred?th.crit:th.muted,'center','top');
+  }
+  if(s.hero!==false){
+    const h=s.hero||{},hraw=(h.min??0)+((h.max??260)-(h.min??0))*frac,{v,un,dec}=pvUnit(h,hraw);
+    const hy=rsOn?top+26:top+6;
+    if(h.label)pvCaption(x,h.label,W/2,hy,th.muted);
+    pvText(x,v.toFixed(dec),W/2,hy+(h.label?14:2),`700 ${Math.min(76,h.value_font||76)}px system-ui`,
+           pvTone(h,hraw,h.color||th.text),'center','top');
+    pvText(x,un,W/2,hy+78,'600 13px system-ui',th.muted,'center','top');
+  }
+  if(s.gear!==false&&(!s.gear||s.gear.enabled!==false)){
+    const g=s.gear||{},gw=98,gh=44,gx=(W-gw)/2,gy=180;
+    pvCard(x,gx,gy,gw,gh,'ok',false);
+    if(g.label??'CVT')pvCaption(x,g.label??'CVT',gx+7,gy+4);
+    pvText(x,frac<0.08?'P':'D',gx+gw/2+(g.label=== ''?0:6),gy+gh/2+1,'700 32px system-ui',
+           rpm>=(sb?.rpm??6000)?th.crit:(g.color||th.accent),'center','middle');
+    if(frac>=0.08)pvText(x,'M'+Math.min(6,1+Math.floor(frac*6)),gx+gw-6,gy+4,'600 11px system-ui',th.text_dim,'right','top');
+  }
+  if(s.sub_hero!==false&&(!s.sub_hero||s.sub_hero.enabled!==false)){
+    const sh=s.sub_hero||{},{v,un,dec}=pvUnit({metric_id:sh.metric_id||'0x010C',units:sh.units??'RPM',decimals:sh.decimals??0},rpm);
+    pvText(x,v.toFixed(dec)+(un?' '+un:''),W/2,229,'600 17px system-ui',sh.color||th.text_dim,'center','top');
+  }
+  drawLamp(x,'turn_l',frac>0.5?TONES.green:th.line_soft,10,H-24);
+  drawLamp(x,'turn_r',th.line_soft,W-34,H-24);
+}
+function drawCanvas(s,x,frac){
+  const th=pvTheme(),W=480,H=272;
+  pvBackground(x,W,H);
+  pvHeader(x,pvTitle(s));
+  (s.items||[]).slice(0,16).forEach((it,i)=>{
+    const k=it.kind||'tile',ix=it.x??12,iy=it.y??38,iw=it.w??144,ih=it.h??64,vf=it.value_font||32;
+    const raw=(it.min??0)+((it.max??100)-(it.min??0))*frac;
+    if(k==='text'){
+      pvText(x,it.label||'TEXT',ix,iy,`600 ${vf}px system-ui`,it.color||th.text,'left','top');
+    }else if(k==='shift'){
+      pvShiftBar(x,ix,iy,iw,ih,{segments:Math.max(5,Math.min(24,Math.floor(iw/28))),start:it.min??3500,rpm:it.max??6000},7000*frac);
+    }else if(k==='readout'){
+      const {v,un,dec}=pvUnit(it,raw);
+      if(it.label)pvText(x,it.label,ix+iw/2,iy,'600 11px system-ui',th.muted,'center','top');
+      pvText(x,v.toFixed(dec),ix+iw/2,iy+ih/2+2,`700 ${Math.min(72,vf)}px system-ui`,pvTone(it,raw,it.color||th.text),'center','middle');
+      if(un)pvText(x,un,ix+iw/2,iy+ih-2,'12px system-ui',th.muted,'center','bottom');
+    }else if(k==='gear'){
+      pvCard(x,ix,iy,iw,ih,'ok',false);
+      if(it.label)pvCaption(x,it.label,ix+7,iy+4);
+      pvText(x,frac<0.1?'N':'D',ix+iw/2,iy+ih/2+2,`700 ${Math.min(44,vf)}px system-ui`,it.color||th.accent,'center','middle');
+    }else if(k==='bar'){
+      pvCard(x,ix,iy,iw,ih,state(it,raw),true);
+      const {v,un,dec}=pvUnit(it,raw),f=Math.max(0,Math.min(1,(raw-(it.min??0))/Math.max(1,(it.max??100)-(it.min??0))));
+      pvCaption(x,it.label||'',ix+9,iy+5);
+      pvText(x,v.toFixed(dec)+(un?' '+un:''),ix+iw-8,iy+4,'600 16px system-ui',th.text,'right','top');
+      pvBar(x,ix+9,iy+ih-12,Math.max(12,iw-18),6,f,pvTone(it,raw,it.color||th.accent));
+    }else if(k==='arc'){
+      const d=Math.min(iw,ih),acx=ix+iw/2,acy=iy+ih/2,r=d/2-6,{v,un,dec}=pvUnit(it,raw);
+      x.lineWidth=Math.max(5,Math.floor(d/14));x.lineCap='butt';
+      x.strokeStyle=th.line_soft;x.beginPath();x.arc(acx,acy,r,135*D2R,405*D2R);x.stroke();
+      x.strokeStyle=pvTone(it,raw,it.color||th.accent);x.beginPath();x.arc(acx,acy,r,135*D2R,(135+270*frac)*D2R);x.stroke();
+      pvText(x,v.toFixed(dec),acx,acy+2,`700 ${Math.min(36,vf)}px system-ui`,th.text,'center','middle');
+      if(un)pvText(x,un,acx,acy+d/4,'11px system-ui',th.muted,'center','middle');
+    }else{
+      pvTile(x,ix,iy,iw,ih,it,raw,Math.min(44,vf),false);
+    }
+    if(i===cellSel){
+      x.save();x.strokeStyle=th.accent;x.setLineDash([4,3]);x.lineWidth=1.5;
+      x.strokeRect(ix-1.5,iy-1.5,iw+3,ih+3);x.restore();
+    }
+  });
+}
+/* The dial's face: flat motorsport or classic hub, bezel, red index at 12. */
 function pvFace(x,cx,cy){
-  const R=124,g=x.createRadialGradient(cx,cy,0,cx,cy,R);
-  g.addColorStop(0,'#20272c');g.addColorStop(0.6,'#151b1f');g.addColorStop(1,'#05070a');
-  x.fillStyle=g;x.beginPath();x.arc(cx,cy,R,0,7);x.fill();
-  x.strokeStyle=PV.line;x.lineWidth=3;x.beginPath();x.arc(cx,cy,R+0.5,0,7);x.stroke();
-  x.strokeStyle='#A81C12';x.lineWidth=3;x.lineCap='butt';
+  const th=pvTheme(),R=124;
+  if(th.flat!==false){x.fillStyle=th.panel_low;}
+  else{const g=x.createRadialGradient(cx,cy,0,cx,cy,R);g.addColorStop(0,'#20272c');g.addColorStop(0.6,'#151b1f');g.addColorStop(1,'#05070a');x.fillStyle=g;}
+  x.beginPath();x.arc(cx,cy,R,0,7);x.fill();
+  x.strokeStyle=th.line;x.lineWidth=2;x.beginPath();x.arc(cx,cy,R+0.5,0,7);x.stroke();
+  x.strokeStyle=th.crit;x.lineWidth=3;x.lineCap='butt';
   x.beginPath();x.moveTo(cx,cy-R*0.94);x.lineTo(cx,cy-R*0.80);x.stroke();
 }
 /* The round tach's scale: minor and major ticks, numerals, zones, needle, cap. */
 function pvDial(x,cx,cy,o,v){
-  const sc=dialTicks(o.min??0,o.max??100,o.every,o.div||1);
+  const th=pvTheme(),sc=dialTicks(o.min??0,o.max??100,o.every,o.div||1);
   const R=118,min=sc.min,max=sc.max,span=max-min;
   const st=o.start??135,sw=o.sweep??270,ang=q=>(st+sw*((q-min)/span))*D2R;
   x.lineCap='butt';
@@ -1818,33 +2350,29 @@ function pvDial(x,cx,cy,o,v){
   });
   sc.ticks.forEach(({q,major,text})=>{
     const a=ang(q),L=major?14:8;
-    x.strokeStyle=major?PV.textDim:PV.dim;x.lineWidth=major?3:2;
+    x.strokeStyle=major?th.text_dim:th.dim;x.lineWidth=major?3:2;
     x.beginPath();x.moveTo(cx+Math.cos(a)*R,cy+Math.sin(a)*R);
     x.lineTo(cx+Math.cos(a)*(R-L),cy+Math.sin(a)*(R-L));x.stroke();
     if(major)pvText(x,text,cx+Math.cos(a)*(R-33),cy+Math.sin(a)*(R-33),
-                    '14px system-ui',PV.textDim,'center','middle');
+                    '14px system-ui',th.text_dim,'center','middle');
   });
   const a=ang(Math.max(min,Math.min(max,v)));
   x.strokeStyle=o.needle||PV.needle;x.lineWidth=4;
   x.beginPath();x.moveTo(cx,cy);x.lineTo(cx+Math.cos(a)*(R-16),cy+Math.sin(a)*(R-16));x.stroke();
-  x.fillStyle=PV.line;x.beginPath();x.arc(cx,cy,7,0,7);x.fill();
+  x.fillStyle=th.line;x.beginPath();x.arc(cx,cy,7,0,7);x.fill();
 }
 
 function draw(){
   const s=scr(),c=$('#cv'),x=c.getContext('2d');if(!s)return;
+  const frac=$('#sim').value/1000;
+  if(s.type==='race_dash'){x.clearRect(0,0,c.width,c.height);drawRaceDash(s,x,frac);return;}
+  if(s.type==='canvas'){x.clearRect(0,0,c.width,c.height);drawCanvas(s,x,frac);return;}
   if(s.type==='dash'){
-    x.clearRect(0,0,c.width,c.height);drawDash(s,x,$('#sim').value/1000);return;}
-  // The cluster's design system, drawn as the firmware draws it (see
-  // "landscape design system" in UIBuilder.cpp): a header band for the title
-  // and lamps, content in rounded panels, and the round board's dial on a
-  // carbon face for anything with a needle.
-  const W=480,H=272,cx=W/2,cy=H/2,frac=$('#sim').value/1000;
+    x.clearRect(0,0,c.width,c.height);drawDash(s,x,frac);return;}
+  const W=480,H=272,cx=W/2,cy=H/2;
   x.clearRect(0,0,W,H);
   pvBackground(x,W,H);
 
-  // Which sub-object the numeric readout and alarm preview refer to. For the
-  // multi-part screens that is whichever part the editor has selected, so the
-  // preview tracks what you are actually editing.
   const obj=(s.type==='quad'||s.type==='split')?(s.cells||[])[cellSel]:
             (s.type==='text_list'||s.type==='bars')?(s.rows||[])[cellSel]:
             (s.type==='chart'&&Array.isArray(s.series)&&s.series.length)

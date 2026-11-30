@@ -29,7 +29,8 @@
 #define LV_DRAW_COMPLEX     1
 /* Cache the mask of the most common circle radii instead of recomputing them
  * every frame - pure speed, and it lets DRAW_COMPLEX stay on cheaply. */
-#define LV_CIRCLE_CACHE_SIZE 8
+#define LV_CIRCLE_CACHE_SIZE 16
+#define LV_IMG_CACHE_DEF_SIZE 16
 /* 1 = LVGL renders in panel wire order (big-endian RGB565), which lets
  * DisplayManager stream buffers with pushImageDMA as zero-copy DMA — the same
  * arrangement as the round board, and the reason both hit their frame budget.
@@ -42,22 +43,16 @@
 /*====================
  * MEMORY SETTINGS
  *====================*/
-/* 480x272 is 2.3x the pixels of the round board, and the cluster screen alone
- * builds far more objects than any round screen did, so the pool is larger.
- *
- * This stays in INTERNAL RAM rather than PSRAM on purpose: it holds LVGL's
- * object tree and style data, which is walked constantly during layout and
- * redraw. Latency matters more than capacity here, and the S3 has 512 KB to
- * draw on. (PSRAM's size would pay off for an image cache, read in big
- * sequential runs - none is configured.) */
+/* The JC4827W543 N4R8 carries 8 MB of Octal PSRAM. Placing LVGL's TLSF pool in
+ * PSRAM expands the object/style/theme/canvas budget from 80 KB to 2 MB while
+ * freeing 80 KB of scarce internal SRAM for larger DMA bounce buffers and the
+ * Wi-Fi / ESP-NOW stack. Pixel draw buffers stay in internal DMA SRAM. */
 #define LV_MEM_CUSTOM      0
-/* 80 KB. The shipped layout - eight screens including the dash - needs about
- * 61 KB here (measured by test_host/run.py, which works out the device's
- * figure from its 32-bit struct sizes). 64 KB left too little for what comes
- * and goes at run time; running out is not an error LVGL reports, it is a
- * null pointer and a reboot. The live figure is logged at boot and shown on
- * the studio's System tab. */
-#define LV_MEM_SIZE        (80U * 1024U)
+#define LV_MEM_SIZE        (2048U * 1024U)
+#if defined(ARDUINO) && defined(BOARD_HAS_PSRAM)
+#define LV_MEM_POOL_INCLUDE "PsramSupport.h"
+#define LV_MEM_POOL_ALLOC   psramLvglPoolAlloc
+#endif
 
 /*====================
  * HAL SETTINGS

@@ -24,7 +24,8 @@ static lv_obj_t *label(lv_obj_t *parent, const char *txt, const lv_font_t *font,
 
 /** @brief Landscape screen header (matches UIBuilder::ds header band). */
 static void wideHeader(lv_obj_t *parent, const char *txt) {
-    lv_obj_t *h = label(parent, txt, &lv_font_montserrat_14, UI_MUTED, LV_ALIGN_TOP_LEFT, 14, 11);
+    if (!txt || !txt[0]) return;
+    lv_obj_t *h = label(parent, txt, uiThemeFont(14, false), uiMuted(), LV_ALIGN_TOP_LEFT, 14, 10);
     lv_obj_set_style_text_letter_space(h, 1, 0);
 }
 
@@ -38,7 +39,7 @@ static lv_obj_t *shape(lv_obj_t *parent, int w, int h) {
 }
 
 /**
- * @brief Draw a landscape GT rounded gradient card and optional even horizontal
+ * @brief Draw a landscape motorsport/GT panel card and optional even horizontal
  *        hairline dividers without allocating local styles or divider objects.
  *
  * @c user_data packs `(rows & 0xFF)` (1 = no dividers, N > 1 = N-1 dividers).
@@ -52,29 +53,31 @@ static void panelCardDrawCb(lv_event_t *e) {
     lv_obj_get_coords(obj, &box);
     lv_draw_rect_dsc_t d;
     lv_draw_rect_dsc_init(&d);
-    d.radius = 12;
-    d.bg_color = lv_color_hex(UI_CARD);
-    d.bg_grad.stops_count = 2;
-    d.bg_grad.dir = LV_GRAD_DIR_VER;
-    d.bg_grad.stops[0].color = lv_color_hex(UI_CARD);
-    d.bg_grad.stops[0].frac = 0;
-    d.bg_grad.stops[1].color = lv_color_hex(UI_CARD_LOW);
-    d.bg_grad.stops[1].frac = 255;
+    d.radius = uiThemeRadius();
+    d.bg_color = lv_color_hex(uiCard());
+    if (!uiThemeFlat() && uiCardLow() != uiCard()) {
+        d.bg_grad.stops_count = 2;
+        d.bg_grad.dir = LV_GRAD_DIR_VER;
+        d.bg_grad.stops[0].color = lv_color_hex(uiCard());
+        d.bg_grad.stops[0].frac = 0;
+        d.bg_grad.stops[1].color = lv_color_hex(uiCardLow());
+        d.bg_grad.stops[1].frac = 255;
+    }
     d.bg_opa = LV_OPA_COVER;
-    d.border_width = 1;
-    d.border_color = lv_color_hex(UI_LINE_SOFT);
+    d.border_width = uiThemeBorderW();
+    d.border_color = lv_color_hex(uiLineSoft());
     d.border_opa = LV_OPA_COVER;
     lv_draw_rect(ctx, &d, &box);
 
     if (rows > 1) {
         lv_draw_rect_dsc_t r;
         lv_draw_rect_dsc_init(&r);
-        r.bg_color = lv_color_hex(UI_LINE_SOFT);
+        r.bg_color = lv_color_hex(uiLineSoft());
         r.bg_opa = LV_OPA_COVER;
         const int h = box.y2 - box.y1 + 1;
         for (int k = 1; k < rows; k++) {
             const lv_coord_t y = (lv_coord_t)(box.y1 + (h * k) / rows);
-            lv_area_t ln = { (lv_coord_t)(box.x1 + 14), y, (lv_coord_t)(box.x2 - 14), y };
+            lv_area_t ln = { (lv_coord_t)(box.x1 + 12), y, (lv_coord_t)(box.x2 - 12), y };
             lv_draw_rect(ctx, &r, &ln);
         }
     }
@@ -96,36 +99,37 @@ static void setText(lv_obj_t *l, char *last, size_t cap, const char *txt) {
 
 /* ═══════════════════════════════ G-meter ═════════════════════════════════ */
 
-void gmeterBuild(GMeterView &v, lv_obj_t *parent, int w, int h, float maxG) {
+void gmeterBuild(GMeterView &v, lv_obj_t *parent, int w, int h, float maxG,
+                 const char *title) {
     v.maxG = maxG > 0.1f ? maxG : 1.0f;
     const bool wide = w > h * 1.4f;
     v.r  = wide ? 96 : (int)(w * 0.36f);
     v.cx = wide ? 128 : w / 2;
     v.cy = wide ? 145 : h / 2 + 4;
 
-    if (wide) wideHeader(parent, "G-METER");
+    if (wide) wideHeader(parent, (title && title[0]) ? title : "G-METER");
 
-    // Subtle dark instrument disc bed inside the outer rim.
+    // Instrument disc bed inside the outer rim.
     lv_obj_t *bed = shape(parent, 2 * v.r, 2 * v.r);
     lv_obj_set_pos(bed, v.cx - v.r, v.cy - v.r);
     lv_obj_set_style_radius(bed, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(bed, lv_color_hex(UI_PANEL), 0);
-    lv_obj_set_style_bg_opa(bed, LV_OPA_70, 0);
+    lv_obj_set_style_bg_color(bed, lv_color_hex(uiPanel()), 0);
+    lv_obj_set_style_bg_opa(bed, LV_OPA_80, 0);
     lv_obj_set_style_border_width(bed, 2, 0);
-    lv_obj_set_style_border_color(bed, lv_color_hex(UI_LINE), 0);
+    lv_obj_set_style_border_color(bed, lv_color_hex(uiLine()), 0);
     lv_obj_set_style_border_opa(bed, LV_OPA_COVER, 0);
 
     lv_obj_t *inner = shape(parent, v.r, v.r);
     lv_obj_set_pos(inner, v.cx - v.r / 2, v.cy - v.r / 2);
     lv_obj_set_style_radius(inner, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_border_width(inner, 1, 0);
-    lv_obj_set_style_border_color(inner, lv_color_hex(UI_LINE_SOFT), 0);
+    lv_obj_set_style_border_color(inner, lv_color_hex(uiLineSoft()), 0);
     lv_obj_set_style_border_opa(inner, LV_OPA_COVER, 0);
 
     lv_obj_t *hx = shape(parent, 2 * v.r - 4, 1), *vx = shape(parent, 1, 2 * v.r - 4);
     lv_obj_t *cross[2] = { hx, vx };
     for (lv_obj_t *o : cross) {
-        lv_obj_set_style_bg_color(o, lv_color_hex(UI_LINE_SOFT), 0);
+        lv_obj_set_style_bg_color(o, lv_color_hex(uiLineSoft()), 0);
         lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
     }
     lv_obj_set_pos(hx, v.cx - v.r + 2, v.cy);
@@ -133,23 +137,23 @@ void gmeterBuild(GMeterView &v, lv_obj_t *parent, int w, int h, float maxG) {
 
     char t[16];
     snprintf(t, sizeof t, "%.1f", v.maxG);
-    label(parent, t, &lv_font_montserrat_12, UI_DIM, LV_ALIGN_TOP_LEFT, v.cx + 4, v.cy - v.r + 4);
+    label(parent, t, wide ? uiThemeFont(14, false) : &lv_font_montserrat_12, uiDim(), LV_ALIGN_TOP_LEFT, v.cx + 4, v.cy - v.r + 4);
     snprintf(t, sizeof t, "%.2g", v.maxG / 2);
-    label(parent, t, &lv_font_montserrat_12, UI_DIM, LV_ALIGN_TOP_LEFT, v.cx + 4, v.cy - v.r / 2 + 2);
+    label(parent, t, wide ? uiThemeFont(14, false) : &lv_font_montserrat_12, uiDim(), LV_ALIGN_TOP_LEFT, v.cx + 4, v.cy - v.r / 2 + 2);
     if (!wide) label(parent, "G", &lv_font_montserrat_14, UI_ACCENT, LV_ALIGN_TOP_MID, 0, 18);
 
     if (wide) {
         panelCard(parent, 250, 38, 218, 214, 3);
         const int x = 266;
-        lv_obj_t *c1 = label(parent, "LATERAL", &lv_font_montserrat_12, UI_MUTED, LV_ALIGN_TOP_LEFT, x, 48);
+        lv_obj_t *c1 = label(parent, "LATERAL", uiThemeFont(14, false), uiMuted(), LV_ALIGN_TOP_LEFT, x, 46);
         lv_obj_set_style_text_letter_space(c1, 1, 0);
-        v.lat = label(parent, "--", &lv_font_montserrat_32, UI_TEXT, LV_ALIGN_TOP_LEFT, x, 66);
-        lv_obj_t *c2 = label(parent, "LONGITUDINAL", &lv_font_montserrat_12, UI_MUTED, LV_ALIGN_TOP_LEFT, x, 118);
+        v.lat = label(parent, "--", uiThemeFont(40, false), uiText(), LV_ALIGN_TOP_LEFT, x, 62);
+        lv_obj_t *c2 = label(parent, "LONGITUDINAL", uiThemeFont(14, false), uiMuted(), LV_ALIGN_TOP_LEFT, x, 118);
         lv_obj_set_style_text_letter_space(c2, 1, 0);
-        v.lon = label(parent, "--", &lv_font_montserrat_32, UI_TEXT, LV_ALIGN_TOP_LEFT, x, 136);
-        lv_obj_t *c3 = label(parent, "SESSION PEAK", &lv_font_montserrat_12, UI_MUTED, LV_ALIGN_TOP_LEFT, x, 190);
+        v.lon = label(parent, "--", uiThemeFont(40, false), uiText(), LV_ALIGN_TOP_LEFT, x, 134);
+        lv_obj_t *c3 = label(parent, "SESSION PEAK", uiThemeFont(14, false), uiMuted(), LV_ALIGN_TOP_LEFT, x, 190);
         lv_obj_set_style_text_letter_space(c3, 1, 0);
-        v.peak = label(parent, "--", &lv_font_montserrat_20, UI_ACCENT, LV_ALIGN_TOP_LEFT, x, 208);
+        v.peak = label(parent, "--", uiThemeFont(24, false), uiAccent(), LV_ALIGN_TOP_LEFT, x, 208);
     } else {
         v.lat  = label(parent, "--", &lv_font_montserrat_14, UI_TEXT_DIM, LV_ALIGN_TOP_RIGHT,
                        -(w / 2 + 10), v.cy + v.r / 2 + 6);
@@ -161,7 +165,7 @@ void gmeterBuild(GMeterView &v, lv_obj_t *parent, int w, int h, float maxG) {
 
     v.dot = shape(parent, 16, 16);
     lv_obj_set_style_radius(v.dot, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(v.dot, lv_color_hex(UI_ACCENT), 0);
+    lv_obj_set_style_bg_color(v.dot, lv_color_hex(uiAccent()), 0);
     lv_obj_set_style_bg_opa(v.dot, LV_OPA_COVER, 0);
     lv_obj_set_pos(v.dot, v.cx - 8, v.cy - 8);
     lv_obj_add_flag(v.dot, LV_OBJ_FLAG_HIDDEN);
@@ -204,29 +208,30 @@ void gmeterUpdate(GMeterView &v, float latG, bool latOk, float lonG, bool lonOk)
 
 static const char *const RUN_NAME[PerfTimer::RUNS] = { "0-100", "80-120", "1/4 MI" };
 
-void perfBuild(PerfView &v, lv_obj_t *parent, int w, int h) {
+void perfBuild(PerfView &v, lv_obj_t *parent, int w, int h, const char *title) {
     const bool wide = w > h * 1.4f;
     if (wide) {
-        wideHeader(parent, "PERFORMANCE");
+        wideHeader(parent, (title && title[0]) ? title : "PERFORMANCE");
         panelCard(parent, 12, 38, w - 24, 186, 3);
     } else {
         label(parent, "PERFORMANCE", &lv_font_montserrat_12, UI_ACCENT, LV_ALIGN_TOP_MID, 0, 24);
     }
-    const int x = wide ? 30 : 34, top = wide ? 48 : 50, pitch = wide ? 62 : 46;
+    const int x = wide ? 28 : 34, top = wide ? 46 : 50, pitch = wide ? 62 : 46;
     for (int r = 0; r < PerfTimer::RUNS; r++) {
         const int y = top + r * pitch;
-        lv_obj_t *nm = label(parent, RUN_NAME[r], wide ? &lv_font_montserrat_16 : &lv_font_montserrat_14,
-                             UI_MUTED, LV_ALIGN_TOP_LEFT, x, y + (wide ? 4 : 2));
+        lv_obj_t *nm = label(parent, RUN_NAME[r], wide ? uiThemeFont(18, false) : &lv_font_montserrat_14,
+                             uiMuted(), LV_ALIGN_TOP_LEFT, x, y + (wide ? 4 : 2));
         if (wide) lv_obj_set_style_text_letter_space(nm, 1, 0);
-        v.best[r] = label(parent, "", &lv_font_montserrat_12, UI_DIM, LV_ALIGN_TOP_LEFT, x, y + (wide ? 26 : 21));
-        v.val[r]  = label(parent, "--", wide ? &lv_font_montserrat_32 : &lv_font_montserrat_28,
-                          UI_TEXT, LV_ALIGN_TOP_RIGHT, -x, y + (wide ? 2 : 0));
-        v.lastColor[r] = UI_TEXT;
+        v.best[r] = label(parent, "", wide ? uiThemeFont(14, false) : &lv_font_montserrat_12,
+                          uiDim(), LV_ALIGN_TOP_LEFT, x, y + (wide ? 28 : 21));
+        v.val[r]  = label(parent, "--", wide ? uiThemeFont(40, false) : &lv_font_montserrat_28,
+                          uiText(), LV_ALIGN_TOP_RIGHT, -x, y + (wide ? 0 : 0));
+        v.lastColor[r] = uiText();
     }
-    v.trap = label(parent, "", &lv_font_montserrat_12, UI_DIM, LV_ALIGN_TOP_RIGHT, -x,
-                   top + 2 * pitch + (wide ? 35 : 31));
-    v.status = label(parent, "", &lv_font_montserrat_14, UI_MUTED, LV_ALIGN_TOP_MID, 0,
-                     wide ? 230 : top + 3 * pitch + 2);
+    v.trap = label(parent, "", wide ? uiThemeFont(14, false) : &lv_font_montserrat_12,
+                   uiDim(), LV_ALIGN_TOP_RIGHT, -x, top + 2 * pitch + (wide ? 37 : 31));
+    v.status = label(parent, "", wide ? uiThemeFont(16, false) : &lv_font_montserrat_14,
+                     uiMuted(), LV_ALIGN_TOP_MID, 0, wide ? 230 : top + 3 * pitch + 2);
 }
 
 void perfUpdate(PerfView &v, const PerfTimer &p, uint32_t masterNow, bool speedKnown) {
@@ -235,11 +240,11 @@ void perfUpdate(PerfView &v, const PerfTimer &p, uint32_t masterNow, bool speedK
     for (int r = 0; r < PerfTimer::RUNS; r++) {
         const PerfTimer::Run run = (PerfTimer::Run)r;
         char t[16], b[32];
-        uint32_t color = UI_TEXT;
+        uint32_t color = uiText();
         if (p.running(run)) {
             any = true;
             snprintf(t, sizeof t, "%.1f", p.elapsed(run, masterNow));
-            color = UI_ACCENT;
+            color = uiAccent();
         } else if (!isnan(p.last(run).secs)) {
             snprintf(t, sizeof t, "%.2fs", p.last(run).secs);
         } else {
@@ -256,7 +261,10 @@ void perfUpdate(PerfView &v, const PerfTimer &p, uint32_t masterNow, bool speedK
         setText(v.best[r], v.lastBest[r], sizeof v.lastBest[r], b);
         if (run == PerfTimer::QUARTER) {
             char tr[20] = "";
-            if (!isnan(last.trapKmh) && !p.running(run)) snprintf(tr, sizeof tr, "AT %.0f KM/H", last.trapKmh);
+            if (!isnan(last.trapKmh) && !p.running(run)) {
+                if (v.mph) snprintf(tr, sizeof tr, "AT %.0f MPH", last.trapKmh * 0.6213712f);
+                else       snprintf(tr, sizeof tr, "AT %.0f KM/H", last.trapKmh);
+            }
             setText(v.trap, v.lastTrap, sizeof v.lastTrap, tr);
         }
     }
@@ -265,7 +273,7 @@ void perfUpdate(PerfView &v, const PerfTimer &p, uint32_t masterNow, bool speedK
                   : p.ready()   ? "READY - GO"
                                 : "STOP TO START A RUN";
     setText(v.status, v.lastStatus, sizeof v.lastStatus, s);
-    const uint32_t c = !speedKnown ? UI_DIM : any ? UI_ACCENT : p.ready() ? UI_OK : UI_MUTED;
+    const uint32_t c = !speedKnown ? uiDim() : any ? uiAccent() : p.ready() ? uiOk() : uiMuted();
     if (c != v.lastStatusColor) {
         v.lastStatusColor = c;
         lv_obj_set_style_text_color(v.status, lv_color_hex(c), 0);
@@ -323,17 +331,19 @@ static void carCanvasDrawCb(lv_event_t *e) {
     if (v.bayCard) {
         lv_draw_rect_dsc_t card;
         lv_draw_rect_dsc_init(&card);
-        card.radius = 12;
-        card.bg_color = lv_color_hex(UI_CARD);
-        card.bg_grad.stops_count = 2;
-        card.bg_grad.dir = LV_GRAD_DIR_VER;
-        card.bg_grad.stops[0].color = lv_color_hex(UI_CARD);
-        card.bg_grad.stops[0].frac = 0;
-        card.bg_grad.stops[1].color = lv_color_hex(UI_CARD_LOW);
-        card.bg_grad.stops[1].frac = 255;
+        card.radius = uiThemeRadius();
+        card.bg_color = lv_color_hex(uiCard());
+        if (!uiThemeFlat() && uiCardLow() != uiCard()) {
+            card.bg_grad.stops_count = 2;
+            card.bg_grad.dir = LV_GRAD_DIR_VER;
+            card.bg_grad.stops[0].color = lv_color_hex(uiCard());
+            card.bg_grad.stops[0].frac = 0;
+            card.bg_grad.stops[1].color = lv_color_hex(uiCardLow());
+            card.bg_grad.stops[1].frac = 255;
+        }
         card.bg_opa = LV_OPA_COVER;
-        card.border_width = 1;
-        card.border_color = lv_color_hex(UI_LINE_SOFT);
+        card.border_width = uiThemeBorderW();
+        card.border_color = lv_color_hex(uiLineSoft());
         card.border_opa = LV_OPA_COVER;
         lv_draw_rect(ctx, &card, &cbox);
     }
@@ -343,7 +353,7 @@ static void carCanvasDrawCb(lv_event_t *e) {
         lv_draw_arc_dsc_t ad;
         lv_draw_arc_dsc_init(&ad);
         ad.width = 1;
-        ad.color = lv_color_hex(UI_LINE_SOFT);
+        ad.color = lv_color_hex(uiLineSoft());
         ad.opa = LV_OPA_70;
         const lv_point_t fc = { sx(0), sy(CAR_FRONT - 0.85f) };
         const lv_point_t rc = { sx(0), sy(-CAR_RO + 0.85f) };
@@ -912,13 +922,14 @@ void carUpdate(CarView &v, const CarState &s) {
    for status & lamp strip; landscape, a recessed car bay card on the left and
    a two-column GT status card on the right. */
 
-void carScreenBuild(CarScreenView &v, lv_obj_t *parent, int w, int h, const CarGeom &g) {
+void carScreenBuild(CarScreenView &v, lv_obj_t *parent, int w, int h, const CarGeom &g,
+                    const char *title) {
     const bool wide = w > h * 1.4f;
     CarGeom gg = g;
     gg.pathM = 1.6f;
     v.car.showHud = true;
     if (wide) {
-        wideHeader(parent, "VEHICLE");
+        wideHeader(parent, (title && title[0]) ? title : "VEHICLE");
         v.car.bayCard = true;
         v.car.bayX = 12; v.car.bayY = 38; v.car.bayW = 228; v.car.bayH = 214;
         const float ppm = 27.5f;
@@ -926,16 +937,17 @@ void carScreenBuild(CarScreenView &v, lv_obj_t *parent, int w, int h, const CarG
         const int axleY = (int)lroundf(mid + (CAR_LEN / 2 - CAR_RO) * ppm);
         carBuild(v.car, parent, cx, axleY, ppm, 44, 246, gg);
 
-        // Right-side 5-row GT status panel: 1 card object + 2 labels total.
+        // Right-side 5-row motorsport status panel: 1 card object + 2 labels total.
         panelCard(parent, 248, 38, 220, 214, 5);
-        lv_obj_t *cap = label(parent, "DOORS\nBOOT\nBONNET\nLIGHTS\nHANDBRAKE", &lv_font_montserrat_12,
-                              UI_MUTED, LV_ALIGN_TOP_LEFT, 264, 52);
+        lv_obj_t *cap = label(parent, "DOORS\nBOOT\nBONNET\nLIGHTS\nHANDBRAKE", uiThemeFont(14, false),
+                              uiMuted(), LV_ALIGN_TOP_LEFT, 264, 50);
         lv_obj_set_style_text_letter_space(cap, 1, 0);
-        lv_obj_set_style_text_line_space(cap, 43 - 14, 0);
+        lv_obj_set_style_text_line_space(cap, 43 - (int)lv_font_get_line_height(uiThemeFont(14, false)), 0);
 
-        v.vals = label(parent, "", &lv_font_montserrat_20, UI_TEXT_DIM, LV_ALIGN_TOP_RIGHT, -26, 48);
+        const lv_font_t *vf = uiThemeFont(24, false);
+        v.vals = label(parent, "", vf, uiTextDim(), LV_ALIGN_TOP_RIGHT, -24, 46);
         lv_obj_set_style_text_align(v.vals, LV_TEXT_ALIGN_RIGHT, 0);
-        lv_obj_set_style_text_line_space(v.vals, 43 - 22, 0);
+        lv_obj_set_style_text_line_space(v.vals, 43 - (int)lv_font_get_line_height(vf), 0);
         lv_label_set_recolor(v.vals, true);
     } else {
         // Round 240x240: status at y=25 (wide enough chord not to clip) and
@@ -972,19 +984,19 @@ void carScreenUpdate(CarScreenView &v, const CarState &s) {
     if (!known && s.anyDoor == 1) strlcpy(doors, "OPEN", sizeof doors);
     if (v.status) {
         char t[40];
-        uint32_t c = UI_MUTED;
+        uint32_t c = uiMuted();
         if (anyDoor == 1 || s.boot == 1 || s.bonnet == 1) {
             t[0] = '\0';
             if (anyDoor == 1) { strlcat(t, open > 1 ? "DOORS " : "DOOR ", sizeof t); strlcat(t, doors, sizeof t); }
             if (s.boot == 1)   strlcat(t, t[0] ? " + BOOT" : "BOOT OPEN", sizeof t);
             if (s.bonnet == 1) strlcat(t, t[0] ? " + BONNET" : "BONNET OPEN", sizeof t);
-            c = UI_WARN;
+            c = uiWarn();
         } else if (anyDoor == 0 || s.boot == 0 || s.bonnet == 0) {
             strlcpy(t, s.handbrake == 1 ? "ALL SHUT \xE2\x80\xA2 HANDBRAKE" : "ALL SHUT", sizeof t);
-            c = UI_OK;
+            c = uiOk();
         } else {
             strlcpy(t, "NO DOOR DATA", sizeof t);
-            c = UI_DIM;
+            c = uiDim();
         }
         // Step down to 12px on longer status strings so the round bezel never clips them.
         const uint8_t small = strlen(t) > 15 ? 1 : 0;
@@ -1004,16 +1016,16 @@ void carScreenUpdate(CarScreenView &v, const CarState &s) {
             const char *t = st[i] < 0 ? "--" : (i == 0 && st[i] == 1) ? doors
                           : i == 3 ? (st[i] ? (s.highBeam == 1 ? "HIGH BEAM" : "ON") : "OFF")
                           : i == 4 ? (st[i] ? "ON" : "OFF") : (st[i] ? "OPEN" : "SHUT");
-            const uint32_t c = st[i] < 0 ? UI_DIM
-                             : i < 3 ? (st[i] ? UI_WARN : UI_OK)
-                             : i == 3 ? (st[i] ? (s.highBeam == 1 ? UI_LAMP_BLUE : UI_LAMP_GREEN) : UI_TEXT_DIM)
-                             : (st[i] ? UI_WARN : UI_TEXT_DIM);
+            const uint32_t c = st[i] < 0 ? uiDim()
+                             : i < 3 ? (st[i] ? uiWarn() : uiOk())
+                             : i == 3 ? (st[i] ? (s.highBeam == 1 ? UI_LAMP_BLUE : UI_LAMP_GREEN) : uiTextDim())
+                             : (st[i] ? uiWarn() : uiTextDim());
             char line[40];
             snprintf(line, sizeof line, "%s#%06X %s#", i ? "\n" : "", (unsigned)c, t);
             strlcat(all, line, sizeof all);
         }
         setText(v.vals, v.lastVals, sizeof v.lastVals, all);
-        lv_obj_align(v.vals, LV_ALIGN_TOP_RIGHT, -26, 48);
+        lv_obj_align(v.vals, LV_ALIGN_TOP_RIGHT, -24, 46);
     }
 }
 
@@ -1037,11 +1049,11 @@ static void parkLine(ParkView &v, int i, float deg) {
 }
 
 void parkBuild(ParkView &v, lv_obj_t *parent, int w, int h, float steerMax, float straightDeg,
-               bool pathView, const CarGeom &g) {
+               bool pathView, const CarGeom &g, const char *title) {
     v.steerMax = steerMax >= 30 ? steerMax : 540;
     v.straight = straightDeg >= 0 ? straightDeg : 10;
     const bool wide = w > h * 1.4f;
-    if (wide) wideHeader(parent, "PARKING");
+    if (wide) wideHeader(parent, (title && title[0]) ? title : "PARKING");
     if (pathView) {
         v.pathView = true;
         if (wide) {
@@ -1054,10 +1066,10 @@ void parkBuild(ParkView &v, lv_obj_t *parent, int w, int h, float steerMax, floa
             v.rim = v.car.body;
             panelCard(parent, 260, 38, 208, 214, 1);
             const int x = 278;
-            lv_obj_t *cp = label(parent, "STEERING", &lv_font_montserrat_12, UI_MUTED, LV_ALIGN_TOP_LEFT, x, 64);
+            lv_obj_t *cp = label(parent, "STEERING", uiThemeFont(14, false), uiMuted(), LV_ALIGN_TOP_LEFT, x, 60);
             lv_obj_set_style_text_letter_space(cp, 1, 0);
-            v.value = label(parent, "--", &lv_font_montserrat_48, UI_TEXT, LV_ALIGN_TOP_LEFT, x, 86);
-            v.word  = label(parent, "", &lv_font_montserrat_20, UI_MUTED, LV_ALIGN_TOP_LEFT, x, 150);
+            v.value = label(parent, "--", uiThemeFont(64, true), uiText(), LV_ALIGN_TOP_LEFT, x, 80);
+            v.word  = label(parent, "", uiThemeFont(22, false), uiMuted(), LV_ALIGN_TOP_LEFT, x, 152);
         } else {
             v.car.bayX = 0; v.car.bayY = 26; v.car.bayW = w; v.car.bayH = 188;
             const float ppm = 19.5f;
@@ -1091,8 +1103,8 @@ void parkBuild(ParkView &v, lv_obj_t *parent, int w, int h, float steerMax, floa
     lv_arc_set_value(v.lock, 0);
     lv_obj_set_style_arc_width(v.lock, 8, LV_PART_MAIN);
     lv_obj_set_style_arc_width(v.lock, 8, LV_PART_INDICATOR);
-    lv_obj_set_style_arc_color(v.lock, lv_color_hex(UI_LINE_SOFT), LV_PART_MAIN);
-    lv_obj_set_style_arc_color(v.lock, lv_color_hex(UI_ACCENT), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(v.lock, lv_color_hex(uiLineSoft()), LV_PART_MAIN);
+    lv_obj_set_style_arc_color(v.lock, lv_color_hex(uiAccent()), LV_PART_INDICATOR);
     lv_obj_set_style_arc_rounded(v.lock, false, LV_PART_MAIN);
     lv_obj_set_style_arc_rounded(v.lock, false, LV_PART_INDICATOR);
     lv_obj_set_style_pad_all(v.lock, 0, 0);
@@ -1102,13 +1114,13 @@ void parkBuild(ParkView &v, lv_obj_t *parent, int w, int h, float steerMax, floa
     lv_obj_set_pos(v.rim, v.cx - v.r, v.cy - v.r);
     lv_obj_set_style_radius(v.rim, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_border_width(v.rim, wide ? 12 : 10, 0);
-    lv_obj_set_style_border_color(v.rim, lv_color_hex(UI_LINE), 0);
+    lv_obj_set_style_border_color(v.rim, lv_color_hex(uiLine()), 0);
     lv_obj_set_style_border_opa(v.rim, LV_OPA_COVER, 0);
     if (wide) {
         lv_obj_t *hub = shape(parent, 2 * v.hub, 2 * v.hub);
         lv_obj_set_pos(hub, v.cx - v.hub, v.cy - v.hub);
         lv_obj_set_style_radius(hub, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(hub, lv_color_hex(UI_LINE), 0);
+        lv_obj_set_style_bg_color(hub, lv_color_hex(uiLine()), 0);
         lv_obj_set_style_bg_opa(hub, LV_OPA_COVER, 0);
     }
     v.pts = (lv_point_t *)lv_mem_alloc(sizeof(lv_point_t) * 8);
@@ -1118,7 +1130,7 @@ void parkBuild(ParkView &v, lv_obj_t *parent, int w, int h, float steerMax, floa
         lv_obj_clear_flag(l, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_set_style_line_width(l, i == 3 ? 8 : (wide ? 10 : 8), 0);
         lv_obj_set_style_line_rounded(l, true, 0);
-        lv_obj_set_style_line_color(l, lv_color_hex(i == 3 ? UI_ACCENT : UI_LINE), 0);
+        lv_obj_set_style_line_color(l, lv_color_hex(i == 3 ? uiAccent() : uiLine()), 0);
         v.line[i] = l;
         if (v.pts) parkLine(v, i, 0);
     }
@@ -1126,13 +1138,13 @@ void parkBuild(ParkView &v, lv_obj_t *parent, int w, int h, float steerMax, floa
     if (wide) {
         panelCard(parent, 256, 38, 212, 214, 1);
         const int x = 274;
-        lv_obj_t *cp = label(parent, "STEERING", &lv_font_montserrat_12, UI_MUTED, LV_ALIGN_TOP_LEFT, x, 56);
+        lv_obj_t *cp = label(parent, "STEERING", uiThemeFont(14, false), uiMuted(), LV_ALIGN_TOP_LEFT, x, 54);
         lv_obj_set_style_text_letter_space(cp, 1, 0);
-        v.value = label(parent, "--", &lv_font_montserrat_48, UI_TEXT, LV_ALIGN_TOP_LEFT, x, 78);
-        v.word  = label(parent, "", &lv_font_montserrat_20, UI_MUTED, LV_ALIGN_TOP_LEFT, x, 142);
+        v.value = label(parent, "--", uiThemeFont(64, true), uiText(), LV_ALIGN_TOP_LEFT, x, 74);
+        v.word  = label(parent, "", uiThemeFont(22, false), uiMuted(), LV_ALIGN_TOP_LEFT, x, 146);
         char t[24];
         snprintf(t, sizeof t, "LOCK %d\xC2\xB0 EACH WAY", (int)lim);
-        label(parent, t, &lv_font_montserrat_12, UI_DIM, LV_ALIGN_TOP_LEFT, x, 198);
+        label(parent, t, uiThemeFont(14, false), uiDim(), LV_ALIGN_TOP_LEFT, x, 198);
     } else {
         v.value = label(parent, "--", &lv_font_montserrat_32, UI_TEXT, LV_ALIGN_CENTER, 0, v.cy - h / 2 - 2);
         v.word  = label(parent, "", &lv_font_montserrat_14, UI_MUTED, LV_ALIGN_TOP_MID, 0, v.cy + R - 18);
@@ -1160,8 +1172,8 @@ void parkUpdate(ParkView &v, float deg, bool ok, const CarState *car) {
             if (v.lock) lv_arc_set_value(v.lock, 0);
             setText(v.value, v.lastValue, sizeof v.lastValue, "--");
             setText(v.word, v.lastWord, sizeof v.lastWord, "NO STEERING ANGLE");
-            lv_obj_set_style_text_color(v.word, lv_color_hex(UI_DIM), 0);
-            lv_obj_set_style_text_color(v.value, lv_color_hex(UI_TEXT), 0);
+            lv_obj_set_style_text_color(v.word, lv_color_hex(uiDim()), 0);
+            lv_obj_set_style_text_color(v.value, lv_color_hex(uiText()), 0);
             v.lastDeg = INT16_MIN;
             v.lastSide = 2;
         }
@@ -1181,11 +1193,11 @@ void parkUpdate(ParkView &v, float deg, bool ok, const CarState *car) {
     const int8_t side = fabsf(deg) <= v.straight ? 0 : deg > 0 ? 1 : -1;
     if (side != v.lastSide) {
         v.lastSide = side;
-        const uint32_t c = side ? UI_ACCENT : UI_OK;
+        const uint32_t c = side ? uiAccent() : uiOk();
         setText(v.word, v.lastWord, sizeof v.lastWord,
                 side > 0 ? LV_SYMBOL_LEFT " LEFT" : side < 0 ? "RIGHT " LV_SYMBOL_RIGHT : "STRAIGHT");
-        lv_obj_set_style_text_color(v.word, lv_color_hex(side ? UI_TEXT_DIM : UI_OK), 0);
-        lv_obj_set_style_text_color(v.value, lv_color_hex(side ? UI_TEXT : UI_OK), 0);
+        lv_obj_set_style_text_color(v.word, lv_color_hex(side ? uiTextDim() : uiOk()), 0);
+        lv_obj_set_style_text_color(v.value, lv_color_hex(side ? uiText() : uiOk()), 0);
         if (v.line[3]) lv_obj_set_style_line_color(v.line[3], lv_color_hex(c), 0);
         if (v.lock) lv_obj_set_style_arc_color(v.lock, lv_color_hex(c), LV_PART_INDICATOR);
         v.car.pathRgb = c;

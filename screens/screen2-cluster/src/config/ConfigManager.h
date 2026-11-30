@@ -219,6 +219,16 @@ public:
 
     /** @name Appearance
      *  @{ */
+    /** @return Active theme ID in day mode. */
+    const char *themeDay()   { return _layout["global"]["theme_day"]      | "race"; }
+    /** @return Active theme ID in night mode (bus lights on). */
+    const char *themeNight() { return _layout["global"]["theme_night"]    | "night"; }
+    /** @return Speed & distance unit preference: "kmh" | "mph". */
+    const char *unitsSpeed() { return _layout["global"]["units_speed"]    | "kmh"; }
+    /** @return Temperature unit preference: "c" | "f". */
+    const char *unitsTemp()  { return _layout["global"]["units_temp"]     | "c"; }
+    /** @return Pressure unit preference: "bar" | "psi" | "kpa". */
+    const char *unitsPress() { return _layout["global"]["units_pressure"] | "bar"; }
     /** @return Day-mode screen background, "#RRGGBB". */
     const char *dayBg()    { return _layout["global"]["day_bg"]   | "#101418"; }
     /** @return Night-mode screen background, "#RRGGBB". */

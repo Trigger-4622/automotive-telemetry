@@ -2292,6 +2292,232 @@ SCENARIO(layout_race) {
           UI._active);
 }
 
+#if LCD_WIDTH != LCD_HEIGHT
+/* Motorsport themes (Race, Night, Subaru WR Blue, MoTeC Classic, Daylight,
+ * Reference Cyan), automatic bus-light Day/Night switching (both CAN SW_LIGHTS
+ * and Master nightMode flag), solid warning/critical tile fills, full-width
+ * alert banner, and custom user theme CRUD over /api/theme. */
+SCENARIO(cluster_themes_and_night) {
+    JsonDocument d;
+    CHECK(layoutFile("daily.json", d), "layouts/daily.json does not read");
+    engineOn();
+    car.set(METRIC_ID_RPM, 5850);
+    car.set(METRIC_ID_SPEED, 118);
+    car.set(METRIC_ID_GEAR_LEVER, 'D');
+    car.set(METRIC_ID_GEAR, 4);
+    car.set(METRIC_ID_COOLANT_TEMP, 91);
+    car.set(METRIC_ID_IAT, 28);
+    car.set(METRIC_ID_TIMING_ADV, 24.5f);
+    car.set(METRIC_ID_THROTTLE, 78);
+    car.set(METRIC_ID_ATF_TEMP, 86);
+    car.set(METRIC_ID_OIL_TEMP, 99);
+    car.set(METRIC_ID_ENGINE_LOAD, 82);
+    car.set(METRIC_ID_MAF, 94.2f);
+    car.set(METRIC_ID_FUEL_LEVEL, 64);
+    car.set(METRIC_ID_TURN_LEFT, 0);
+    boot(d);
+    run(800);
+
+    CHECK(Themes.active().id == "race", "boot day theme: %s", Themes.active().id.c_str());
+    shot("theme_race");
+
+    // Bus light switch (0x2108) turns on -> automatic switch to Night theme!
+    car.set(METRIC_ID_SW_LIGHTS, 1);
+    run(400);
+    CHECK(Themes.active().id == "night", "SW_LIGHTS=1 did not switch to night: %s", Themes.active().id.c_str());
+    shot("theme_night");
+
+    // Bus light switch turns off -> automatic return to Race day theme!
+    car.set(METRIC_ID_SW_LIGHTS, 0);
+    run(400);
+    CHECK(Themes.active().id == "race", "SW_LIGHTS=0 did not return to race: %s", Themes.active().id.c_str());
+
+    // Master packet night flag also switches automatically!
+    car.night = true;
+    car.send();
+    run(400);
+    CHECK(Themes.active().id == "night", "Master nightMode did not switch to night: %s", Themes.active().id.c_str());
+    car.night = false;
+    car.send();
+    run(400);
+    CHECK(Themes.active().id == "race", "Master nightMode=false did not return to race");
+
+    // Showcase shipped themes in pixel-exact simulator screenshots
+    UI.showThemePreview("subaru_blue");
+    run(250);
+    CHECK(Themes.active().id == "subaru_blue" && Themes.active().accentBar, "subaru_blue accentBar");
+    shot("theme_subaru_blue");
+
+    UI.showThemePreview("motec");
+    run(250);
+    CHECK(Themes.active().id == "motec", "motec theme");
+    shot("theme_motec");
+
+    UI.showThemePreview("daylight");
+    run(250);
+    CHECK(Themes.active().id == "daylight", "daylight theme");
+    shot("theme_daylight");
+
+    // Trigger CVTF amber warning fill + Coolant critical red fill + full-width alert bar!
+    car.set(METRIC_ID_ATF_TEMP, 109);
+    car.set(METRIC_ID_COOLANT_TEMP, 117);
+    run(800);
+    CHECK(alertShown(), "overheat alert banner not shown");
+    shot("theme_daylight_alert");
+
+    UI.showThemePreview("race");
+    run(250);
+    shot("theme_race_alert");
+
+    // REST CRUD: list themes, create custom theme, override built-in, reset & delete
+    Config.enterConfigMode();
+    Config._server.request(HTTP_GET, "/api/themes");
+    CHECK(Config._server.code == 200 && Config._server.body.find("\"subaru_blue\"") != std::string::npos,
+          "GET /api/themes failed (%d)", Config._server.code);
+
+    Config._server.request(HTTP_POST, "/api/theme",
+        R"({"id":"jdm_gold","name":"JDM Gold","bg":"#08080A","panel":"#141418","text":"#FFE082","accent":"#FFB300"})");
+    CHECK(Config._server.code == 200 && hostfs::files.count("/themes/jdm_gold.json"),
+          "POST /api/theme custom save failed (%d)", Config._server.code);
+    CHECK(Themes.find("jdm_gold") != nullptr && Themes.active().id == "jdm_gold",
+          "custom theme not active after save");
+
+    Config._server.request(HTTP_POST, "/api/theme/delete", R"({"id":"jdm_gold"})");
+    CHECK(Config._server.code == 200 && Themes.find("jdm_gold") == nullptr,
+          "custom theme delete failed (%d)", Config._server.code);
+}
+
+/* Automatic unit conversion across tiles, hero readouts, perf trap speed and
+ * watchdog alerts when user selects mph, Fahrenheit and psi. */
+SCENARIO(cluster_unit_conversions) {
+    JsonDocument d;
+    CHECK(layoutFile("daily.json", d), "layouts/daily.json does not read");
+    d["global"]["units_speed"]    = "mph";
+    d["global"]["units_temp"]     = "f";
+    d["global"]["units_pressure"] = "psi";
+    engineOn();
+    car.set(METRIC_ID_SPEED, 100.0f);         // 62.137 mph -> "62"
+    car.set(METRIC_ID_COOLANT_TEMP, 100.0f);  // 212 °F -> "212"
+    car.set(METRIC_ID_ATF_TEMP, 85.0f);       // 185 °F -> "185"
+    car.set(METRIC_ID_OIL_PRESSURE, 2.0f);    // 29.0 psi
+    boot(d);
+    run(1200);
+
+    const ScreenDef &rs = UI._screens[0];
+    bool sawMph = false, sawCoolantF = false, sawCvtfF = false;
+    for (const auto &b : rs.bindings) {
+        if (b.metricId == METRIC_ID_SPEED && b.unitLabel) {
+            sawMph = (b.units == "mph") && (std::string(lv_label_get_text(b.valueLabel)) == "62");
+        }
+        if (b.metricId == METRIC_ID_COOLANT_TEMP) {
+            sawCoolantF = (b.units == "\xC2\xB0" "F") &&
+                          (std::string(lv_label_get_text(b.valueLabel)) == "212");
+        }
+        if (b.metricId == METRIC_ID_ATF_TEMP) {
+            sawCvtfF = (b.units == "\xC2\xB0" "F") &&
+                       (std::string(lv_label_get_text(b.valueLabel)) == "185");
+        }
+    }
+    CHECK(sawMph, "100 km/h hero did not convert to 62 mph");
+    CHECK(sawCoolantF, "100 C coolant tile did not convert to 212 F");
+    CHECK(sawCvtfF, "85 C CVTF tile did not convert to 185 F");
+    shot("units_imperial_race_dash");
+
+    // Watchdog alert converts 120 C coolant to 248 F!
+    car.set(METRIC_ID_COOLANT_TEMP, 120.0f);
+    run(600);
+    CHECK(alertShown() && alertValue().find("248") != std::string::npos,
+          "watchdog alert value not in F: '%s'", alertValue().c_str());
+}
+
+/* Custom Canvas page built from 0 (arbitrary widgets, custom text, entrance
+ * animations) + modernized dash/bars/quad/diag + direct touch interactions
+ * (tile LIVE/MAX/MIN tap, page-dot jump, Diagnostics theme pill tap). */
+SCENARIO(cluster_canvas_and_touch) {
+    JsonDocument d = shippedLayout();
+    engineOn();
+    car.set(METRIC_ID_RPM, 5400);
+    car.set(METRIC_ID_SPEED, 96);
+    car.set(METRIC_ID_GEAR_LEVER, 'D');
+    car.set(METRIC_ID_GEAR, 3);
+    car.set(METRIC_ID_COOLANT_TEMP, 90);
+    car.set(METRIC_ID_ATF_TEMP, 84);
+    car.set(METRIC_ID_OIL_TEMP, 98);
+    car.set(METRIC_ID_THROTTLE, 68);
+    car.set(METRIC_ID_ENGINE_LOAD, 74);
+    car.set(METRIC_ID_BATT_VOLTAGE, 14.1f);
+    car.set(METRIC_ID_BOOST, 0.45f);
+    car.set(METRIC_ID_FUEL_LEVEL, 71);
+    boot(d);
+    run(800);
+
+    // Capture modernized classic screens
+    shot("modern_dash");
+    gotoType("canvas");
+    run(600);
+    CHECK(UI._screens[UI._active].race >= 0, "not on canvas screen");
+    shot("custom_canvas");
+
+    gotoType("bars");
+    run(500);
+    shot("modern_bars");
+
+    gotoType("quad");
+    run(500);
+    shot("modern_quad");
+
+    // Direct touch on a tile cycles LIVE -> MAX -> MIN -> LIVE!
+    gotoType("race_dash");
+    run(500);
+    car.set(METRIC_ID_COOLANT_TEMP, 102);
+    run(500);
+    car.set(METRIC_ID_COOLANT_TEMP, 86);
+    run(500);
+
+    ScreenDef &rd = UI._screens[UI._active];
+    GaugeBinding *coolantTile = nullptr;
+    for (auto &b : rd.bindings)
+        if (b.metricId == METRIC_ID_COOLANT_TEMP && b.card) { coolantTile = &b; break; }
+    CHECK(coolantTile != nullptr, "coolant tile not found on race_dash");
+    if (coolantTile) {
+        lv_obj_update_layout(rd.root);
+        lv_area_t a;
+        lv_obj_get_coords(coolantTile->card, &a);
+        const int16_t tx = (int16_t)((a.x1 + a.x2) / 2);
+        const int16_t ty = (int16_t)((a.y1 + a.y2) / 2);
+
+        UI.onTap(tx, ty);
+        run(200);
+        CHECK(coolantTile->viewMode == TileMode::Max &&
+              std::string(lv_label_get_text(coolantTile->valueLabel)) == "102",
+              "tap 1 want MAX 102, got '%s'", lv_label_get_text(coolantTile->valueLabel));
+
+        UI.onTap(tx, ty);
+        run(200);
+        CHECK(coolantTile->viewMode == TileMode::Min &&
+              std::string(lv_label_get_text(coolantTile->valueLabel)) == "86",
+              "tap 2 want MIN 86, got '%s'", lv_label_get_text(coolantTile->valueLabel));
+
+        UI.onTap(tx, ty);
+        run(200);
+        CHECK(coolantTile->viewMode == TileMode::Live, "tap 3 did not return to LIVE");
+    }
+
+    // Tapping the Diagnostics theme pill cycles the active theme!
+    gotoType("diag");
+    run(400);
+    shot("modern_diag");
+    const String beforeTheme = Themes.active().id;
+    lv_obj_update_layout(UI._screens[UI._active].root);
+    lv_area_t tb;
+    lv_obj_get_coords(UI._diagThemeBtn, &tb);
+    UI.onTap((int16_t)((tb.x1 + tb.x2) / 2), (int16_t)((tb.y1 + tb.y2) / 2));
+    run(200);
+    CHECK(Themes.active().id != beforeTheme, "tapping diag theme pill did not cycle theme");
+}
+#endif
+
+
 /* ─────────────────────────────── main ──────────────────────────────────── */
 
 int main(int argc, char **argv) {

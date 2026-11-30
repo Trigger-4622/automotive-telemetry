@@ -84,3 +84,71 @@
 #define UI_ALERT_BG_CRIT 0x1A0A0A  /**< Critical card ground (red-warm). */
 #define UI_CONFIG_BG     0x0A1220  /**< Config-mode screen ground. */
 /** @} */
+
+#ifdef __cplusplus
+#include <lvgl.h>
+#include <stdint.h>
+#include "HardwareConfig.h"
+
+#if LCD_WIDTH != LCD_HEIGHT
+uint32_t        uiThemeColor(uint8_t role);
+uint8_t         uiThemeRadius();
+uint8_t         uiThemeBorderW();
+bool            uiThemeFlat();
+const lv_font_t *uiThemeFont(int px, bool numericOnly = false);
+
+inline uint32_t uiBg()         { return uiThemeColor(0);  }
+inline uint32_t uiBgGrad()     { return uiThemeColor(1);  }
+inline uint32_t uiCard()       { return uiThemeColor(2);  }
+inline uint32_t uiCardLow()    { return uiThemeColor(3);  }
+inline uint32_t uiPanel()      { return uiThemeColor(4);  }
+inline uint32_t uiLine()       { return uiThemeColor(5);  }
+inline uint32_t uiLineSoft()   { return uiThemeColor(6);  }
+inline uint32_t uiText()       { return uiThemeColor(7);  }
+inline uint32_t uiTextDim()    { return uiThemeColor(8);  }
+inline uint32_t uiMuted()      { return uiThemeColor(9);  }
+inline uint32_t uiDim()        { return uiThemeColor(10); }
+inline uint32_t uiAccent()     { return uiThemeColor(11); }
+inline uint32_t uiAccentAlt()  { return uiThemeColor(12); }
+inline uint32_t uiOk()         { return uiThemeColor(13); }
+inline uint32_t uiWarn()       { return uiThemeColor(14); }
+inline uint32_t uiWarnText()   { return uiThemeColor(15); }
+inline uint32_t uiCrit()       { return uiThemeColor(16); }
+inline uint32_t uiCritText()   { return uiThemeColor(17); }
+inline uint32_t uiLampOff()    { return uiThemeColor(22); }
+#else
+inline constexpr uint32_t uiBg()         { return UI_BG_DAY;     }
+inline constexpr uint32_t uiBgGrad()     { return UI_BG_GRAD;    }
+inline constexpr uint32_t uiCard()       { return UI_CARD;       }
+inline constexpr uint32_t uiCardLow()    { return UI_CARD_LOW;   }
+inline constexpr uint32_t uiPanel()      { return UI_PANEL;      }
+inline constexpr uint32_t uiLine()       { return UI_LINE;       }
+inline constexpr uint32_t uiLineSoft()   { return UI_LINE_SOFT;  }
+inline constexpr uint32_t uiText()       { return UI_TEXT;       }
+inline constexpr uint32_t uiTextDim()    { return UI_TEXT_DIM;   }
+inline constexpr uint32_t uiMuted()      { return UI_MUTED;      }
+inline constexpr uint32_t uiDim()        { return UI_DIM;        }
+inline constexpr uint32_t uiAccent()     { return UI_ACCENT;     }
+inline constexpr uint32_t uiAccentAlt()  { return UI_ACCENT_ALT; }
+inline constexpr uint32_t uiOk()         { return UI_OK;         }
+inline constexpr uint32_t uiWarn()       { return UI_WARN;       }
+inline constexpr uint32_t uiWarnText()   { return 0x080A0D;      }
+inline constexpr uint32_t uiCrit()       { return UI_CRIT;       }
+inline constexpr uint32_t uiCritText()   { return 0xFFFFFF;      }
+inline constexpr uint32_t uiLampOff()    { return UI_LAMP_OFF;   }
+inline constexpr uint8_t  uiThemeRadius()  { return 12; }
+inline constexpr uint8_t  uiThemeBorderW() { return 1;  }
+inline constexpr bool     uiThemeFlat()    { return false; }
+inline const lv_font_t   *uiThemeFont(int px, bool = false) {
+    if (px >= 44) return &lv_font_montserrat_48;
+    if (px >= 36) return &lv_font_montserrat_40;
+    if (px >= 30) return &lv_font_montserrat_32;
+    if (px >= 26) return &lv_font_montserrat_28;
+    if (px >= 22) return &lv_font_montserrat_24;
+    if (px >= 18) return &lv_font_montserrat_20;
+    if (px >= 15) return &lv_font_montserrat_16;
+    if (px >= 13) return &lv_font_montserrat_14;
+    return &lv_font_montserrat_12;
+}
+#endif
+#endif /* __cplusplus */

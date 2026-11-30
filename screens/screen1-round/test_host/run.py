@@ -37,12 +37,13 @@ LIBDEPS = glob.glob(os.path.join(ROOT, ".pio", "libdeps", "*"))
 LVGL = next((p for d in LIBDEPS for p in [os.path.join(d, "lvgl")] if os.path.isdir(p)), None)
 AJSON = next((p for d in LIBDEPS for p in [os.path.join(d, "ArduinoJson", "src")] if os.path.isdir(p)), None)
 
-SOURCES = [os.path.join(ROOT, "src", *p.split("/")) for p in (
-    "ui/UIBuilder.cpp", "ui/Telltales.cpp", "ui/PerfTimer.cpp", "ui/DriveViews.cpp", "ui/AutoScreen.cpp",
-    "telemetry/TelemetryStore.cpp",
-    "config/ConfigManager.cpp")]
+SOURCES = sorted(glob.glob(os.path.join(ROOT, "src", "ui", "*.cpp"))) + [
+    os.path.join(ROOT, "src", "telemetry", "TelemetryStore.cpp"),
+    os.path.join(ROOT, "src", "config", "ConfigManager.cpp"),
+]
 SOURCES += sorted(glob.glob(os.path.join(HERE, "host", "*.cpp")))
 SOURCES += sorted(glob.glob(os.path.join(HERE, "tests", "*.cpp")))
+C_SOURCES = sorted(glob.glob(os.path.join(ROOT, "src", "ui", "*.c")))
 
 COMMON = [
     "-DLV_CONF_INCLUDE_SIMPLE", "-DLV_ASSERT_HANDLER=abort();",
@@ -181,6 +182,11 @@ def build():
     compile_all(lv_jobs, env)
 
     objs, jobs = [], []
+    for src in C_SOURCES:
+        obj = os.path.join(BUILD, os.path.splitext(os.path.basename(src))[0] + ".o")
+        objs.append(obj)
+        if not os.path.exists(obj) or os.path.getmtime(obj) < os.path.getmtime(src):
+            jobs.append((gcc, CFLAGS + ["-I" + os.path.join(ROOT, "src", "ui")], src, obj))
     for src in SOURCES:
         obj = os.path.join(BUILD, os.path.splitext(os.path.basename(src))[0] + ".o")
         objs.append(obj)

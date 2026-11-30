@@ -29,7 +29,13 @@
     "button_discovery": true,
 
     "day_bg": "#101418",
-    "night_bg": "#000000"
+    "night_bg": "#000000",
+
+    "theme_day": "race",
+    "theme_night": "night",
+    "units_speed": "kmh",
+    "units_temp": "c",
+    "units_pressure": "bar"
   },
 
   "_doc_network": "NETWORK — read once at boot, so a reboot is needed to apply. wifi_channel MUST match the master exactly: a mismatch produces silence rather than an error. Leave master_mac empty to accept any master; set it when more than one is in range. THIS DISPLAY AND THE ROUND ONE CAN RUN TOGETHER off a single master — ESP-NOW broadcasts reach every listener on the channel, so both simply receive the same frames.",
@@ -91,6 +97,33 @@
           "decimals": 2, "min": -1, "max": 2, "color": "#00E5FF" },
         { "metric_id": "0x015C", "label": "OIL", "units": "°C",
           "decimals": 0, "min": 0, "max": 160, "color": "#FF9E00" }
+      ]
+    },
+    {
+      "_doc": "SCREEN 2B — RACE DASH. AiM / MoTeC digital motorsport cluster: 15-LED shift-light bar across the top, horizontal RPM ribbon, 96px hero readout, CVT/gear box with paddle sub-gear (M1..M6), sub-hero readout, and 8 flat digital tiles down the flanks.",
+      "id": "race_dash",
+      "type": "race_dash",
+      "label": "RACE DASH",
+      "shift_bar": { "segments": 15, "start": 3500, "rpm": 6000, "redline": 6500, "flash_hz": 8, "style": "leds" },
+      "rpm_strip": { "metric_id": "0x010C", "min": 0, "max": 7000, "redline": 6500, "tick_label_div": 1000, "units": "(x1000)" },
+      "hero": { "metric_id": "0x010D", "units": "km/h", "max": 260, "value_font": 96 },
+      "gear": { "metric_id": "0x1005", "label": "CVT" },
+      "sub_hero": { "metric_id": "0x010C", "units": "RPM" }
+    },
+    {
+      "_doc": "SCREEN 2C — CANVAS. Free-form custom page built from 0: place tiles, hero numbers, custom text banners, bars, arcs, gear badges, and shift LEDs anywhere on the 480x272 screen with optional entrance animations.",
+      "id": "subaru_custom",
+      "type": "canvas",
+      "label": "SUBARU BM CVT",
+      "items": [
+        { "kind": "shift", "metric_id": "0x010C", "x": 12, "y": 36, "w": 456, "h": 16, "min": 3500, "max": 6000 },
+        { "kind": "readout", "metric_id": "0x010D", "label": "SPEED", "units": "km/h", "x": 164, "y": 58, "w": 152, "h": 106, "value_font": 64, "anim": "fade" },
+        { "kind": "gear", "metric_id": "0x1005", "label": "CVT", "x": 192, "y": 170, "w": 96, "h": 46, "value_font": 36, "anim": "slide_up" },
+        { "kind": "tile", "metric_id": "0x1011", "label": "CVTF TEMP", "units": "°C", "x": 12, "y": 60, "w": 144, "h": 76, "value_font": 32, "anim": "slide_in" },
+        { "kind": "tile", "metric_id": "0x0105", "label": "COOLANT", "units": "°C", "x": 12, "y": 144, "w": 144, "h": 76, "value_font": 32, "anim": "slide_in" },
+        { "kind": "tile", "metric_id": "0x015C", "label": "OIL TEMP", "units": "°C", "x": 324, "y": 60, "w": 144, "h": 76, "value_font": 32, "anim": "slide_in" },
+        { "kind": "bar", "metric_id": "0x0111", "label": "THROTTLE", "units": "%", "min": 0, "max": 100, "x": 324, "y": 144, "w": 144, "h": 76, "value_font": 24, "anim": "slide_in" },
+        { "kind": "text", "label": "LEGACY B4 2.0 EJ204  •  LINEARTRONIC", "x": 116, "y": 228, "w": 260, "h": 20, "value_font": 14 }
       ]
     },
 

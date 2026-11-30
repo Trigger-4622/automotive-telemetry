@@ -405,6 +405,18 @@ const SETTINGS=[
  {sec:'display',k:'global.swipe_anim_ms',t:'Changing screen takes (ms)',kind:'num',def:180,a:'min="0" step="10"'},
  {sec:'display',k:'global.day_bg',t:'Day background',kind:'color',def:'#101418'},
  {sec:'display',k:'global.night_bg',t:'Night background',kind:'color',def:'#000000'},
+ {sec:'display',only:'cluster',k:'global.theme_day',t:'Day theme',kind:'select',def:'race',after:()=>draw(),
+  opts:[['race','Race (Black / White / Red)'],['subaru_blue','Subaru WR Blue'],['motec','MoTeC Classic'],
+        ['daylight','Daylight (High-Sun Light)'],['night','Night (Low-Glare Amber)'],['oem_cyan','Reference Cyan']]},
+ {sec:'display',only:'cluster',k:'global.theme_night',t:'Night theme (bus lights on)',kind:'select',def:'night',
+  opts:[['night','Night (Low-Glare Amber)'],['race','Race (Black / White / Red)'],['subaru_blue','Subaru WR Blue'],
+        ['motec','MoTeC Classic'],['oem_cyan','Reference Cyan'],['daylight','Daylight (High-Sun Light)']]},
+ {sec:'display',only:'cluster',k:'global.units_speed',t:'Speed &amp; distance units',kind:'select',def:'kmh',after:()=>draw(),
+  opts:[['kmh','km/h & km'],['mph','mph & miles']]},
+ {sec:'display',only:'cluster',k:'global.units_temp',t:'Temperature units',kind:'select',def:'c',after:()=>draw(),
+  opts:[['c','Celsius (°C)'],['f','Fahrenheit (°F)']]},
+ {sec:'display',only:'cluster',k:'global.units_pressure',t:'Pressure units',kind:'select',def:'bar',after:()=>draw(),
+  opts:[['bar','bar'],['psi','psi'],['kpa','kPa']]},
  {sec:'display',k:'global.brightness_day',t:'Backlight by day',kind:'level',def:100},
  {sec:'display',k:'global.brightness_night',t:'Backlight at night',kind:'level',def:B(27,31),
   hint:'A slider shows its level on the display as it moves; Save keeps it. Night is when the master says the lights are on - or a swipe up on the display forces day or night.'},
@@ -455,6 +467,41 @@ const NUMERALS=[['major_tick_every','Numeral every','num',''],['tick_label_div',
 const FACE=B([],[['dial_face','Carbon dial face','check',true]]);
 /* A list: k is its key in the screen, at most max items, add is a new one. */
 const TYPES_ALL={
+ race_dash:{only:'cluster',t:'Race Dash - shift LEDs, RPM strip, hero & 8 tiles',title:1,parts:[
+  {k:'shift_bar',t:'Top shift-light bar',x:[['enabled','Show shift-light bar','check',true],
+   ['metric_id','RPM metric','metric','0x010C'],['segments','LED count (5-24)','num',15,'min="5" max="24"'],
+   ['start','Start lighting at (rpm)','num',3500],['rpm','Flash shift at (rpm)','num',6000],
+   ['redline','Red zone from (rpm)','num',6500],['flash_hz','Shift flash rate (Hz)','num',8,'min="0" max="20"'],
+   ['style','LED pattern','select','leds',[['leds','left → right LEDs'],['mirror','outside → centre (F1/GT)'],['blocks','wide blocks']]]]},
+  {k:'rpm_strip',t:'Horizontal RPM ribbon',x:[['enabled','Show RPM ribbon','check',true],
+   ['metric_id','Metric','metric','0x010C'],['min','Min','num',0],['max','Max','num',7000],
+   ['redline','Redline','num',6500],['tick_label_div','Numeral ÷','num',1000],
+   ['units','Scale caption','text','(x1000)'],colorF('Fill colour','#F4F6F9')]},
+  {k:'hero',t:'Centre hero readout',f:GAUGE,thr:1,x:[['value_font','Digit size (px)','num',96,'min="32" max="96"'],
+   colorF('Colour','#F4F6F9')]},
+  {k:'gear',t:'Gear / CVT badge',x:[['enabled','Show gear badge','check',true],
+   ['metric_id','Gear metric','metric','0x1005'],['label','Caption','text','CVT'],colorF('Colour','#FF2A1A')]},
+  {k:'sub_hero',t:'Sub-hero readout',f:READOUT,thr:1,x:[['enabled','Show sub-hero','check',true],
+   colorF('Colour','#B8C0CC')]},
+  {k:'left',t:'Left tile',max:4,min:0,f:GAUGE,thr:1,x:[['bar','Mini bar at bottom','check',false],colorF('Colour','#F4F6F9')],
+   add:{metric_id:'0x0105',label:'COOLANT',units:'°C',decimals:0,min:40,max:130}},
+  {k:'right',t:'Right tile',max:4,min:0,f:GAUGE,thr:1,x:[['bar','Mini bar at bottom','check',false],colorF('Colour','#F4F6F9')],
+   add:{metric_id:'0x1011',label:'CVTF',units:'°C',decimals:0,min:20,max:135}}],
+  hint:'AiM / MoTeC digital motorsport cluster. Every tile, label, unit, hero metric and shift threshold is configurable; tap any tile on the display to cycle LIVE / MAX / MIN.'},
+ canvas:{only:'cluster',t:'Custom Canvas - build any page from 0',title:1,
+  list:{k:'items',t:'Widget',max:16,min:1,f:GAUGE,thr:1,
+   x:[['kind','Widget type','select','tile',[['tile','Value tile'],['readout','Frameless hero number'],
+       ['bar','Horizontal bar card'],['arc','Arc gauge'],['gear','Gear / CVT badge'],
+       ['shift','LED shift-light strip'],['text','Static text / banner']]],
+      ['x','X (0-472)','num',12,'min="0" max="472"'],['y','Y (0-264)','num',38,'min="0" max="264"'],
+      ['w','Width','num',144,'min="16" max="480"'],['h','Height','num',64,'min="12" max="272"'],
+      ['value_font','Font size (px)','num',32,'min="14" max="96"'],
+      ['anim','Entrance animation','select','none',[['none','none'],['fade','fade in'],
+       ['slide_up','slide up'],['slide_in','slide in from side']]],
+      colorF('Colour','#F4F6F9')],
+   add:{kind:'tile',metric_id:'0x0105',label:'COOLANT',units:'°C',decimals:0,min:40,max:130,
+        x:16,y:44,w:144,h:68,value_font:32,anim:'none'}},
+  hint:'Create your own page from 0: place up to 16 tiles, hero numbers, custom static text labels, bars, arcs, gear badges or shift LEDs anywhere on the 480×272 screen. Drag widgets right on the Live Preview!'},
  dash:{t:'Dash - a small instrument cluster',dash:1},
  cluster:{only:'cluster',t:'Cluster - dial, big readout, side values',parts:[
   {k:'dial',t:'Dial (needle)',f:GAUGE,thr:1,
@@ -486,20 +533,20 @@ const TYPES_ALL={
           series:{k:'series',t:'Trace',max:4,min:0,drop:1,f:READOUT,thr:1,
            x:[['color','Trace colour','color',(o,i)=>['#00E5FF','#00E5FF','#69F0AE','#40C4FF'][i%4]]],
            add:{metric_id:'0x0104',label:'NEW',units:'%',decimals:0,color:'#69F0AE'}}}),
- gmeter:{t:'G-meter',legend:'Dial',x:[['max_g','Rim (g)','num',1,'min="0.1" step="0.1"']],
+ gmeter:{t:'G-meter',title:B(0,1),legend:'Dial',x:[['max_g','Rim (g)','num',1,'min="0.1" step="0.1"']],
   hint:'A dot for the car\'s acceleration: up speeding up, down braking, left in a left-hand bend; the inner ring is half the rim. Lateral and longitudinal G come from the master: taught from the stability unit\'s frame (its Signals tab, <b>A corner or a hard stop</b>), or worked out from the speed and the yaw rate.'},
- park:{t:'Parking - the steering wheel',legend:'Wheel',x:[['metric_id','Steering angle','metric','0x1006'],
+ park:{t:'Parking - the steering wheel',title:B(0,1),legend:'Wheel',x:[['metric_id','Steering angle','metric','0x1006'],
   ['steer_max','Full lock, either way (°)','num',540,'min="90" max="1080"'],
   ['straight_deg','STRAIGHT within (°)','num',10,'min="0" max="90"'],
   ['view','Show','select','wheel',[['wheel','the steering wheel'],['path','the car from above, with its path']]],
   ['steer_ratio','Steering ratio (for the path)','num',15,'min="5" max="40" step="0.1"'],
   ['wheelbase_mm','Wheelbase (mm, for the path)','num',2750,'min="1500" max="4000"']],
   hint:'The steering wheel as it is turned, an arc from straight ahead to full lock either way, and <b>STRAIGHT</b> in green when the wheels are. The angle is the master\'s steering angle (0x1006, positive to the left), taught or mapped on its Signals tab. To have it come up in reverse, give it the condition <b>Gear is R</b> under <b>Show this screen by itself</b>.'},
- car:{t:'Car from above',legend:'Car',x:[['path','Draw the path it is about to take','check',true],
+ car:{t:'Car from above',title:B(0,1),legend:'Car',x:[['path','Draw the path it is about to take','check',true],
   ['steer_ratio','Steering ratio','num',15,'min="5" max="40" step="0.1"'],
   ['wheelbase_mm','Wheelbase (mm)','num',2750,'min="1500" max="4000"']],
   hint:'The car seen from above: the doors swung out in amber when open, boot and bonnet, the indicators at the corners, the headlights, the front wheels turned by the steering and the path the corners will take - ahead in a drive gear, back in reverse (the steering ratio and wheelbase set its curve; the Legacy BM\'s by default). The doors come from the master\'s single-door signals (0x1210-0x1213), or from "a door is open" (0x1204) where those are not taught.'},
- perf:{t:'Performance timers',
+ perf:{t:'Performance timers',title:B(0,1),
   hint:'0-100 km/h, 80-120 km/h and the quarter mile, timed on this display from the master\'s speed (and RPM). Stand still for half a second to arm a standing start; 80-120 times itself whenever the speed passes 80 on the way up. The best times last until the display is switched off.'},
  diag:{t:'Diagnostics',
   hint:'The link, memory and a live GPIO scan: hold the side button and the pin that reads <b>L</b> is the one to set as the side button on the Settings tab.'+
@@ -648,24 +695,28 @@ async function boot(){
     // Saving this would replace every screen on the display: saveLayout asks.
     demoLayout=true;
     $('#devStatus').textContent='offline (demo layout)';
-    layout={version:1,global:{},screens:[{id:'demo',type:'arc_gauge',
-      metric_id:'0x010C',label:'RPM',units:'rpm',decimals:0,min:0,max:8000,
-      arc:{start_angle:135,end_angle:45,color:'#00E5FF'}}]};
+    layout={version:1,global:{},screens:[BOARD==='cluster'
+      ?{id:'race_dash',type:'race_dash',label:'RACE DASH'}
+      :{id:'demo',type:'arc_gauge',metric_id:'0x010C',label:'RPM',units:'rpm',decimals:0,
+        min:0,max:8000,arc:{start_angle:135,end_angle:45,color:'#00E5FF'}}]};
   }
   if(!Array.isArray(layout.screens))layout.screens=[];
   cleanLayout(layout);
+  if(BOARD==='cluster'&&layout.screens[0])normalizeScreenObj(layout.screens[0]);
+  if(!demoLayout&&typeof loadDeviceThemes==='function')await loadDeviceThemes();
   renderAll();
   if(!demoLayout)loadAssets(true);
 }
 function renderAll(){renderList();renderEditor();draw();renderTab();}
 
 /* ─────────────────────────────── tabs ──────────────────────────────────── */
-const TABS=['screens','lamps','watchdog','settings','device'];
+const TABS=BOARD==='cluster'?['screens','themes','lamps','watchdog','settings','device']
+                            :['screens','lamps','watchdog','settings','device'];
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>showTab(b.dataset.tab));
 function showTab(t){
   curTab=t;
   document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('active',x.dataset.tab===t));
-  TABS.forEach(n=>$('#tab-'+n).hidden=(n!==t));
+  TABS.forEach(n=>{const s=$('#tab-'+n);if(s)s.hidden=(n!==t);});
   stopPoll();
   renderTab();
   if(t==='device'){loadAssets();poll();}
@@ -673,6 +724,7 @@ function showTab(t){
 }
 /* What the open tab shows of the layout, drawn again. */
 function renderTab(){
+  if(curTab==='themes'&&typeof renderThemes==='function')renderThemes();
   if(curTab==='lamps'){renderSet('lamps');renderWarnings();}
   if(curTab==='watchdog'){renderSet('watchdog');renderWatchdog();}
   if(curTab==='settings')['display','alerts','network','button','panel'].forEach(renderSet);
@@ -954,9 +1006,8 @@ function setVal(path,el){
 }
 /* Give a freshly switched screen what its type reads, so the editor and the
    preview have something to work with at once. */
-function normalizeType(){
-  const s=scr();
-  cellSel=0;partSel='';
+function normalizeScreenObj(s){
+  if(!s)return;
   if(s.type==='dash')dashDefaults(s);
   if((s.type==='quad'||s.type==='split')&&!Array.isArray(s.cells))
     s.cells=[{metric_id:'0x0142',label:'BATT',units:'V',decimals:1}];
@@ -969,6 +1020,38 @@ function normalizeType(){
       decimals:0,color:'#E0F2F7'};
     if(!Array.isArray(s.side))s.side=[];
   }
+  if(s.type==='race_dash'){
+    if(!s.shift_bar||typeof s.shift_bar!=='object')s.shift_bar={enabled:true,metric_id:'0x010C',segments:15,
+      start:3500,rpm:6000,redline:6500,flash_hz:8,style:'leds'};
+    if(!s.rpm_strip||typeof s.rpm_strip!=='object')s.rpm_strip={enabled:true,metric_id:'0x010C',min:0,max:7000,
+      redline:6500,tick_label_div:1000,units:'(x1000)'};
+    if(!s.hero||typeof s.hero!=='object')s.hero={metric_id:'0x010D',units:'km/h',decimals:0,min:0,max:260,value_font:96};
+    if(!s.gear||typeof s.gear!=='object')s.gear={enabled:true,metric_id:'0x1005',label:'CVT'};
+    if(!s.sub_hero||typeof s.sub_hero!=='object')s.sub_hero={enabled:true,metric_id:'0x010C',units:'RPM',decimals:0};
+    if(!Array.isArray(s.left))s.left=[
+      {metric_id:'0x0105',label:'COOLANT',units:'°C',decimals:0,min:40,max:130},
+      {metric_id:'0x010F',label:'IAT',units:'°C',decimals:0,min:-20,max:90},
+      {metric_id:'0x010E',label:'TIMING',units:'°',decimals:1,min:-10,max:55},
+      {metric_id:'0x0111',label:'THROTTLE',units:'%',decimals:0,min:0,max:100,bar:true}];
+    if(!Array.isArray(s.right))s.right=[
+      {metric_id:'0x1011',label:'CVTF',units:'°C',decimals:0,min:20,max:135},
+      {metric_id:'0x015C',label:'OIL TEMP',units:'°C',decimals:0,min:40,max:150},
+      {metric_id:'0x0104',label:'LOAD',units:'%',decimals:0,min:0,max:100,bar:true},
+      {metric_id:'0x0110',label:'MAF',units:'g/s',decimals:1,min:0,max:180}];
+  }
+  if(s.type==='canvas'&&!Array.isArray(s.items)){
+    s.items=[
+      {kind:'shift',metric_id:'0x010C',x:12,y:36,w:456,h:16,min:3500,max:6000},
+      {kind:'readout',metric_id:'0x010D',label:'SPEED',units:'km/h',decimals:0,min:0,max:260,x:164,y:58,w:152,h:106,value_font:64,anim:'fade'},
+      {kind:'gear',metric_id:'0x1005',label:'CVT',x:192,y:170,w:96,h:46,value_font:36,anim:'slide_up'},
+      {kind:'tile',metric_id:'0x0105',label:'COOLANT',units:'°C',decimals:0,min:40,max:130,x:12,y:64,w:144,h:72,value_font:32,anim:'slide_in'},
+      {kind:'tile',metric_id:'0x1011',label:'CVTF',units:'°C',decimals:0,min:20,max:135,x:324,y:64,w:144,h:72,value_font:32,anim:'slide_in'}
+    ];
+  }
+}
+function normalizeType(){
+  cellSel=0;partSel='';
+  normalizeScreenObj(scr());
 }
 /* Resolve a dotted path inside the selected screen to {parent, key},
    creating intermediate objects/arrays as needed. */
@@ -1158,9 +1241,9 @@ function bgHtml(s){
       A gradient instead of the plain background</label>`;
   if(g)h+=`<div class="grid2">${f('bg_grad.from')}${f('bg_grad.to')}</div>`;
   for(const f of BEZEL)h+=fieldHtml('',f.concat([bezelDefault(s.type)]));
-  return h+`<p class="hint">A gradient costs nothing and a texture little. An image file is read
-    from flash on every repaint, which slows a screen with a moving needle; upload them on the
-    <b>Device</b> tab.</p></fieldset>`;
+  return h+`<p class="hint">A gradient costs nothing and a texture little. ${
+    BOARD==='cluster'?'Background <code>.bin</code> images are cached in the 8 MB Octal PSRAM for zero-lag repaints; upload them on the <b>Device</b> tab.'
+                     :'An image file is read from flash on every repaint, which slows a screen with a moving needle; upload them on the <b>Device</b> tab.'}</p></fieldset>`;
 }
 function gradToggle(on){
   const s=scr();
@@ -1255,7 +1338,7 @@ function condDel(k,i){
 function condWhat(k,i,v){scr()[k][i]=v==='gear'?{gear:'R'}:{metric_id:v,op:'>',value:0};renderEditor();}
 function telltaleFieldForScreen(s){
   if(s.type==='dash')return '';
-  const def=!(BOARD==='cluster'&&s.type==='diag');
+  const def=!(BOARD==='cluster'&&(s.type==='diag'||s.type==='race_dash'));
   return `<fieldset><legend>Warning lamps on this screen</legend>
     <label class="f"><input type="checkbox" ${(s.show_telltales??def)?'checked':''}
       onchange="setVal('show_telltales',this)">
@@ -1448,16 +1531,24 @@ async function poll(tok){
 async function pollDevice(){
   try{
     const info=await (await req('/api/info',{},4000)).json();
-    $('#infoTable tbody').innerHTML=Object.entries({
+    const rows={
       'Firmware':info.firmware,'Protocol':'v'+info.proto,
       'ESP-NOW channel':info.channel,
-      'Free heap':(info.heap_free/1024).toFixed(0)+' KB',
+      'Free heap (SRAM)':(info.heap_free/1024).toFixed(0)+' KB'
+    };
+    if(info.psram_total)rows['Octal PSRAM']=((info.psram_total-info.psram_free)/1024).toFixed(0)+
+      ' / '+(info.psram_total/1024).toFixed(0)+' KB ('+(info.psram_free/1024).toFixed(0)+' KB free)';
+    if(info.psram_asset_cache!==undefined)rows['PSRAM asset cache']=(info.psram_asset_cache/1024).toFixed(0)+' KB';
+    if(info.theme)rows['Active theme']=info.theme;
+    Object.assign(rows,{
       'Filesystem':(info.fs_used/1024).toFixed(0)+' / '+
                    (info.fs_total/1024).toFixed(0)+' KB',
       'Uptime':info.uptime_s+' s',
       'Display memory (LVGL)':info.lvgl_total?(info.lvgl_used/1024).toFixed(1)+' / '+
                    (info.lvgl_total/1024).toFixed(0)+' KB':'—'
-    }).map(([k,v])=>`<tr><th>${k}</th><td>${esc(v)}</td></tr>`).join('');
+    });
+    $('#infoTable tbody').innerHTML=Object.entries(rows)
+      .map(([k,v])=>`<tr><th>${k}</th><td>${esc(v)}</td></tr>`).join('');
     const live=await (await req('/api/live',{},4000)).json();
     $('#liveTable tbody').innerHTML=(live.metrics||[]).map(m=>{
       const fl=[m.flags&1?'V':'',m.flags&2?'W':'',m.flags&4?'C':'',

@@ -33,7 +33,8 @@ struct GMeterView {
  * @brief Build the G-meter in @p parent (w x h px).
  * @param maxG The rim, in g (the inner ring is half of it).
  */
-void gmeterBuild(GMeterView &v, lv_obj_t *parent, int w, int h, float maxG);
+void gmeterBuild(GMeterView &v, lv_obj_t *parent, int w, int h, float maxG,
+                 const char *title = nullptr);
 /**
  * @brief Move the dot. ISO 8855 signs, as the master sends them: lateral G
  *        positive turning left, longitudinal positive speeding up. The dot
@@ -48,6 +49,7 @@ struct PerfView {
     lv_obj_t *status = nullptr;
     lv_obj_t *val[PerfTimer::RUNS] = {}, *best[PerfTimer::RUNS] = {};
     lv_obj_t *trap = nullptr;          /**< The quarter mile's speed at the line. */
+    bool      mph  = false;            /**< Convert trap speed to mph on display. */
     char      lastTrap[20] = "";
     char      lastStatus[28] = "";
     uint32_t  lastStatusColor = 0;
@@ -56,7 +58,7 @@ struct PerfView {
 };
 
 /** @brief Build the timers in @p parent (w x h px). */
-void perfBuild(PerfView &v, lv_obj_t *parent, int w, int h);
+void perfBuild(PerfView &v, lv_obj_t *parent, int w, int h, const char *title = nullptr);
 /**
  * @param p          The timers.
  * @param masterNow  The master's clock now (for a run in progress).
@@ -146,7 +148,8 @@ struct CarScreenView {
     uint32_t  lastStatusRgb = 0;
     uint8_t   lastFontSmall = 2;
 };
-void carScreenBuild(CarScreenView &v, lv_obj_t *parent, int w, int h, const CarGeom &g);
+void carScreenBuild(CarScreenView &v, lv_obj_t *parent, int w, int h, const CarGeom &g,
+                    const char *title = nullptr);
 void carScreenUpdate(CarScreenView &v, const CarState &s);
 
 /** @brief The parking screen's widgets and what they show now. */
@@ -177,7 +180,8 @@ struct ParkView {
  * @param steerMax Full lock either way [deg] (the arc's ends).
  */
 void parkBuild(ParkView &v, lv_obj_t *parent, int w, int h, float steerMax, float straightDeg,
-               bool pathView = false, const CarGeom &g = CarGeom());
+               bool pathView = false, const CarGeom &g = CarGeom(),
+               const char *title = nullptr);
 /**
  * @brief Turn the wheel. ISO 8855 signs, as the master sends the angle:
  *        positive is to the left (the wheel turns anticlockwise).
