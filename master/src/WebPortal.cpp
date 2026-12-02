@@ -802,7 +802,9 @@ function renderHome(){
   '<p class="empty">No values yet.</p>'}
 function renderLearn(){
  const d=L,learned=d.learn.filter(x=>x.st===4).length,todo=d.learn.filter(x=>x.st>=1&&x.st<=3).length;
- $('#lSub').textContent=d.silent?'needs requests turned on':`${learned} listening · ${todo} in progress · ${d.learn_f} fields, ${d.learn_b} bits watched`;
+ const ld=d.learn_load||{};
+ $('#lSub').textContent=d.silent?'needs requests turned on':`${learned} listening · ${todo} in progress · ${d.learn_f} fields, ${d.learn_b} bits watched`+
+  (ld.busy!==undefined?` · learner busy ${ld.busy} %`+(ld.dropped?`, ${ld.dropped} readings dropped`:''):'');
  const order=[2,3,1,5,4,0],all=$('#lAll').checked;
  const rows=d.learn.filter(x=>all||x.st!==0).sort((a,b)=>order.indexOf(a.st)-order.indexOf(b.st)||b.fit-a.fit);
  $('#lTab').innerHTML=rows.map(x=>{
@@ -2070,8 +2072,14 @@ async function fwInfo(){
    (d.allowed?'':` · updates refused now: ${esc(d.why)}`)+
    (d.mem?'<br>Memory: '+(d.mem.ps_size?`<b>PSRAM ${(d.mem.ps_size/1048576).toFixed(1)} MB</b> (${(d.mem.ps_free/1048576).toFixed(1)} MB free`+
      `${d.mem.learner_ps?', the learner\'s tables there':''})`:'<b>no PSRAM</b> on this module - everything in the internal memory, as before')+
-     ` · internal ${Math.round(d.mem.int_free/1024)} KB free, lowest ${Math.round(d.mem.int_min/1024)} KB`:'');
+     ` · internal ${Math.round(d.mem.int_free/1024)} KB free, lowest ${Math.round(d.mem.int_min/1024)} KB`:'')+
+   (d.crash?`<br>Last crash, kept in the flash: in task <b>${esc(d.crash.task||'?')}</b> at ${esc(d.crash.pc)}, `+
+     `${d.crash.this?'this firmware':'an earlier firmware (build '+esc(d.crash.build.slice(0,8))+')'} · backtrace ${esc(d.crash.bt.join(' '))}`+
+     `${d.crash.cut?' (cut short)':''} <button class="b s" onclick="crashForget()">Forget it</button>`:'');
   return d}catch(e){return null}}
+async function crashForget(){
+ if(!confirm('Erase the kept crash? The next crash is kept again.'))return;
+ try{await req('/api/crash/forget',{method:'POST'},8000);toast('Forgotten');fwInfo()}catch(e){toast(e.message)}}
 async function fwUpload(){
  const f=$('#fwFile').files[0],say=m=>$('#fwSay').textContent=m;
  if(!f){toast('Choose the firmware .bin first');return}
@@ -2391,6 +2399,13 @@ void WebPortal::setupRoutes() {
             ps["block"]   = ms.psBlock;
             ps["learner"] = learnerInPsram();
         }
+        // What the learner costs its core, and the readings it could not take.
+        LearnerLoad ll;
+        learnerLoad(ll);
+        JsonObject lo = doc["learn_load"].to<JsonObject>();
+        lo["busy"]    = ll.busyPct;
+        lo["dropped"] = ll.dropped;
+        lo["rests"]   = ll.rests;
         // The least stack any CAN-side task has had left: an overflow is a
         // panic, and a panic restarts the master mid-drive.
         doc["stack"]      = st.stackMinFree;
@@ -3113,7 +3128,36 @@ void WebPortal::setupRoutes() {
         mo["ps_size"]    = ms.psTotal;
         mo["ps_free"]    = ms.psFree;
         mo["learner_ps"] = learnerInPsram();
+        // The last crash ESP-IDF kept in flash (FwUpdate.h): which task, where.
+        CrashInfo ci;
+        fwCrash(ci);
+        if (ci.have) {
+            JsonObject c = d["crash"].to<JsonObject>();
+            char hex[11];
+            c["task"]  = (const char *)ci.task;
+            snprintf(hex, sizeof hex, "0x%08x", (unsigned)ci.pc);
+            c["pc"]    = (const char *)hex;
+            JsonArray bt = c["bt"].to<JsonArray>();
+            for (uint8_t i = 0; i < ci.depth; i++) {
+                snprintf(hex, sizeof hex, "0x%08x", (unsigned)ci.bt[i]);
+                bt.add((const char *)hex);
+            }
+            c["cut"]   = ci.corrupted;
+            c["build"] = (const char *)ci.build;
+            c["this"]  = !strcmp(ci.build, fs.build);
+        }
         sendJson(d);
+    });
+    // Forget the kept crash: erases the core dump partition. Not while moving.
+    s_server.on("/api/crash/forget", HTTP_POST, []() {
+        char why[64] = "";
+        if (!fwCrashForget(why, sizeof why)) {
+            JsonDocument d(memJson());
+            d["error"] = (const char *)why;
+            sendJson(d, 409);
+            return;
+        }
+        sendOk();
     });
     static bool s_updOk = false;
     static char s_updWhy[96] = "";

@@ -71,3 +71,36 @@ struct FwStatus {
     const char *mark;        /**< FW_MARK, the text every master image has.  */
 };
 void fwStatus(FwStatus &out);
+
+/**
+ * @name The last crash
+ * A panic, a watchdog or a stack overflow makes ESP-IDF write a core dump to
+ * the `coredump` partition before the restart (CONFIG_ESP_COREDUMP_ENABLE_TO_
+ * FLASH, on in the Arduino core); it stays there through restarts, sleeps and
+ * firmware updates until the next crash takes its place or Forget erases it.
+ * fwCrashRead() takes its summary at boot, before the bus is up - the read
+ * holds the flash cache, and with it the CAN interrupt, off. For a task
+ * watchdog the task named is the one that was running when it fired: the one
+ * that kept the idle task off its core (2026-12-02: a reset of that kind on
+ * the car, 08:47, the engine running).
+ * @{ */
+struct CrashInfo {
+    bool     have;           /**< A core dump is kept.                              */
+    char     task[16];       /**< The task running when it happened.                */
+    uint32_t pc;             /**< Where.                                            */
+    uint32_t bt[16];         /**< Its backtrace (program counters)...               */
+    uint8_t  depth;          /**< ...this deep...                                   */
+    bool     corrupted;      /**< ...and whether it was cut short.                  */
+    char     build[17];      /**< The crashed firmware's build (FwStatus::build).   */
+};
+/** @brief Read the kept core dump's summary (setup(), before the TWAI starts). */
+void fwCrashRead();
+/** @brief What fwCrashRead() found. */
+void fwCrash(CrashInfo &out);
+/**
+ * @brief Erase the kept core dump (the portal's Forget). Refused while
+ *        moving: the 64 KB erase holds the CAN interrupt off.
+ * @return true when nothing is kept any more.
+ */
+bool fwCrashForget(char *why, size_t cap);
+/** @} */

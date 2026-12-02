@@ -36,7 +36,10 @@
 
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
+#include <esp_timer.h>
 #include <math.h>
+
+#include <atomic>
 
 #include "MasterConfig.h"
 #include "MasterPacket.h"
@@ -1341,6 +1344,24 @@ void doUnlearn(uint16_t m) {
 
 /* ─────────────────────────────────── task ──────────────────────────────── */
 
+/*
+ * What the learner costs its core. With PSRAM every value the pollers offer
+ * has a slot and each reading is compared with up to 400 fields, every one of
+ * them a stride through 1.9 MB of PSRAM; that load was never measured on the
+ * board. The task waits only when no reading is queued, so a learner that
+ * cannot keep up never waits - and core 0's idle task, which must run at
+ * least every 5 s, does not get the core: the task watchdog restarts the
+ * master (the car, 2026-12-02 08:47, the engine running; learner_rests).
+ */
+std::atomic<uint32_t> s_dropped{0};   /**< Readings the queue had no room for.        */
+std::atomic<uint32_t> s_rests{0};     /**< Ticks given back with readings waiting.    */
+std::atomic<uint8_t>  s_busyPct{0};   /**< Share of the last window spent in a pass.  */
+uint32_t s_winMs = 0;                 /**< That window's start...                     */
+uint64_t s_winBusyUs = 0;             /**< ...and the time spent working in it.       */
+constexpr uint32_t LOAD_WIN_MS = 10000;
+
+void work(const Sample *buf, size_t n, uint32_t &lastDisc, uint32_t &lastEval);
+
 void task(void *) {
     masterWatchStack("learner");
     Sample buf[64];
@@ -1352,31 +1373,51 @@ void task(void *) {
             n = 1;
             while (n < 64 && xQueueReceive(s_q, &buf[n], 0) == pdTRUE) n++;
         }
-        if (s_resetReq) { s_resetReq = false; resetAll(); }
-        Cmd cmd;
-        while (xQueueReceive(s_cmdQ, &cmd, 0) == pdTRUE) {
-            if (cmd.op == CMD_ACCEPT) doAccept(cmd.metric);
-            else                      doUnlearn(cmd.metric);
+        const int64_t t0 = esp_timer_get_time();
+        work(buf, n, lastDisc, lastEval);
+        const uint32_t nowMs = millis();
+        s_winBusyUs += (uint64_t)(esp_timer_get_time() - t0);
+        if (nowMs - s_winMs >= LOAD_WIN_MS) {
+            const uint64_t pct = s_winBusyUs / 10 / (nowMs - s_winMs ? nowMs - s_winMs : 1);
+            s_busyPct = (uint8_t)(pct > 100 ? 100 : pct);
+            s_winMs = nowMs;
+            s_winBusyUs = 0;
         }
-        if (s_exDirty) saveExclusions();
-        if (!Cfg.learnEnabled) continue;
-
-        const uint32_t now = millis();
-        Census cen;
-        if (now - lastDisc >= 2000) { lastDisc = now; discover(cen); swapIn(cen); }
-
-        for (size_t i = 0; i < n; i++) {
-            const uint16_t m = buf[i].metric;
-            const bool bit = isBitMetric(m);
-            int slot = findSlot(bit ? s_br : s_ar, bit ? s_slotsB : s_slotsA, m);
-            if (slot < 0) slot = allocSlot(bit, m, watchMoving(m, bit, buf[i].value));
-            if (slot < 0) continue;                 // all slots busy; next time
-            if (bit) sampleBit(slot, buf[i].value, cen);
-            else     sampleAnalog(slot, buf[i].value, cen);
+        // Readings still waiting: behind. A tick for the rest of core 0 -
+        // the idle task above all - before the next batch.
+        if (uxQueueMessagesWaiting(s_q)) {
+            s_rests++;
+            vTaskDelay(1);
         }
-        if (now - lastEval >= 2000) { lastEval = now; evaluate(); }
-        if (s_exDirty) saveExclusions();
     }
+}
+
+/** One pass: the commands, then @p n readings, discovery and evaluation when due. */
+void work(const Sample *buf, size_t n, uint32_t &lastDisc, uint32_t &lastEval) {
+    if (s_resetReq) { s_resetReq = false; resetAll(); }
+    Cmd cmd;
+    while (xQueueReceive(s_cmdQ, &cmd, 0) == pdTRUE) {
+        if (cmd.op == CMD_ACCEPT) doAccept(cmd.metric);
+        else                      doUnlearn(cmd.metric);
+    }
+    if (s_exDirty) saveExclusions();
+    if (!Cfg.learnEnabled) return;
+
+    const uint32_t now = millis();
+    Census cen;
+    if (now - lastDisc >= 2000) { lastDisc = now; discover(cen); swapIn(cen); }
+
+    for (size_t i = 0; i < n; i++) {
+        const uint16_t m = buf[i].metric;
+        const bool bit = isBitMetric(m);
+        int slot = findSlot(bit ? s_br : s_ar, bit ? s_slotsB : s_slotsA, m);
+        if (slot < 0) slot = allocSlot(bit, m, watchMoving(m, bit, buf[i].value));
+        if (slot < 0) continue;                 // all slots busy; next time
+        if (bit) sampleBit(slot, buf[i].value, cen);
+        else     sampleAnalog(slot, buf[i].value, cen);
+    }
+    if (now - lastEval >= 2000) { lastEval = now; evaluate(); }
+    if (s_exDirty) saveExclusions();
 }
 
 /** Free the tables, from whichever heap they came. */
@@ -1487,7 +1528,7 @@ bool learnerInPsram() { return s_inPsram; }
 void learnerOnRef(uint16_t metric, float value) {
     if (!s_q || !learnable(metric) || alreadyLearned(metric)) return;
     const Sample s = { metric, value };
-    xQueueSend(s_q, &s, 0);     // never block the publisher
+    if (xQueueSend(s_q, &s, 0) != pdTRUE) s_dropped++;     // never block the publisher
 }
 
 size_t learnerStatusRows() { return s_slotsA + s_slotsB + MAX_LEARNED; }
@@ -1544,6 +1585,12 @@ size_t learnerStatus(LearnView *out, size_t max) {
 
 void learnerCounts(uint16_t &fields, uint16_t &bits) {
     fields = (uint16_t)s_nc; bits = (uint16_t)s_nb;
+}
+
+void learnerLoad(LearnerLoad &out) {
+    out.busyPct = s_busyPct;
+    out.dropped = s_dropped;
+    out.rests   = s_rests;
 }
 
 void learnerReset() { s_resetReq = true; }

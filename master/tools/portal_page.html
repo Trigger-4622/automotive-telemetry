@@ -713,7 +713,9 @@ function renderHome(){
   '<p class="empty">No values yet.</p>'}
 function renderLearn(){
  const d=L,learned=d.learn.filter(x=>x.st===4).length,todo=d.learn.filter(x=>x.st>=1&&x.st<=3).length;
- $('#lSub').textContent=d.silent?'needs requests turned on':`${learned} listening · ${todo} in progress · ${d.learn_f} fields, ${d.learn_b} bits watched`;
+ const ld=d.learn_load||{};
+ $('#lSub').textContent=d.silent?'needs requests turned on':`${learned} listening · ${todo} in progress · ${d.learn_f} fields, ${d.learn_b} bits watched`+
+  (ld.busy!==undefined?` · learner busy ${ld.busy} %`+(ld.dropped?`, ${ld.dropped} readings dropped`:''):'');
  const order=[2,3,1,5,4,0],all=$('#lAll').checked;
  const rows=d.learn.filter(x=>all||x.st!==0).sort((a,b)=>order.indexOf(a.st)-order.indexOf(b.st)||b.fit-a.fit);
  $('#lTab').innerHTML=rows.map(x=>{
@@ -1981,8 +1983,14 @@ async function fwInfo(){
    (d.allowed?'':` · updates refused now: ${esc(d.why)}`)+
    (d.mem?'<br>Memory: '+(d.mem.ps_size?`<b>PSRAM ${(d.mem.ps_size/1048576).toFixed(1)} MB</b> (${(d.mem.ps_free/1048576).toFixed(1)} MB free`+
      `${d.mem.learner_ps?', the learner\'s tables there':''})`:'<b>no PSRAM</b> on this module - everything in the internal memory, as before')+
-     ` · internal ${Math.round(d.mem.int_free/1024)} KB free, lowest ${Math.round(d.mem.int_min/1024)} KB`:'');
+     ` · internal ${Math.round(d.mem.int_free/1024)} KB free, lowest ${Math.round(d.mem.int_min/1024)} KB`:'')+
+   (d.crash?`<br>Last crash, kept in the flash: in task <b>${esc(d.crash.task||'?')}</b> at ${esc(d.crash.pc)}, `+
+     `${d.crash.this?'this firmware':'an earlier firmware (build '+esc(d.crash.build.slice(0,8))+')'} · backtrace ${esc(d.crash.bt.join(' '))}`+
+     `${d.crash.cut?' (cut short)':''} <button class="b s" onclick="crashForget()">Forget it</button>`:'');
   return d}catch(e){return null}}
+async function crashForget(){
+ if(!confirm('Erase the kept crash? The next crash is kept again.'))return;
+ try{await req('/api/crash/forget',{method:'POST'},8000);toast('Forgotten');fwInfo()}catch(e){toast(e.message)}}
 async function fwUpload(){
  const f=$('#fwFile').files[0],say=m=>$('#fwSay').textContent=m;
  if(!f){toast('Choose the firmware .bin first');return}

@@ -406,6 +406,21 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   passes both ways - run both after touching the learner (`psram_*`). Not
   tried on the board: which module it has (the boot line), the learner's CPU
   with 400 fields.
+- **The learner must give core 0 back** (`learner_rests`, 2026-12-02): the
+  car's master restarted with a task watchdog (reset reason 6, about 08:47,
+  the engine running) on its first drives with PSRAM. Core 0's idle task must
+  run at least every 5 s (CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0, panic on);
+  the learner (prio 2, core 0) waited only when no reading was queued, so one
+  that cannot keep up - every value against up to 400 fields through PSRAM -
+  never waited. Now a pass that leaves readings waiting is followed by a
+  tick's rest; what the queue (96) cannot hold is dropped and counted. A
+  learner that keeps up never rests. Its cost: `/api/live` `learn_load`
+  {busy: % of the last 10 s spent in a pass - preemption included, an upper bound; dropped; rests}, serial `[stats]`, the
+  Signals tab's learning line. The simulator has no CPU time: "behind" there
+  is a task above the learner handing over more than a pass takes, as the
+  pollers do from the other core. On the car: `busy` and `dropped` say
+  whether 400 fields are too many - not measured yet. Nothing else on core 0
+  may run for seconds without blocking either.
 - **Static RAM is the learner's heap too** (2026-11-16: data + bss 84 KB, was
   123 KB; `pio run` prints it - check it after adding a table). Never keep a
   `static` copy of a table for a portal page or a task: read it a row at a
@@ -865,6 +880,23 @@ when it does not (`lamp_hazard_switch`).
   loaded alike at every boot (one run of fifteen: QEMU itself crashed in the
   rest, test_qemu/README.md). Not tried on the board: the upload's speed over
   the AP, the frames each flash write costs.
+- **The last crash** (master, `fwCrashRead()` in FwUpdate.*; portal Settings
+  > Device, the firmware box; `/api/update` `crash`, POST `/api/crash/forget`):
+  a panic, a watchdog or a stack overflow makes ESP-IDF write a core dump to
+  the `coredump` partition (0x7F0000, 64 KB; CONFIG_ESP_COREDUMP_ENABLE_TO_
+  FLASH, ELF, on in the Arduino core) before the restart. It stays through
+  restarts, sleeps, Wi-Fi and USB updates until the next crash replaces it or
+  Forget erases it (refused while moving: the erase holds the CAN interrupt
+  off; `masterBusStall()`). Its summary is read once at boot, before the TWAI
+  starts: the task running when it happened - for a task watchdog the one
+  that kept the idle task off core 0 - its program counter and backtrace, and
+  the crashed firmware's build (the ELF SHA-256's first 16 digits, as the
+  firmware box shows this one's), in the serial log and on the page
+  (`crash_report`, `crash_report_none`). The addresses mean something only
+  with that build's `firmware.elf` (`xtensa-esp32s3-elf-addr2line -pfiaC -e
+  firmware.elf 0x...`); the whole dump: `esptool.py read_flash 0x7F0000
+  0x10000 core.bin`, then `esp-coredump info_corefile -c core.bin -t raw
+  firmware.elf`.
 - **Timers** (screens, `PerfTimer`): 0-100, 80-120, quarter mile on the
   display from the master's speed, on the master's clock (`TelemetryStore::
   stamped()`). Layout version 3 adds the `gmeter` and `perf` screens once,

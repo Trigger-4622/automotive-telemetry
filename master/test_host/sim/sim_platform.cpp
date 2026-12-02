@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cstring>
 #include "Update.h"
+#include "esp_core_dump.h"
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "MasterPacket.h"
@@ -342,6 +343,41 @@ int esp_ota_get_app_elf_sha256(char *dst, size_t size) {
     const char *h = "5f3a9c0d1e2b4a6f00112233445566778899aabbccddeeff0011223344556677";
     std::snprintf(dst, size, "%s", h);
     return (int)std::strlen(dst);
+}
+
+/* ═════════════════════════ core dump ═════════════════════════════ */
+
+namespace sim {
+CoreDump coreDump;
+int  coreDumpReads = 0;
+bool coreDumpReadBusUp = false;
+int  coreDumpErases = 0;
+}
+esp_err_t esp_core_dump_image_get(size_t *addr, size_t *size) {
+    if (!sim::coreDump.kept) return ESP_ERR_NOT_FOUND;   // an erased partition: its size word reads 0xFFFFFFFF
+    *addr = 0x7F0000;
+    *size = 12345;
+    return ESP_OK;
+}
+esp_err_t esp_core_dump_get_summary(esp_core_dump_summary_t *s) {
+    sim::coreDumpReads++;
+    if (sim::controller().installed) sim::coreDumpReadBusUp = true;
+    if (!sim::coreDump.kept) return ESP_ERR_NOT_FOUND;
+    if (sim::coreDump.unreadable) return ESP_ERR_INVALID_CRC;
+    std::memset(s, 0xA5, sizeof *s);                     // as a summary is: nothing past its own fields
+    std::memset(s->exc_task, 0, sizeof s->exc_task);
+    std::memcpy(s->exc_task, sim::coreDump.task.data(), std::min(sim::coreDump.task.size(), sizeof s->exc_task));
+    s->exc_pc = sim::coreDump.pc;
+    s->exc_bt_info.depth = (uint32_t)sim::coreDump.bt.size();
+    for (size_t i = 0; i < sim::coreDump.bt.size() && i < 16; i++) s->exc_bt_info.bt[i] = sim::coreDump.bt[i];
+    s->exc_bt_info.corrupted = sim::coreDump.corrupted;
+    std::snprintf((char *)s->app_elf_sha256, sizeof s->app_elf_sha256, "%s", sim::coreDump.build.c_str());
+    return ESP_OK;
+}
+esp_err_t esp_core_dump_image_erase() {
+    sim::coreDumpErases++;
+    sim::coreDump = {};
+    return ESP_OK;
 }
 
 void EspClassMock::restart() {

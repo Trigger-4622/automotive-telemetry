@@ -6311,6 +6311,105 @@ static void scLearnAllInternal() {
 }
 
 /**
+ * The learner gives core 0 back while it is behind (2026-12-02: the car's
+ * master restarted with a task watchdog, the engine running, with every value
+ * looked for against 400 fields in PSRAM). Its task waits only when no reading
+ * is queued, so one that cannot keep up never waited, and the idle task - which
+ * must run every 5 s - did not get the core. The simulator has no CPU time,
+ * so "behind" is made here as it shows on the chip: more readings queued than
+ * one pass takes. Kept up with (twenty readings a quarter second), it never
+ * rests and drops nothing - nothing changes for a learner that keeps up; five
+ * times that, it drops what the queue cannot hold, counts it, rests a tick
+ * after every pass that leaves readings waiting, and still finds every value.
+ */
+static int s_feedRepeat = 1;
+/** The pollers' side: above the learner (they are on the chip, and the other
+ *  core), each value handed over s_feedRepeat times a quarter second. */
+static void feederTask(void *) {
+    for (int half = 0;; half ^= 1) {
+        for (int r = 0; r < s_feedRepeat; r++)
+            for (int k = half; k < 40; k += 2) learnerOnRef((uint16_t)(0x3000 + k), (float)sim::valueOf(k));
+        vTaskDelay(pdMS_TO_TICKS(250));
+    }
+}
+
+static void scLearnerRests() {
+    sim::psramBytes = 8u << 20;
+    sim::faults.valueIds = 40;
+    boot();
+    s_feedRepeat = 1;
+    xTaskCreatePinnedToCore(feederTask, "feeder", 4096, nullptr, 6, nullptr, 1);
+    runUntil(60);
+    LearnerLoad ld; learnerLoad(ld);
+    check(ld.rests == 0 && ld.dropped == 0, "keeping up: no rest, nothing dropped",
+          fmt("%u rests, %u dropped", (unsigned)ld.rests, (unsigned)ld.dropped));
+    s_feedRepeat = 5;
+    runUntil(300);
+    learnerLoad(ld);
+    check(ld.dropped > 0, "behind: what the queue cannot hold is dropped and counted", fmt("%u dropped", (unsigned)ld.dropped));
+    check(ld.rests > 0, "and the core is given back a tick after each pass that left readings waiting",
+          fmt("%u rests", (unsigned)ld.rests));
+    int nFound = 0;
+    for (int k = 0; k < 40; k++) {
+        const SigInfo si = learnedFor((uint16_t)(0x3000 + k));
+        nFound += si.found && si.s.canId == (uint32_t)(0x600 + k) && si.s.startBit == 16 && si.s.bitLength >= 9 && !si.s.bigEndian;
+    }
+    check(nFound == 40, "every value still found", fmt("%d of 40", nFound));
+    commonChecks();
+}
+
+/**
+ * The last crash, from the core dump ESP-IDF keeps in flash (FwUpdate.h): the
+ * task watchdog's reset on the car of 2026-12-02 left one there. Read once at
+ * boot before the bus is up (the read holds the CAN interrupt off), named on
+ * the portal and in the serial log; Forget erases it - not while moving.
+ */
+static void scCrashReport() {
+    sim::speedOverride = [](double) { return 60.0; };
+    sim::resetReason = 6;                                // ESP_RST_TASK_WDT
+    sim::coreDump.kept  = true;
+    sim::coreDump.task  = "learner";
+    sim::coreDump.pc    = 0x4201ABCD;
+    sim::coreDump.bt    = {0x4201ABCD, 0x42023456, 0x40378ABC};
+    sim::coreDump.build = "5f3a9c0d1e2b4a6f";            // this firmware's (the mock's ELF SHA-256)
+    boot();
+    check(sim::coreDumpReads == 1 && !sim::coreDumpReadBusUp, "read once at boot, before the CAN controller is installed",
+          fmt("%d read(s)%s", sim::coreDumpReads, sim::coreDumpReadBusUp ? ", one with the bus up" : ""));
+    CrashInfo ci; fwCrash(ci);
+    check(ci.have && !std::strcmp(ci.task, "learner") && ci.pc == 0x4201ABCD && ci.depth == 3 &&
+          ci.bt[2] == 0x40378ABC && !ci.corrupted && !std::strcmp(ci.build, "5f3a9c0d1e2b4a6f"),
+          "the task, where, its backtrace and the firmware it was", fmt("%s at 0x%08x", ci.task, (unsigned)ci.pc));
+    check(logHas("the last crash kept - task learner at 0x4201abcd, firmware 5f3a9c0d1e2b4a6f (this one); "
+                 "backtrace 0x4201abcd 0x42023456 0x40378abc"), "and in the serial log");
+    runUntil(15);
+    char why[64] = "";
+    check(!fwCrashForget(why, sizeof why) && !std::strcmp(why, "stop the car first") && sim::coreDumpErases == 0,
+          "Forget refused while moving", why);
+    sim::speedOverride = [](double) { return 0.0; };
+    runUntil(20);
+    why[0] = 0;
+    check(fwCrashForget(why, sizeof why) && sim::coreDumpErases == 1 && !sim::coreDump.kept, "erased when standing", why);
+    fwCrash(ci);
+    check(!ci.have, "and no longer shown");
+    commonChecks();
+}
+
+/** No core dump: nothing shown, nothing logged. One that will not read (a cut
+ *  write, a bad checksum): said, and nothing shown. */
+static void scCrashReportNone() {
+    boot();
+    runUntil(10);
+    CrashInfo ci; fwCrash(ci);
+    check(!ci.have && sim::coreDumpReads == 0 && !logHas("crash"), "none kept: nothing shown or logged");
+    sim::coreDump.kept = true;
+    sim::coreDump.unreadable = true;
+    fwCrashRead();
+    fwCrash(ci);
+    check(!ci.have && logHas("a core dump is kept (12345 bytes) but will not read"), "an unreadable one: said, nothing shown");
+    commonChecks();
+}
+
+/**
  * Readings of one quantity, every one looked for at once (PSRAM): on the
  * simulator 0x232 byte 0 is the throttle, and SSM2's accelerator opening and
  * the OBD-II pedal follow it exactly. A field serves one value (the owner's
@@ -6893,6 +6992,7 @@ static const Scenario SCENARIOS[] = {
     {"psram_learner", scPsramLearner, 0}, {"psram_absent", scPsramAbsent, 0}, {"psram_json", scPsramJson, 0},
     {"psram_too_small", scPsramTooSmall, 0}, {"psram_look_alikes", scPsramLookAlikes, 0},
     {"learn_all_psram", scLearnAllPsram, 0}, {"learn_all_internal", scLearnAllInternal, 0},
+    {"learner_rests", scLearnerRests, 0}, {"crash_report", scCrashReport, 0}, {"crash_report_none", scCrashReportNone, 0},
     {"learn_alias_order", scLearnAliasOrder, 0},
     {"blackbox_rolls", scBlackBoxRolls, 0}, {"blackbox_record_history", scBlackBoxRecordHistory, 0},
     {"blackbox_flash_full", scBlackBoxFlashFull, 0}, {"blackbox_event_saved", scBlackBoxEventSaved, 0},

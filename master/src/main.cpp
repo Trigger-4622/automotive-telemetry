@@ -4085,6 +4085,7 @@ void setup() {
         else log_i("boot: no PSRAM on this module - internal heap only (%u KB free)", (unsigned)(ms.intFree / 1024));
     }
     fwBootReport();                  // which firmware, and whether the last update was rolled back
+    fwCrashRead();                   // the last crash kept in flash: before the bus is up (it reads the flash)
 
     // Listen-only to begin with while there is a settle wait: it runs from
     // the bus's first frame, and busGuardTask switches to normal after it.
@@ -4196,13 +4197,17 @@ void loop() {
         if (ms.psTotal)
             snprintf(psTxt, sizeof psTxt, " | PSRAM: %u KB free of %u (lowest %u)", (unsigned)(ms.psFree / 1024),
                      (unsigned)(ms.psTotal / 1024), (unsigned)(ms.psMin / 1024));
+        LearnerLoad ll;
+        learnerLoad(ll);
         Serial.printf("[stats] CAN rx: %u | OBD resp: %u | SSM2: %u ok/%u err "
                       "(%.0f/s, %u addr) | ESP-NOW: %.0f frame/s, %.0f metric/s "
-                      "(%u sent, %u fail) | night: %d | heap: %u (lowest %u, largest block %u)%s\n",
+                      "(%u sent, %u fail) | night: %d | heap: %u (lowest %u, largest block %u)%s"
+                      " | learner: %u%% busy, %u dropped, %u rests\n",
                       s_canFramesRx, s_obdResponses, ss.responses, ss.errors,
                       ss.exchPerSec, ss.batch, fps, mps,
                       s_espnowFrames, s_espnowFailed,
-                      (int)s_night, ESP.getFreeHeap(), ESP.getMinFreeHeap(), ESP.getMaxAllocHeap(), psTxt);
+                      (int)s_night, ESP.getFreeHeap(), ESP.getMinFreeHeap(), ESP.getMaxAllocHeap(), psTxt,
+                      (unsigned)ll.busyPct, (unsigned)ll.dropped, (unsigned)ll.rests);
         static const char *MODES[] = {"AUTO", "SSM2", "OBD-II", "BOTH", "SILENT"};
         char settleTxt[48] = "";
         const uint32_t settle = settleLeft();

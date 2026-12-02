@@ -9,5 +9,6 @@ typedef int esp_err_t;
 #define ESP_ERR_NOT_FOUND      0x105
 #define ESP_ERR_NOT_SUPPORTED  0x106
 #define ESP_ERR_TIMEOUT        0x107
+#define ESP_ERR_INVALID_CRC    0x109
 
 typedef enum { GPIO_NUM_NC = -1, GPIO_NUM_0 = 0, GPIO_NUM_MAX = 49 } gpio_num_t;
