@@ -460,6 +460,27 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   captured kinds a dominant start-of-frame read back recessive and form errors
   in our own frames) are the transmit path's, not the firmware's - see the
   open item on it.
+- **Reset mode is closed to the interrupt** (`reset_window_no_junk`,
+  2026-12-03): `tecWrite()` enters reset mode for its register writes (every
+  top-up, the listen-only pin, `twaiGoLive()`), and in reset mode the receive
+  window's addresses are the acceptance filter. The driver's interrupt,
+  running in between, read it as a frame - all zero for accept-all: ID 0x000,
+  no data - and handed it over as received: five on the car once a 26-address
+  SSM2 read made top-ups several a second. The window is inside a critical
+  section (`s_resetMux`) on core 1, where the driver's interrupt and every
+  caller of `tecWrite()` run. The simulator's register model hands such a
+  frame over, and logs a SIM-BUG, whenever reset mode is entered with
+  interrupts on - so every scenario that tops TEC up checks it.
+- **The receive task waits on nothing** (`rx_never_waits_on_settings`,
+  2026-12-03: 27,740 frames, 3 %, dropped at a full driver queue on the
+  car): `refreshSignals()` takes the settings with `Cfg.tryLock()` and keeps
+  the old table until they are free - a save holds them while it builds its
+  document, and the learner and the verifier change the table, and save, far
+  more often with many SSM2 values a second. The driver's queue holds 256
+  frames (`rx_queue_len`; 64 was 54 ms of this car's bus, 256 is about
+  215 ms, under 4 KB so internal RAM). Anything new in the receive task must
+  not wait on a lock another task can hold for long (the verifier's rare
+  `setSignalMode()` still does, within the queue's room).
 - **Safe bus settings** (portal Settings > Device, `/api/bus_defaults`,
   `MasterConfig::loadBusDefaults()`, which `loadDefaults()` starts from): the
   bus behaviour alone back to the defaults that transmit, receive and cannot

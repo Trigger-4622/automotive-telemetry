@@ -265,6 +265,8 @@ public:
      *  Recursive, so save() may be called with the lock already held.
      *  @{ */
     void lock()   { xSemaphoreTakeRecursive(_mutex, portMAX_DELAY); }
+    /** @return true with the lock taken (then unlock()), false at once if another task holds it. */
+    bool tryLock() { return xSemaphoreTakeRecursive(_mutex, 0) == pdTRUE; }
     void unlock() { xSemaphoreGiveRecursive(_mutex); }
     /** Incremented on every table rewrite; readers re-copy when it moves. */
     volatile uint32_t generation = 0;

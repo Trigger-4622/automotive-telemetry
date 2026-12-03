@@ -5107,7 +5107,7 @@ static void scRawRecLostMarked() {
     twai_status_info_t s0;
     twai_get_status_info(&s0);
     sim::faults.rxStallEveryMs = 4000;
-    sim::faults.rxStallMs = 300;                      // ~360 frames for a 64-frame queue
+    sim::faults.rxStallMs = 1200;                     // ~430 of the simulator's frames for a 256-frame queue
     runUntil(tNow() + 20);
     sim::faults.rxStallEveryMs = 0;
     runUntil(tNow() + 2);
@@ -6359,6 +6359,73 @@ static void scLearnerRests() {
 }
 
 /**
+ * A TEC top-up opens reset mode for a few register writes. In reset mode the
+ * receive window's addresses are the acceptance filter, and the driver's
+ * interrupt, running in between, read it as a frame - all zero for "accept
+ * everything": a standard frame, ID 0x000, no data - handed over as received.
+ * The car, 2026-12-03: five such frames in one drive, once a 26-address SSM2
+ * read wound TEC down fast enough for top-ups several times a second. The
+ * simulator's register model hands one over every time the window opens with
+ * interrupts on (and says so as a SIM-BUG); the window is closed to them now.
+ */
+static void scResetWindowNoJunk() {
+    boot();
+    runUntil(120);
+    check(sim::resetModeEntries >= 5, "TEC topped up in reset mode, as a drive does",
+          fmt("%llu times", (unsigned long long)sim::resetModeEntries));
+    check(sim::junkFrames == 0, "nothing taken from the receive window in reset mode",
+          fmt("%llu frames", (unsigned long long)sim::junkFrames));
+    bool zero = false;
+    for (size_t i = 0; i < masterCensusCount(); i++) {
+        CensusView v;
+        if (masterCensusRow(i, v) && v.id == 0 && !v.extd) zero = true;
+    }
+    check(!zero, "no ID 0x000 in the frame table");
+    commonChecks();
+}
+
+/** The settings held for 3 s right after the signal table changed - a slow
+ *  save - and what the receive task took in meanwhile. */
+static volatile uint32_t s_holdRx0 = 0, s_holdRx1 = 0;
+static void settingsHolder(void *) {
+    Cfg.lock();
+    Cfg.generation++;                      // the table changed, as a learner's proposal does
+    MasterStats a; masterGetStats(a);
+    s_holdRx0 = a.canRx;
+    vTaskDelay(pdMS_TO_TICKS(3000));
+    MasterStats b; masterGetStats(b);
+    s_holdRx1 = b.canRx;
+    Cfg.unlock();
+    for (;;) vTaskDelay(portMAX_DELAY);
+}
+
+/**
+ * The receive task never waits for the settings (the car, 2026-12-03: 27,740
+ * frames, 3 %, dropped at a full receive queue). A save holds them while it
+ * builds its document - tens of milliseconds for the car's 60 signals - and
+ * the receive task took them, without a time limit, whenever the signal table
+ * had changed: with 26 SSM2 values several times a second the learner and the
+ * verifier change it, and save, far more often. Meanwhile the driver's queue
+ * - 64 frames, 54 ms of this car's bus - filled and the rest were dropped. Now
+ * the old table serves until the settings are free, and the queue holds 256.
+ */
+static void scRxNeverWaitsOnSettings() {
+    boot();
+    runUntil(20);
+    check(sim::controller().rxLen >= 256, "the driver's receive queue holds 256 frames",
+          fmt("%zu", sim::controller().rxLen));
+    MasterStats st0; masterGetStats(st0);
+    xTaskCreatePinnedToCore(settingsHolder, "holder", 4096, nullptr, 6, nullptr, 1);
+    runUntil(30);
+    MasterStats st1; masterGetStats(st1);
+    check(s_holdRx1 > s_holdRx0 + 300, "frames taken in all the while the settings were held 3 s",
+          fmt("%u frames", (unsigned)(s_holdRx1 - s_holdRx0)));
+    check(st1.rxMissed == st0.rxMissed && st1.rxOverrun == st0.rxOverrun, "none dropped",
+          fmt("%u missed, %u overrun", (unsigned)(st1.rxMissed - st0.rxMissed), (unsigned)(st1.rxOverrun - st0.rxOverrun)));
+    commonChecks();
+}
+
+/**
  * The last crash, from the core dump ESP-IDF keeps in flash (FwUpdate.h): the
  * task watchdog's reset on the car of 2026-12-02 left one there. Read once at
  * boot before the bus is up (the read holds the CAN interrupt off), named on
@@ -6993,6 +7060,7 @@ static const Scenario SCENARIOS[] = {
     {"psram_too_small", scPsramTooSmall, 0}, {"psram_look_alikes", scPsramLookAlikes, 0},
     {"learn_all_psram", scLearnAllPsram, 0}, {"learn_all_internal", scLearnAllInternal, 0},
     {"learner_rests", scLearnerRests, 0}, {"crash_report", scCrashReport, 0}, {"crash_report_none", scCrashReportNone, 0},
+    {"reset_window_no_junk", scResetWindowNoJunk, 0}, {"rx_never_waits_on_settings", scRxNeverWaitsOnSettings, 0},
     {"learn_alias_order", scLearnAliasOrder, 0},
     {"blackbox_rolls", scBlackBoxRolls, 0}, {"blackbox_record_history", scBlackBoxRecordHistory, 0},
     {"blackbox_flash_full", scBlackBoxFlashFull, 0}, {"blackbox_event_saved", scBlackBoxEventSaved, 0},
