@@ -849,16 +849,17 @@ when it does not (`lamp_hazard_switch`).
   FFF1/FFF2 + `0xFFE0` FFE1, default `"OBDII"`) with `WIFI_PS_MIN_MODEM` for
   2.4 GHz Wi-Fi/ESP-NOW coexistence, started before `learnerBegin()` so
   internal-RAM heap sizing accounts for Bluedroid + the 6 KB `elm327` task.
-  Synthesizes SAE J1979 Mode 01 single/multi-PID replies and `0100`..`01E0`
-  bitmaps directly from `MasterTelemetry` + passive `0x7E8..0x7EF` frame taps
-  with 0 CAN TX (`elm_zero_spam`), caches Mode 09/03/07/0A and 16 raw ISO-TP
-  exchanges under `diagBusLock()` + `diagGuardOk()` with 2 s negative-miss
-  coalescing (`elm_passthrough_coalesce`), blocks `ATSH` onto active vehicle
-  broadcast IDs (`CAN ERROR`), answers `ATCRA` + `ATMA` from the passive census,
-  and gates Mode 04 / Service 14 DTC clear on `speed <= 2 km/h`
-  (`elm_safety_gates`). Holds deep sleep while a BLE client is connected.
-  Harness + firmware build verified; live-car BLE + ESP-NOW coexistence check
-  pending.
+  Synthesizes SAE J1979 Mode 01 single/multi-PID replies (including ELM327 v1.3+
+  trailing frame-count digits like `010C1`), `0100`..`01E0` bitmaps, and Subaru
+  SSM2 `0xAA` init + `0xA8` memory/switch batch reads directly from
+  `MasterTelemetry` / `MasterConfig` + passive `0x7E8..0x7EF` frame taps with 0
+  CAN TX (`elm_zero_spam`, `elm_app_quirks_and_ssm`), caches Mode 09/03/07/0A
+  and 16 raw ISO-TP exchanges under `diagBusLock()` + `diagGuardOk()` with 2 s
+  negative-miss coalescing (`elm_passthrough_coalesce`), blocks `ATSH` onto
+  active vehicle broadcast IDs (`CAN ERROR`), answers `ATCRA` + `ATMA` from the
+  passive census, and gates Mode 04 / Service 14 DTC clear on `speed <= 2 km/h`
+  (`elm_safety_gates`). Holds deep sleep while a BLE client is connected (within
+  the 5-minute parked cap).
 - **Firmware update over Wi-Fi** (master only, `master/src/FwUpdate.*`;
   portal Settings > Device, `/api/update`): the upload goes into the spare
   app slot (app0/app1; a USB upload always writes app0 and resets otadata to

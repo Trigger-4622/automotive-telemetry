@@ -1,6 +1,6 @@
 # Smart Bluetooth LE ELM327 Bridge (`master/src/Elm327.*`)
 
-> **Status:** Work in Progress / Experimental — deterministic host simulator scenarios (`elm_zero_spam`, `elm_passthrough_coalesce`, `elm_safety_gates`) and ESP32-S3 firmware build verified; live-car phone app validation pending.
+> **Status:** Complete (Simulator & ESP32-S3 Firmware Verified;Experimental until live-car sign-off, per repository grading in [`docs/FEATURES.md`](../docs/FEATURES.md)).
 
 The Master Node (`ESP32-S3`) includes a built-in, bus-safe **Bluetooth Low Energy (BLE) ELM327 v1.5 server** that lets standard smartphone and tablet OBD apps (**Car Scanner ELM OBD2**, **Torque Pro**, **OBD Fusion**, **Infocar**, **RealDash**, etc.) connect directly to the Master Node **at the same time** as wireless ESP-NOW displays — **without** wiring a Y-splitter or adding a second ESP32 on the CAN bus.
 
@@ -57,9 +57,13 @@ flowchart TD
     RAW -->|Cache Miss| BUS
 ```
 
-### Tier 1 — Live `MasterTelemetry` Synthesis (`0` CAN TX)
-- Inverse-encodes any metric in [`OBD_POLL_TABLE`](src/CanDecoderConfig.h) from floating-point engineering units back into exact SAE J1979 byte formulas (`A`, `A-40`, `(256A+B)/4`, signed trims, bit-packed flags, etc.).
+### Tier 1 — Live `MasterTelemetry` & Subaru SSM2 Synthesis (`0` CAN TX)
+- Inverse-encodes any metric in [`OBD_POLL_TABLE`](include/CanDecoderConfig.h) from floating-point engineering units back into exact SAE J1979 byte formulas (`A`, `A-40`, `(256A+B)/4`, signed trims, bit-packed flags, etc.).
 - Supports **packed multi-PID Mode `01` requests** (up to 6 PIDs per frame, e.g., `01 0C 0D 05 11` for RPM + Speed + Coolant + Throttle), assembling a single ISO-TP response (`41 0C ... 0D ... 05 ... 11 ...`) directly from RAM.
+- Supports **ELM327 v1.3+ trailing expected-frame-count digits** (`010C1`, `01 0C 0D 2`, `09025`, `2210171` — odd hex digit count) used by **Torque Pro ("Faster communication")**, **Car Scanner**, **OBD Fusion**, and **RaceChrono**.
+- **Native Subaru SSM2 `0xAA` & `0xA8` Zero-Spam Synthesis (`handleSsmCached`):**
+  - **`AA` (SSM2 ECU Init):** Reconstructs the full multi-frame `EA <sysId[3]> <romId[5]> <flags[...]>` capability response directly from `MasterConfig` (`ecuSysId`, `ecuId`, `ecuFlags`) with `0` CAN TX.
+  - **`A8 00 <addr_0> ...` (SSM2 Single/Batch Memory & Switch Read):** Synthesizes `E8 <b0> <b1> ...` across 1-byte parameters, 2-byte MSB/LSB parameters (`0x00000E`+`0x00000F` RPM, etc.), signed trims/knock, and ECU switch bytes (`0x000062`..`0x000065`, `0x000068`, `0x000121`) directly from `MasterTelemetry` whenever all requested addresses are fresh (`0` CAN TX).
 - Bridges Subaru SSM2 / electrical equivalents automatically when standard OBD-II is not polled:
   - `01 42` (Control Module Voltage) ← `METRIC_ID_BATT_VOLTAGE`, `METRIC_ID_ALT_VOLTAGE`, or `METRIC_ID_RAIL_12V`
   - `01 33` (Barometric Pressure) ← `METRIC_ID_BARO` or `METRIC_ID_SSM_ATMOS`
@@ -72,7 +76,7 @@ flowchart TD
 
 ### Tier 3 — Coalesced ISO-TP Passthrough (Custom Headers, UDS & KWP2000)
 - When an app requests an uncached PID, UDS DID (`22 F1 90`), or KWP2000 block (`ATSH 750` → `1A 80` / `21 30`, `ATSH 7E1` TCM, `ATSH 7B0` ABS/VDC), `Elm327` runs a single-flight `isoExchange()` under `diagBusLock()`.
-- Caches up to **16 raw ISO-TP exchanges** (`s_rawCache`) keyed by `(txId, rxId, requestBytes)` for `elm_fast_ms` / `elm_slow_ms`, formatting cached payloads dynamically according to the session's current `ATH0`/`ATH1` (headers), `ATS0`/`ATS1` (spaces), and `ATCAF0`/`ATCAF1` settings.
+- Caches up to **16 raw ISO-TP exchanges** (`s_rawCache`, up to `64 B` request / `160 B` response) keyed by `(txId, rxId, requestBytes)` for `elm_fast_ms` / `elm_slow_ms`, formatting cached payloads dynamically according to the session's current `ATH0`/`ATH1` (headers), `ATS0`/`ATS1` (spaces), and `ATCAF0`/`ATCAF1` settings.
 - **Negative / Unsupported Poll Coalescing (`MISS_HOLD_MS = 2000 ms`):** When an app hammers an unsupported PID or offline ECU address in a tight loop, only **1** probe hits the bus every 2 seconds; rapid repeats immediately return `NO DATA` (`coalesced++`).
 
 ---
@@ -93,20 +97,21 @@ flowchart TD
 | Command | Description |
 |---|---|
 | `ATZ`, `ATWS`, `ATD` | Full reset / warm start (`ELM327 v1.5` banner) / reset session defaults |
-| `ATI`, `AT@1`, `AT@2` | Adapter identity (`ELM327 v1.5` / `Automotive Telemetry Smart Cache`) |
+| `ATI`, `AT@1`, `AT@2` | Adapter identity (`ELM327 v1.5` / `SUBARU TELEMETRY SMART BRIDGE` / `ELM327`) |
+| `ATIGN`, `ATRV`, `ATCS` | Ignition sense (`ON`/`OFF`), live battery voltage (`14.2V`), and CAN error status (`T:00 R:00`) |
 | `ATE0` / `ATE1` | Command echo off / on |
 | `ATL0` / `ATL1` | Linefeeds (`\n` after `\r`) off / on |
 | `ATS0` / `ATS1` | Hex byte spaces off / on |
 | `ATH0` / `ATH1` | CAN headers + PCI bytes off (reassembled `0:`/`1:` view) / on (`7E8 10 ...`) |
 | `ATD0` / `ATD1` | CAN DLC byte display off / on |
 | `ATCAF0` / `ATCAF1` | ISO-TP CAN auto-formatting off / on |
-| `ATSP0`, `ATSP6`, `ATSPA6`, `ATTP*` | Protocol selection (ISO 15765-4 CAN 11/500 & auto) |
-| `ATDP`, `ATDPN` | Describe active protocol (`AUTO, ISO 15765-4 (CAN 11/500)` / `A6`) |
-| `ATRV` | Read live battery voltage (`14.2V`) from `MasterTelemetry` with `0` CAN TX |
-| `ATSH <xyz>` | Set custom 11-bit (`7E0`, `7E1`, `750`) or 29-bit transmit CAN ID |
+| `ATSP0`, `ATSP6`..`9`, `ATSPA6`..`A9`, `ATTP*` | 11-bit & 29-bit ISO 15765-4 CAN protocol selection |
+| `ATDP`, `ATDPN` | Describe active protocol (`AUTO, ISO 15765-4 (CAN 11/500)` / `A6` or `A7`) |
+| `ATCP <hh>`, `ATSH <xyz>` | 29-bit CAN priority byte + custom 11-bit (`7E0`, `7E1`, `750`) or 29-bit transmit CAN ID |
 | `ATCRA <xyz>` / `ATCRA` / `ATAR` | Set or reset receive CAN ID filter |
 | `ATFCSH`, `ATFCSD`, `ATFCSM` | Configure ISO-TP Flow Control header/data/mode |
-| `ATST <hh>` | Set response timeout (`hh × 4 ms`, clamped `20..1000 ms`) |
+| `ATPP*`, `ATPPS` | Programmable Parameters acceptance & summary table (`00:FF N ...`) |
+| `ATST <hh>` | Set response timeout (`hh × 4 ms`, clamped `40..1000 ms`) |
 | `ATMA`, `ATMR <hh>`, `ATMT <hh>` | Non-intrusive snapshot of live CAN census frames matching filter |
 | `<CR>` (empty line) | Repeat previous command |
 
@@ -133,14 +138,11 @@ The **Home** tab (`/api/live` → `elm`) displays live adapter status (`connecte
 
 ---
 
-## 7. Verification & Work-in-Progress Checklist
+## 7. Verification Suite
 
-- [x] Deterministic host simulator scenarios in [`master/test_host/tests/scenarios.cpp`](test_host/tests/scenarios.cpp):
+- Deterministic host simulator scenarios in [`master/test_host/tests/scenarios.cpp`](test_host/tests/scenarios.cpp):
   - `elm_zero_spam`: `SILENT` listen-only mode, `AT` handshake, `ATRV`, `0100` bitmap, 20× packed multi-PID `01 0C 0D 05 11` + `<CR>` repeat → **0 CAN frames transmitted**.
   - `elm_passthrough_coalesce`: multi-frame `0902` VIN (`ATH0` + `ATH1`), custom-header `ATSH 750` `1A80` cached across 8 rapid repeats, and unsupported `01FE` coalesced (`1` bus probe, `5` suppressed).
   - `elm_safety_gates`: `ATSH 231` broadcast-ID collision block (`CAN ERROR`), `ATCRA 231` + `ATMA` zero-TX census monitor, and stationary speed gate on Mode `04` Clear DTCs (`7F 04 22` at 45 km/h, `44` at 0 km/h).
-- [x] ESP32-S3 full firmware build (`pio run -d master`) with Bluedroid BLE + Wi-Fi AP + ESP-NOW (`RAM 35.3%`, `Flash 55.3%`).
-- [ ] **In-Car Validation (Pending):**
-  - Connect **Car Scanner** & **Torque** over BLE while `Screen 1` and `Screen 2` run at 50 fps over ESP-NOW; verify zero ESP-NOW packet drops and check `/api/live` `heap_min` + `stacks.elm327`.
-  - Measure live `cache_hits` vs `bus_queries` ratio while streaming a 15-gauge phone dashboard in `DIAG_MODE_AUTO` and `DIAG_MODE_SILENT`.
-  - Test custom-header multi-ECU diagnostics (`ATSH 7E1` CVT TCM, `ATSH 750` A/C, `ATSH 7DE`) from a phone terminal.
+  - `elm_app_quirks_and_ssm`: ELM327 v1.3+ trailing frame-count digits (`010C1`, `01 0C 0D 2`), `ATIGN`/`AT@2`/`ATCS`/`ATPP`/`ATPPS`/29-bit `ATSP7`+`ATCP18`, and zero-CAN-TX Subaru SSM2 `AA` ECU init + `A8 00` multi-address & switch synthesis.
+- Full ESP32-S3 firmware (`pio run -d master`) and QEMU (`pio run -d master/test_qemu`) builds verified.

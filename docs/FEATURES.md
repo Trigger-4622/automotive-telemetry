@@ -69,9 +69,9 @@ Every feature in the repository is graded honestly by its real-world test status
 
 ### Experimental Capabilities
 
-- **Smart Bluetooth LE ELM327 Bridge (`master/src/Elm327.*`, [`master/ELM327_SMART_BRIDGE.md`](../master/ELM327_SMART_BRIDGE.md))** *(Experimental / WIP)*
+- **Smart Bluetooth LE ELM327 Bridge (`master/src/Elm327.*`, [`master/ELM327_SMART_BRIDGE.md`](../master/ELM327_SMART_BRIDGE.md))** *(Experimental)*
   - Advertises dual BLE GATT profiles (`0xFFF0` Veepeak/Vgate iCar Pro + `0xFFE0` HM-10/Car Scanner/Torque) as `"OBDII"` concurrently with Channel-1 ESP-NOW broadcasts (`WIFI_PS_MIN_MODEM` radio coexistence).
-  - **Zero-Spam Telemetry Synthesis:** Encodes live `MasterTelemetry` metrics (passive CAN, learned signals, OBD-II, and SSM2 equivalents) into SAE J1979 single- and multi-PID (`01 0C 0D 05 11`) replies with `0` CAN TX, and unions passive channels into `0100`/`0120`/... capability bitmaps even in `SILENT` listen-only mode.
+  - **Zero-Spam OBD-II & Subaru SSM2 Synthesis:** Encodes live `MasterTelemetry` metrics into SAE J1979 single/multi-PID (`01 0C 0D 05 11`, including ELM327 v1.3+ trailing frame-count digits `010C1`) AND Subaru SSM2 `0xAA` ECU init + `0xA8` batch memory/switch reads with `0` CAN TX, unioning passive channels into `0100`..`01E0` capability bitmaps even in `SILENT` listen-only mode.
   - **Coalesced Safe Passthrough:** Caches Mode `09` VIN/Cal-ID/CVN, Mode `03`/`07`/`0A` DTCs, and 16 raw ISO-TP exchanges (`elm_fast_ms` = 100 ms, `elm_slow_ms` = 1000 ms) across custom headers (`ATSH 7E0`/`7E1`/`750`), suppresses repeated unsupported-PID probes (`2000 ms`), blocks `ATSH` onto active broadcast IDs (`CAN ERROR`), and gates Mode `04`/`14` DTC clearing on `speed <= 2 km/h`.
 - **Generic Multi-ECU Discovery, Block Search & Learner Integration (`master/src/Computers.*`)** *(Experimental)*
   - Scans `0x700–0x7F7` (automatically skipping any broadcast ID already heard on the wire to prevent arbitration collisions) plus 29-bit `0x18DB33F1`, identifying modules via OBD-II (`01 00`), SSM (`AA`), KWP2000 (`1A 80`), and UDS (`22 F1 97` / `F1 87`).

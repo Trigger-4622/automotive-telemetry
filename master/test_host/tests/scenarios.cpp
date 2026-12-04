@@ -6972,6 +6972,80 @@ static void scElmSafetyGates() {
     commonChecks();
 }
 
+/**
+ * Smart ELM327 real-world app quirks & Subaru SSM2 synthesis:
+ *  1. ELM327 v1.3+ trailing frame-count digits (`010C1`, `01 0C 0D 2`, `09025`).
+ *  2. Extended AT startup suite (`ATIGN`, `AT@2`, `ATCS`, `ATPP`/`ATPPS`, 29-bit `ATSP7`+`ATCP`).
+ *  3. Zero-CAN-TX Subaru SSM2 `AA` init & multi-address `A8 00` synthesis (2-byte RPM,
+ *     1-byte Coolant, and ECU switch byte `0x000062`) after switching to listen-only.
+ */
+static void scElmAppQuirksAndSsm() {
+    storedConfig(R"({"start_delay_s":0,"dtc_poll_s":0,"elm_fast_ms":500,"elm_slow_ms":5000})");
+    boot();
+    elmSimConnect(true);
+    runUntil(2.0);   // let SSM2 finish 0xAA init & populate Cfg.ecuSysId / ecuId / ecuFlags
+
+    // Switch to listen-only (`diag_mode: 4`) so zero CAN frames can leave the master!
+    portalPost(R"({"diag_mode":4})");
+    runUntil(2.3);
+    const size_t txAtSilent = sim::transmitted.size();
+
+    publishMetric(METRIC_ID_RPM, 2400.0f, SRC_RAW);
+    publishMetric(METRIC_ID_SPEED, 80.0f, SRC_RAW);
+    publishMetric(METRIC_ID_COOLANT_TEMP, 92.0f, SRC_RAW);
+    publishMetric(METRIC_ID_SW_AC, 1.0f, SRC_SSM);
+    publishMetric(METRIC_ID_SW_NEUTRAL, 1.0f, SRC_SSM);
+
+    elmCmd("ATZ\r");
+    elmCmd("ATE0\r");
+    elmCmd("ATS0\r");
+
+    // 1. Extended AT startup commands used by Torque Pro / Car Scanner / OBD Fusion
+    check(elmCmd("ATIGN\r").find("ON") != std::string::npos, "ATIGN reports ON while bus alive");
+    check(elmCmd("AT@2\r").find("ELM327") != std::string::npos, "AT@2 returns identifier");
+    check(elmCmd("ATCS\r").find("T:00 R:00") != std::string::npos, "ATCS reports clean CAN counters");
+    check(elmCmd("ATPP0CSV23\r").find("OK") != std::string::npos, "ATPP programmable parameter accepted");
+    check(elmCmd("ATPPS\r").find("00:FF N") != std::string::npos, "ATPPS prints PP table");
+    check(elmCmd("ATSP7\r").find("OK") != std::string::npos &&
+          elmCmd("ATCP18\r").find("OK") != std::string::npos &&
+          elmCmd("ATSHDA10F1\r").find("OK") != std::string::npos &&
+          elmCmd("ATDPN\r").find("7") != std::string::npos,
+          "29-bit ATSP7 + ATCP18 + ATSHDA10F1 accepted");
+    elmCmd("ATD\r");
+    elmCmd("ATE0\r");
+    elmCmd("ATS0\r");
+
+    // 2. ELM327 v1.3+ trailing frame-count digits (`010C1` = 5 hex chars, `01 0C 0D 2` = 7 hex chars)
+    publishMetric(METRIC_ID_RPM, 2400.0f, SRC_RAW);
+    publishMetric(METRIC_ID_SPEED, 80.0f, SRC_RAW);
+    const std::string r1 = elmCmd("010C1\r", 0.01);
+    check(r1.find("410C2580") != std::string::npos,
+          "010C1 (odd hex count with frame hint 1) encodes 2400 RPM (0x2580)", r1);
+    const std::string r2 = elmCmd("01 0C 0D 2\r", 0.01);
+    check(r2.find("410C25800D50") != std::string::npos,
+          "01 0C 0D 2 encodes multi-PID RPM + 80 km/h with trailing frame hint", r2);
+
+    // 3. Subaru SSM2 `AA` Init & `A8 00` multi-address + switch read synthesized with 0 CAN TX
+    const std::string ssmInit = elmCmd("AA\r", 0.01);
+    check(ssmInit.find("0:EAA110095B44") != std::string::npos,
+          "SSM2 0xAA ECU init reconstructed from Cfg with 0 CAN TX", ssmInit);
+
+    publishMetric(METRIC_ID_RPM, 2400.0f, SRC_RAW);
+    publishMetric(METRIC_ID_COOLANT_TEMP, 92.0f, SRC_RAW);
+    publishMetric(METRIC_ID_SW_AC, 1.0f, SRC_SSM);
+    publishMetric(METRIC_ID_SW_NEUTRAL, 1.0f, SRC_SSM);
+    // 00000E+00000F = 2-byte RPM (2400 * 4 = 9600 = 0x2580), 000008 = Coolant (92 + 40 = 132 = 0x84),
+    // 000062 = Switch byte (bit 2 AC = 0x02, bit 8 Neutral = 0x80 -> 0x82)
+    const std::string ssmRead = elmCmd("A8 00 00000E 00000F 000008 000062\r", 0.01);
+    check(ssmRead.find("E825808482") != std::string::npos,
+          "SSM2 0xA8 batch read (2B RPM + Coolant + Switch byte) synthesized from RAM", ssmRead);
+
+    check(sim::transmitted.size() == txAtSilent,
+          "zero CAN frames transmitted across fast-mode OBD + SSM2 AA/A8 session",
+          fmt("delta=%zu", sim::transmitted.size() - txAtSilent));
+    commonChecks();
+}
+
 static const Scenario SCENARIOS[] = {
     {"auto", scAuto, 0}, {"silent", scSilent, 0}, {"mode_switch", scModeSwitch, 0},
     {"guard", scGuard, 0}, {"guard_off", scGuardOff, 0}, {"idle_errors", scIdleErrors, 0},
@@ -7090,6 +7164,7 @@ static const Scenario SCENARIOS[] = {
     {"elm_zero_spam", scElmZeroSpamCache, 0},
     {"elm_passthrough_coalesce", scElmPassthroughCoalesce, 0},
     {"elm_safety_gates", scElmSafetyGates, 0},
+    {"elm_app_quirks_and_ssm", scElmAppQuirksAndSsm, 0},
 };
 
 static const Scenario *s_sc = nullptr;

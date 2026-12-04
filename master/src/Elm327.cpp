@@ -219,10 +219,10 @@ void elmSimClearTx() {
 
 /* ═══════════════════════════ state & caches ═══════════════════════════════ */
 
-static constexpr size_t RX_RING_CAP    = 512;
-static constexpr size_t CMD_LINE_MAX   = 96;
+static constexpr size_t RX_RING_CAP     = 1024;
+static constexpr size_t CMD_LINE_MAX    = 256;
 static constexpr size_t RAW_CACHE_SLOTS = 16;
-static constexpr uint32_t MISS_HOLD_MS = 2000;   // suppress repeated unsupported/silent polls
+static constexpr uint32_t MISS_HOLD_MS  = 2000;   // suppress repeated unsupported/silent polls
 
 struct ObdSniffSlot {
     uint32_t atMs  = 0;
@@ -233,15 +233,15 @@ struct ObdSniffSlot {
 };
 
 struct RawCacheSlot {
-    bool     used   = false;
-    uint32_t atMs   = 0;
-    uint32_t txId   = 0;
-    uint32_t rxId   = 0;
-    uint8_t  reqLen = 0;
-    uint8_t  req[16] = {};
-    IsoResult res   = ISO_NO_REPLY;
-    uint8_t  rspLen = 0;
-    uint8_t  rsp[128] = {};
+    bool     used    = false;
+    uint32_t atMs    = 0;
+    uint32_t txId    = 0;
+    uint32_t rxId    = 0;
+    uint8_t  reqLen  = 0;
+    uint8_t  req[64] = {};
+    IsoResult res    = ISO_NO_REPLY;
+    uint8_t  rspLen  = 0;
+    uint8_t  rsp[160] = {};
 };
 
 struct ElmSession {
@@ -252,6 +252,8 @@ struct ElmSession {
     bool     autoFmt   = true;   // ATCAF1
     bool     showDlc   = false;  // ATD0
     bool     autoProto = true;   // ATSP0 / ATSPA6
+    bool     extProto  = false;  // ATSP7 / ATSP9 (29-bit CAN)
+    uint8_t  canPrio   = 0x18;   // ATCP hh (top 5/8 bits of 29-bit header)
     uint32_t txId      = 0;      // 0 = standard OBD-II (0x7E0 / 0x7DF)
     uint32_t rxFilter  = 0;      // 0 = auto from txId
     uint32_t fcTxId    = 0;      // 0 = auto from txId
@@ -266,6 +268,8 @@ struct ElmSession {
         autoFmt   = true;
         showDlc   = false;
         autoProto = true;
+        extProto  = false;
+        canPrio   = 0x18;
         txId      = 0;
         rxFilter  = 0;
         fcTxId    = 0;
@@ -328,9 +332,10 @@ static bool lookupSniffedPid(uint8_t pid, uint8_t out[4], uint8_t &outLen, uint3
 /* ═══════════════════════════ output helpers ═══════════════════════════════ */
 
 struct OutBuf {
-    char   buf[1024];
+    char   buf[2048];
     size_t len = 0;
 
+    void clear() { len = 0; }
     void putc(char c) {
         if (len + 1 < sizeof(buf)) buf[len++] = c;
     }
@@ -880,6 +885,144 @@ static bool handleModeDtcCached(OutBuf &out, uint8_t sid, uint32_t effTxId) {
     return emitted;
 }
 
+static bool decodeHexBytes(const char *hex, size_t nChars, uint8_t *out, size_t cap, size_t &written) {
+    written = 0;
+    if (nChars == 0 || (nChars & 1) != 0) return false;
+    for (size_t i = 0; i < nChars; i += 2) {
+        if (written >= cap) return false;
+        if (!isxdigit((unsigned char)hex[i]) || !isxdigit((unsigned char)hex[i + 1])) return false;
+        char pair[3] = { hex[i], hex[i + 1], '\0' };
+        out[written++] = (uint8_t)strtoul(pair, nullptr, 16);
+    }
+    return true;
+}
+
+/** Synthesize Subaru SSM2 `0xAA` (ECU Init) and `0xA8` (Memory/Switch Read) from RAM with 0 CAN TX. */
+static bool handleSsmCached(OutBuf &out, const uint8_t *req, size_t reqLen) {
+    if (!reqLen) return false;
+
+    // 1. SSM2 0xAA Init: reconstruct EA <sysId[3]> <romId[5]> <flags[N]> from Cfg
+    if (req[0] == 0xAA && reqLen == 1) {
+        uint8_t rsp[160];
+        size_t rspLen = 0;
+        Cfg.lock();
+        uint8_t sys[3], rom[5], flg[148];
+        size_t nSys = 0, nRom = 0, nFlg = 0;
+        const bool have = strlen(Cfg.ecuSysId) == 6 && strlen(Cfg.ecuId) == 10 &&
+                          strlen(Cfg.ecuFlags) >= 64 &&
+                          decodeHexBytes(Cfg.ecuSysId, 6, sys, sizeof sys, nSys) &&
+                          decodeHexBytes(Cfg.ecuId, 10, rom, sizeof rom, nRom) &&
+                          decodeHexBytes(Cfg.ecuFlags, strlen(Cfg.ecuFlags), flg, sizeof flg, nFlg);
+        if (have && 1 + nSys + nRom + nFlg <= sizeof(rsp)) {
+            rsp[0] = 0xEA;
+            memcpy(rsp + 1, sys, 3);
+            memcpy(rsp + 4, rom, 5);
+            memcpy(rsp + 9, flg, nFlg);
+            rspLen = 9 + nFlg;
+        }
+        Cfg.unlock();
+        if (rspLen >= 41) {
+            bumpStat(&ElmStatus::cacheHits);
+            formatIsoReply(out, 0x7E8, rsp, rspLen);
+            return true;
+        }
+        return false;
+    }
+
+    // 2. SSM2 0xA8 Read: `A8 00 <addr_hi> <addr_mid> <addr_lo> ...`
+    if (req[0] == 0xA8 && reqLen >= 5 && req[1] == 0x00 && ((reqLen - 2) % 3) == 0) {
+        const size_t nAddr = (reqLen - 2) / 3;
+        if (nAddr == 0 || 1 + nAddr > 128) return false;
+
+        struct SsmSwBit { uint32_t addr; uint8_t bit; uint16_t metric; };
+        static const SsmSwBit SSM_SW[] = {
+            { 0x000062, 2, METRIC_ID_SW_AC         }, { 0x000062, 3, METRIC_ID_SW_PWR_STEER },
+            { 0x000062, 4, METRIC_ID_SW_IGNITION   }, { 0x000062, 7, METRIC_ID_SW_IDLE      },
+            { 0x000062, 8, METRIC_ID_SW_NEUTRAL    }, { 0x000063, 1, METRIC_ID_SW_ELEC_LOAD },
+            { 0x000063, 2, METRIC_ID_SW_KNOCK2     }, { 0x000063, 3, METRIC_ID_SW_KNOCK     },
+            { 0x000063, 7, METRIC_ID_SW_STARTER    }, { 0x000064, 3, METRIC_ID_SW_WIPER     },
+            { 0x000064, 4, METRIC_ID_SW_LIGHTS     }, { 0x000064, 5, METRIC_ID_SW_BLOWER    },
+            { 0x000064, 6, METRIC_ID_SW_DEFOGGER   }, { 0x000065, 4, METRIC_ID_SW_FUEL_PUMP },
+            { 0x000065, 5, METRIC_ID_SW_RAD_FAN2   }, { 0x000065, 6, METRIC_ID_SW_RAD_FAN1  },
+            { 0x000065, 8, METRIC_ID_SW_AC_COMP    }, { 0x000068, 7, METRIC_ID_SW_OIL_PRESS },
+            { 0x000121, 4, METRIC_ID_SW_BRAKE      }, { 0x000121, 7, METRIC_ID_SW_STOP_LIGHT},
+            { 0x000121, 8, METRIC_ID_SW_CLUTCH     },
+        };
+
+        uint8_t rsp[129];
+        rsp[0] = 0xE8;
+        bool allResolved = true;
+
+        Cfg.lock();
+        const uint32_t fastMs = Cfg.elmFastMs;
+        const uint32_t slowMs = Cfg.elmSlowMs;
+        for (size_t k = 0; k < nAddr; k++) {
+            const uint32_t addr = ((uint32_t)req[2 + k * 3] << 16) |
+                                  ((uint32_t)req[3 + k * 3] << 8) |
+                                  (uint32_t)req[4 + k * 3];
+            bool gotByte = false;
+            uint8_t byteVal = 0;
+
+            for (size_t i = 0; i < Cfg.ssm.size(); i++) {
+                const RtSsm &e = Cfg.ssm[i];
+                const uint8_t w = (e.bytes == 2) ? 2 : 1;
+                if (addr != e.address && !(w == 2 && addr == e.address + 1)) continue;
+                float val = 0; uint32_t age = 0; uint8_t src = 0;
+                const uint32_t lim = (e.periodMs == 0 || e.periodMs <= 250) ? fastMs : slowMs;
+                if (!lookupMetricSmart(e.metricId, val, age, src) || !metricFreshEnough(age, src, lim))
+                    continue;
+                const double scaled = ((double)val - (double)e.offset) / (double)e.scale;
+                int64_t iv = (int64_t)llround(scaled);
+                uint32_t raw = 0;
+                if (e.isSigned) {
+                    const int64_t lo = (w == 2) ? -32768LL : -128LL;
+                    const int64_t hi = (w == 2) ?  32767LL :  127LL;
+                    if (iv < lo) iv = lo;
+                    if (iv > hi) iv = hi;
+                    raw = (uint32_t)iv & (w == 2 ? 0xFFFFu : 0xFFu);
+                } else {
+                    const int64_t hi = (w == 2) ? 65535LL : 255LL;
+                    if (iv < 0) iv = 0;
+                    if (iv > hi) iv = hi;
+                    raw = (uint32_t)iv;
+                }
+                byteVal = (w == 2 && addr == e.address) ? (uint8_t)((raw >> 8) & 0xFF)
+                                                        : (uint8_t)(raw & 0xFF);
+                gotByte = true;
+                break;
+            }
+
+            if (!gotByte) {
+                bool anySwOnAddr = false;
+                uint8_t swByte = 0;
+                for (size_t s = 0; s < sizeof(SSM_SW) / sizeof(SSM_SW[0]); s++) {
+                    if (SSM_SW[s].addr != addr) continue;
+                    float sv = 0; uint32_t age = 0; uint8_t src = 0;
+                    if (metricLookup(SSM_SW[s].metric, sv, age, src) && metricFreshEnough(age, src, slowMs)) {
+                        anySwOnAddr = true;
+                        if (sv >= 0.5f) swByte |= (uint8_t)(1u << (SSM_SW[s].bit - 1));
+                    }
+                }
+                if (anySwOnAddr) {
+                    byteVal = swByte;
+                    gotByte = true;
+                }
+            }
+
+            if (!gotByte) { allResolved = false; break; }
+            rsp[1 + k] = byteVal;
+        }
+        Cfg.unlock();
+
+        if (allResolved) {
+            bumpStat(&ElmStatus::cacheHits);
+            formatIsoReply(out, 0x7E8, rsp, 1 + nAddr);
+            return true;
+        }
+    }
+    return false;
+}
+
 static IsoResult runCachedIso(uint32_t txId, uint32_t rxId, uint32_t fcId,
                               const uint8_t *req, size_t reqLen,
                               uint8_t *rsp, size_t rspCap, size_t &got,
@@ -906,22 +1049,36 @@ static IsoResult runCachedIso(uint32_t txId, uint32_t rxId, uint32_t fcId,
 }
 
 static void handleHexCommand(OutBuf &out, const char *cmd) {
-    const size_t nChars = strlen(cmd);
-    if (nChars < 2 || (nChars & 1) != 0) {
+    size_t nChars = strlen(cmd);
+    if (nChars < 2) {
         out.puts("?");
         out.eol(s_sess.linefeeds);
         return;
     }
-    uint8_t raw[16];
-    size_t rawLen = 0;
-    for (size_t i = 0; i < nChars && rawLen < sizeof(raw); i += 2) {
-        if (!isxdigit((unsigned char)cmd[i]) || !isxdigit((unsigned char)cmd[i + 1])) {
+    for (size_t i = 0; i < nChars; i++) {
+        if (!isxdigit((unsigned char)cmd[i])) {
             out.puts("?");
             out.eol(s_sess.linefeeds);
             return;
         }
-        char pair[3] = { cmd[i], cmd[i + 1], '\0' };
-        raw[rawLen++] = (uint8_t)strtoul(pair, nullptr, 16);
+    }
+    // ELM327 v1.3+ allows a single trailing hex digit specifying the expected
+    // CAN response frame count (e.g. `010C1`, `01 0C 0D 05 11 2`, `09025`).
+    if ((nChars & 1) == 1) {
+        if (nChars < 3) {
+            out.puts("?");
+            out.eol(s_sess.linefeeds);
+            return;
+        }
+        nChars--;
+    }
+
+    uint8_t raw[128];
+    size_t rawLen = 0;
+    if (!decodeHexBytes(cmd, nChars, raw, sizeof(raw), rawLen) || !rawLen) {
+        out.puts("?");
+        out.eol(s_sess.linefeeds);
+        return;
     }
 
     const uint8_t *req = raw;
@@ -945,12 +1102,18 @@ static void handleHexCommand(OutBuf &out, const char *cmd) {
     }
 
     const uint8_t sid = req[0];
+    const bool toEcm = (customTx == 0 || customTx == 0x7DF || customTx == 0x7E0) &&
+                       (s_sess.rxFilter == 0 || s_sess.rxFilter == 0x7E8);
 
     // Standard Mode 01 to default / functional / ECM
-    if (sid == 0x01 && (customTx == 0 || customTx == 0x7DF || customTx == 0x7E0) &&
-        (s_sess.rxFilter == 0 || s_sess.rxFilter == 0x7E8)) {
+    if (sid == 0x01 && toEcm) {
         handleMode01(out, req, reqLen);
         return;
+    }
+
+    // Subaru SSM2 0xAA (ECU Init) & 0xA8 (Memory/Switch Read) synthesized from RAM
+    if ((sid == 0xAA || sid == 0xA8) && toEcm) {
+        if (handleSsmCached(out, req, reqLen)) return;
     }
 
     // Stationary safety gate on Mode 04 (OBD Clear DTCs) & Service 14 (UDS/KWP Clear DTCs)
@@ -1002,8 +1165,7 @@ static void handleHexCommand(OutBuf &out, const char *cmd) {
     }
 
     // Mode 09 (VIN / Cal ID / CVN) cached from DiagCodes / MasterConfig
-    if (sid == 0x09 && (customTx == 0 || customTx == 0x7DF || customTx == 0x7E0) &&
-        (s_sess.rxFilter == 0 || s_sess.rxFilter == 0x7E8)) {
+    if (sid == 0x09 && toEcm) {
         if (handleMode09Cached(out, req, reqLen)) return;
     }
 
@@ -1036,7 +1198,7 @@ static void handleHexCommand(OutBuf &out, const char *cmd) {
     const uint32_t rxId = resolveRxId(txId);
     const uint32_t fcId = s_sess.fcTxId ? s_sess.fcTxId : txId;
 
-    uint8_t rsp[128];
+    uint8_t rsp[160];
     size_t got = 0;
     bool wasCached = false, wasCoalesced = false;
     const IsoResult r = runCachedIso(txId, rxId, fcId, req, reqLen, rsp, sizeof rsp, got, wasCached, wasCoalesced);
@@ -1102,12 +1264,23 @@ static void handleAtCommand(OutBuf &out, const char *arg) {
     if (!strcmp(arg, "D"))   { s_sess.resetDefaults(); ok(); return; }
     if (!strcmp(arg, "I"))   { out.puts("ELM327 v1.5"); out.eol(lf); return; }
     if (!strcmp(arg, "@1"))  { out.puts("SUBARU TELEMETRY SMART BRIDGE"); out.eol(lf); return; }
+    if (!strcmp(arg, "@2"))  { out.puts("ELM327"); out.eol(lf); return; }
+    if (!strcmp(arg, "IGN")) { out.puts(diagBusAlive() ? "ON" : "OFF"); out.eol(lf); return; }
+    if (!strcmp(arg, "CS"))  { out.puts("T:00 R:00"); out.eol(lf); return; }
     if (!strcmp(arg, "DP"))  {
-        out.puts(s_sess.autoProto ? "AUTO, ISO 15765-4 (CAN 11/500)" : "ISO 15765-4 (CAN 11/500)");
+        if (s_sess.extProto)
+            out.puts(s_sess.autoProto ? "AUTO, ISO 15765-4 (CAN 29/500)" : "ISO 15765-4 (CAN 29/500)");
+        else
+            out.puts(s_sess.autoProto ? "AUTO, ISO 15765-4 (CAN 11/500)" : "ISO 15765-4 (CAN 11/500)");
         out.eol(lf);
         return;
     }
-    if (!strcmp(arg, "DPN")) { out.puts(s_sess.autoProto ? "A6" : "6"); out.eol(lf); return; }
+    if (!strcmp(arg, "DPN")) {
+        if (s_sess.extProto) out.puts(s_sess.autoProto ? "A7" : "7");
+        else                 out.puts(s_sess.autoProto ? "A6" : "6");
+        out.eol(lf);
+        return;
+    }
     if (!strcmp(arg, "RV"))  {
         float v = 12.6f; uint32_t age = 0; uint8_t src = 0;
         lookupMetricSmart(METRIC_ID_BATT_VOLTAGE, v, age, src);
@@ -1116,6 +1289,17 @@ static void handleAtCommand(OutBuf &out, const char *arg) {
         bumpStat(&ElmStatus::cacheHits);
         out.puts(vb);
         out.eol(lf);
+        return;
+    }
+    if (!strcmp(arg, "PPS")) {
+        for (int row = 0; row < 4; row++) {
+            for (int col = 0; col < 4; col++) {
+                char cell[16];
+                snprintf(cell, sizeof cell, "%02X:FF N%s", row * 4 + col, col < 3 ? "  " : "");
+                out.puts(cell);
+            }
+            out.eol(lf);
+        }
         return;
     }
     if (!strcmp(arg, "MA") || !strncmp(arg, "MR", 2) || !strncmp(arg, "MT", 2)) {
@@ -1134,20 +1318,37 @@ static void handleAtCommand(OutBuf &out, const char *arg) {
     if (!strcmp(arg, "D1"))   { s_sess.showDlc = true;  ok(); return; }
     if (!strcmp(arg, "CAF0")) { s_sess.autoFmt = false; ok(); return; }
     if (!strcmp(arg, "CAF1")) { s_sess.autoFmt = true;  ok(); return; }
+    if (!strncmp(arg, "CP", 2)) {
+        uint32_t v = 0;
+        if (parseHexArg(arg + 2, v, 2, 2)) {
+            s_sess.canPrio = (uint8_t)(v & 0x1F);
+            ok();
+            return;
+        }
+    }
     if (!strcmp(arg, "CFC0") || !strcmp(arg, "CFC1") ||
         !strcmp(arg, "AT0")  || !strcmp(arg, "AT1")  || !strcmp(arg, "AT2") ||
         !strcmp(arg, "AL")   || !strcmp(arg, "NL")   || !strcmp(arg, "KW0") ||
-        !strcmp(arg, "PC")   || !strcmp(arg, "BI")   || !strncmp(arg, "BRD", 3) ||
-        !strncmp(arg, "BRT", 3) || !strncmp(arg, "CP", 2) || !strncmp(arg, "CF", 2) ||
-        !strncmp(arg, "CM", 2)  || !strncmp(arg, "FCSD", 4) || !strncmp(arg, "FCSM", 4)) {
+        !strcmp(arg, "PC")   || !strcmp(arg, "BI")   || !strcmp(arg, "SI")  ||
+        !strcmp(arg, "FI")   || !strcmp(arg, "LP")   || !strcmp(arg, "BD")  ||
+        !strncmp(arg, "BRD", 3)  || !strncmp(arg, "BRT", 3) || !strncmp(arg, "CF", 2)   ||
+        !strncmp(arg, "CM", 2)   || !strncmp(arg, "FCSD", 4)|| !strncmp(arg, "FCSM", 4) ||
+        !strncmp(arg, "PP", 2)   || !strncmp(arg, "SW", 2)  || !strncmp(arg, "IIA", 3)  ||
+        !strncmp(arg, "WM", 2)   || !strncmp(arg, "IB", 2)  || !strncmp(arg, "CV", 2)) {
         ok();
         return;
     }
     if (!strncmp(arg, "SP", 2) || !strncmp(arg, "TP", 2)) {
         const char *p = arg + 2;
-        if (*p == 'A' && p[1]) { s_sess.autoProto = true; ok(); return; }
+        if (*p == 'A' && strlen(p) == 2 && isxdigit((unsigned char)p[1])) {
+            s_sess.autoProto = true;
+            s_sess.extProto  = (p[1] == '7' || p[1] == '9');
+            ok();
+            return;
+        }
         if (strlen(p) == 1 && isxdigit((unsigned char)*p)) {
             s_sess.autoProto = (*p == '0');
+            s_sess.extProto  = (*p == '7' || *p == '9');
             ok();
             return;
         }
@@ -1165,7 +1366,10 @@ static void handleAtCommand(OutBuf &out, const char *arg) {
     }
     if (!strncmp(arg, "SH", 2)) {
         uint32_t v = 0;
+        const size_t digits = strlen(arg + 2);
         if (parseHexArg(arg + 2, v, 3, 8)) {
+            if (digits == 6 && s_sess.extProto && v > 0x7FF)
+                v |= ((uint32_t)s_sess.canPrio << 24);
             s_sess.txId = v;
             ok();
             return;
@@ -1197,8 +1401,11 @@ static void handleAtCommand(OutBuf &out, const char *arg) {
     out.eol(lf);
 }
 
+static OutBuf s_outBuf;
+
 static void processCommandLine(const char *rawLine) {
-    OutBuf out;
+    OutBuf &out = s_outBuf;
+    out.clear();
     if (s_sess.echo) {
         out.puts(rawLine);
         out.eol(s_sess.linefeeds);
