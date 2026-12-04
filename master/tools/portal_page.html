@@ -523,7 +523,7 @@ async function save(andReboot){
    on the Car tab. A row: [key, label, type, arg, about] - type 'bool', 'sel'
    (arg: [[value, text], ...]), 'num' (arg: [min, max, step]) or 'str' (arg:
    its longest, in bytes); about: the line under the label. */
-const REBOOT_KEYS=['bitrate_kbps','wifi_channel','ap_ssid','ap_pass','portal_on','can_sp875','can_timing','bb_on','elm_on','elm_name','elm_link','elm_rx','elm_tx','elm_key','elm_baud'];
+const REBOOT_KEYS=['bitrate_kbps','wifi_channel','ap_ssid','ap_pass','portal_on','can_sp875','can_timing','bb_on','elm_on','elm_name','elm_link','elm_rx','elm_tx','elm_key','elm_state','elm_baud'];
 const SET_MAIN=[
  ['Requests and learning',[
   ['diag_mode','What the master may ask','sel',[[0,'Auto: listen → OBD-II → SSM2'],[1,'SSM2 requests only'],[2,'OBD-II requests only'],[3,'Both, no preference'],[4,'Listen only - nothing is transmitted']],
@@ -593,6 +593,7 @@ const SET_ADV=[
   ['elm_rx','HC-05 TXD to GPIO','num',[1,48],'the master\'s receive pin · free GPIOs only: 1, 2, 7-18, 21, 38-42, 47, 48'],
   ['elm_tx','HC-05 RXD to GPIO','num',[1,48],'the master\'s transmit pin'],
   ['elm_key','HC-05 KEY/EN to GPIO','num',[-1,48],'-1 = not wired (then hold the module\'s button at power-up to set it up)'],
+  ['elm_state','HC-05 STATE to GPIO','num',[-1,48],'-1 = not wired · high while a phone is connected: the master then knows, rather than guessing from the app\'s last message'],
   ['elm_baud','HC-05 data rate','sel',[[9600,'9600 (out of the box)'],[19200,'19200'],[38400,'38400 (after Set up)'],[57600,'57600'],[115200,'115200']]],
   ['elm_fast_ms','Serve fast values from memory up to','num',[20,5000],'ms old (RPM, speed, throttle, boost, Mode 21/22) before asking the car'],
   ['elm_slow_ms','Serve slow values from memory up to','num',[100,30000],'ms old (temperatures, trims, battery, trouble codes) before asking the car']]],
@@ -721,8 +722,13 @@ function renderHome(){
  const E=d.elm;
  if(E&&E.on&&E.run&&E.link===1){
   const saved=E.hits+E.coal,tot=saved+E.bus,talk=E.heard>=0&&E.heard<30000;
-  say+=`<br><span class="${talk?'ok':'muted'}"><b>Bluetooth ELM327 (HC-05 '${esc(E.name)}')</b>: ${talk?'an app is talking to it':
-   `waiting for an app - pair '${esc(E.name)}' (PIN 1234) in the phone's Bluetooth settings, then choose it in the OBD app${E.heard<0?' (nothing heard from the module yet)':''}`}</span>`+
+  // With STATE wired the module says whether a phone is on it; without, only
+  // an app's messages do.
+  const st=E.phone===1?(talk?'a phone is connected and its app is talking to it':
+    `a phone is connected - choose '${esc(E.name)}' in its OBD app (a Bluetooth, not Bluetooth LE, adapter)`):
+   talk?'an app is talking to it':
+   `waiting for a phone - pair '${esc(E.name)}' (PIN 1234) in its Bluetooth settings, then choose it in the OBD app${E.phone<0&&E.heard<0?' (nothing heard from the module yet)':''}`;
+  say+=`<br><span class="${E.phone===1||talk?'ok':'muted'}"><b>Bluetooth ELM327 (HC-05 '${esc(E.name)}')</b>: ${st}</span>`+
    (tot?` · ${saved} answered without touching the bus (${Math.round(100*saved/tot)}%), ${E.bus} asked on CAN.`:'.')+
    (E.ref?` ${E.ref} refused: they change a computer while the car moves, or reprogram one.`:'')+
    (E.hc05?` <span class="${E.hbusy?'acc':'muted'}">HC-05 setup: ${esc(E.hc05)}</span>`:'');

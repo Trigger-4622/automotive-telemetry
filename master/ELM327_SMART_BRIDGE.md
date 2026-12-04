@@ -56,6 +56,7 @@ Running on the HC-05 has two side effects:
 | TXD | GPIO 18 | `elm_rx` |
 | RXD | GPIO 17 | `elm_tx` |
 | EN / KEY *(optional)* | GPIO 7, or any free one | `elm_key` (-1 = not wired) |
+| STATE *(optional)* | GPIO 8, or any free one | `elm_state` (-1 = not wired) |
 
 - **Choosing pins.** Only free GPIOs are taken: 1, 2, 7-18, 21, 38-42, 47, 48. The CAN pair (4, 5), BOOT (0), the light sensor (6), flash, octal PSRAM, USB and the strapping pins are refused.
 - **Voltage.** The HC-05's signal pins are 3.3 V, so they connect to the ESP32 directly.
@@ -85,7 +86,13 @@ Running on the HC-05 has two side effects:
 
 Without step 2, the module works as it comes: it is named "HC-05", its PIN is 1234, and it runs at 9600 baud (`elm_baud`'s default).
 
-**How the master knows an app is connected:** the module does not report its link, so the master counts an app as connected while it has sent something in the last 30 s. That is also what holds the master's sleep off.
+**How the master knows a phone is connected:** with the **STATE** pin wired (`elm_state`), the module says so. STATE (its PIO9) is high while a phone is connected:
+
+- **A phone connects:** STATE has to stay high for a whole second before it counts, because some clones put their blinking LED on that pin instead.
+- **The phone leaves:** the master knows the moment STATE goes low, and drops any half-typed command with it.
+- **While a phone is connected:** **Set up the HC-05** is refused. KEY high would drop the phone, and the module takes no AT commands with a link up.
+
+Without STATE wired, an app counts as connected while it has sent something in the last 30 s. Either way, a connection holds the master's sleep off.
 
 ## 3. Three-Tier Smart Cache & Anti-Spam Engine
 
@@ -177,6 +184,7 @@ Configured in the **Master Web Portal** (`http://192.168.4.1` → **Settings** t
 | `elm_link` | `0` | `0` / `1` | `0` built-in Bluetooth LE; `1` an HC-05 module on UART1 (Bluetooth Classic, pairs in the phone's Bluetooth list) *(reboot key)* |
 | `elm_rx`, `elm_tx` | `18`, `17` | free GPIOs | The master's UART pins: `elm_rx` to the HC-05's TXD, `elm_tx` to its RXD *(reboot keys)* |
 | `elm_key` | `-1` | `-1`, free GPIO | The HC-05's KEY/EN, so the master can set it up itself *(reboot key)* |
+| `elm_state` | `-1` | `-1`, free GPIO | The HC-05's STATE: high while a phone is connected *(reboot key)* |
 | `elm_baud` | `9600` | 9600-115200 | The HC-05's data rate; *Set up the HC-05* makes it 38400 *(reboot key)* |
 | `elm_fast_ms` | `100` | `20..5000 ms` | Max cache age for fast PIDs (`RPM`, `Speed`, `MAP`, `Throttle`, `Timing`, `MAF`) before refreshing from bus |
 | `elm_slow_ms` | `1000` | `100..30000 ms` | Max cache age for slow PIDs (`Coolant`, `IAT`, `Fuel`, `Trims`, `Voltage`, raw DIDs) |
@@ -202,6 +210,7 @@ The **Home** tab (`/api/live` → `elm`) shows the bridge whenever it is switche
   - `elm_wait_floor`: a transmission computer answering in 120 ms with `ATST 0A` (40 ms) and `obd_p2can` 150 is answered and nothing else of the master's goes out meanwhile; with `obd_p2can` 0 the same request is `NO DATA`.
   - `elm_hc05_link`: on an HC-05 the ESP32's own Bluetooth is not started; a phone pairs with the module as it comes, its app's ATZ / 0100 are answered through it, it counts as connected while it talks, and only free, distinct pins are taken.
   - `elm_hc05_setup_key`: through the KEY pin, the module becomes OBDII / PIN 1234 at 38400; `elm_baud` follows and is saved; an app is answered at the new rate.
+  - `elm_hc05_state`: with STATE wired, a phone counts as connected after STATE has been high for a second, before its app says anything. It holds sleep off, Set up is refused while it is on, and it is gone as soon as STATE drops. STATE cannot share a pin with KEY or a CAN pin.
   - `elm_hc05_setup_button`: without a KEY wire the page is told to hold the button; with it held at power-up, a firmware 3.0 module (quoted PIN) is set up; one that answers no AT is reported.
   - `elm_app_quirks_and_ssm`: ELM327 v1.3+ trailing frame-count digits (`010C1`, `01 0C 0D 2`), `ATIGN`/`AT@2`/`ATCS`/`ATPP`/`ATPPS`/29-bit `ATSP7`+`ATCP18`, and zero-CAN-TX Subaru SSM2 `AA` ECU init + `A8 00` multi-address & switch synthesis.
 - Full ESP32-S3 firmware (`pio run -d master`) and QEMU (`pio run -d master/test_qemu`) builds verified.

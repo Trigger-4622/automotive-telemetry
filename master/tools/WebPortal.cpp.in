@@ -412,6 +412,7 @@ void WebPortal::setupRoutes() {
             el["link"] = es.link;
             if (es.link == ELM_LINK_HC05) {
                 el["heard"] = es.heardAgoMs == UINT32_MAX ? -1 : (long)es.heardAgoMs;
+                el["phone"] = es.phone;
                 if (es.hc05[0]) el["hc05"] = (const char *)es.hc05;
                 el["hbusy"] = es.hc05Busy;
             }

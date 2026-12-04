@@ -235,7 +235,7 @@ void MasterConfig::loadDefaults() {
     elmOn = false;
     strlcpy(elmName, "OBDII", sizeof(elmName));
     elmFastMs = 100; elmSlowMs = 1000;
-    elmLink = 0; elmRxPin = 18; elmTxPin = 17; elmBaud = 9600; elmKeyPin = -1;
+    elmLink = 0; elmRxPin = 18; elmTxPin = 17; elmBaud = 9600; elmKeyPin = -1; elmStatePin = -1;
 
     unlock();
     reseedPids();
@@ -646,6 +646,7 @@ void MasterConfig::toJson(JsonDocument &doc) const {
     doc["elm_tx"]       = elmTxPin;
     doc["elm_baud"]     = elmBaud;
     doc["elm_key"]      = elmKeyPin;
+    doc["elm_state"]    = elmStatePin;
     JsonArray li = doc["log_ids"].to<JsonArray>();
     for (uint16_t id : logIds) li.add(id);
     JsonArray ra = doc["reads"].to<JsonArray>();
@@ -896,12 +897,18 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
         const int rx  = jint(v["elm_rx"],  elmRxPin, 0, 48);
         const int tx  = jint(v["elm_tx"],  elmTxPin, 0, 48);
         const int key = jint(v["elm_key"], elmKeyPin, -1, 48);
-        if (elmPinFree(rx) && elmPinFree(tx) && (key < 0 || elmPinFree(key)) &&
-            rx != tx && rx != key && tx != key) {
-            elmRxPin = (int8_t)rx; elmTxPin = (int8_t)tx; elmKeyPin = (int8_t)key;
-        } else if (rx != elmRxPin || tx != elmTxPin || key != elmKeyPin) {
-            log_w("config: HC-05 pins %d/%d/%d not taken - free, different GPIOs only "
-                  "(1, 2, 7-18, 21, 38-42, 47, 48)", rx, tx, key);
+        const int st  = jint(v["elm_state"], elmStatePin, -1, 48);
+        const int pins[4] = { rx, tx, key, st };
+        bool ok = elmPinFree(rx) && elmPinFree(tx) && (key < 0 || elmPinFree(key)) &&
+                  (st < 0 || elmPinFree(st));
+        for (int i = 0; ok && i < 4; i++)
+            for (int j = i + 1; ok && j < 4; j++)
+                if (pins[i] >= 0 && pins[i] == pins[j]) ok = false;
+        if (ok) {
+            elmRxPin = (int8_t)rx; elmTxPin = (int8_t)tx; elmKeyPin = (int8_t)key; elmStatePin = (int8_t)st;
+        } else if (rx != elmRxPin || tx != elmTxPin || key != elmKeyPin || st != elmStatePin) {
+            log_w("config: HC-05 pins %d/%d/%d/%d not taken - free, different GPIOs only "
+                  "(1, 2, 7-18, 21, 38-42, 47, 48)", rx, tx, key, st);
         }
     }
     {

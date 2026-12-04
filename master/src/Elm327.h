@@ -54,6 +54,7 @@ struct ElmStatus {
     char     why[48]   = "";     /**< Switched on but not running: why.        */
     uint8_t  link      = 0;      /**< ELM_LINK_BLE or ELM_LINK_HC05 (at boot).  */
     uint32_t heardAgoMs = UINT32_MAX; /**< HC-05: since the app's last byte.     */
+    int8_t   phone     = -1;     /**< HC-05 STATE: 1 a phone on it, 0 none, -1 not wired. */
     char     hc05[120] = "";     /**< "Set up the HC-05": what it did.          */
     bool     hc05Busy  = false;  /**< ...still at it.                           */
 };
@@ -101,6 +102,8 @@ void   elmSimHc05Reset(uint32_t dataBaud, bool quotedPin = false, bool deaf = fa
 void   elmSimHc05Button(bool held);
 /** A phone pairing with @p name / @p pin: true when it connects. */
 bool   elmSimHc05Pair(const char *name, const char *pin);
+/** The phone leaves (STATE low). */
+void   elmSimHc05Unpair();
 /** What the paired phone's app sends. Its answers land in elmSimReadTx(). */
 void   elmSimHc05App(const char *text);
 /** The module's name, PIN, data rate and mode (0 data, 1 mini AT, 2 full AT). */

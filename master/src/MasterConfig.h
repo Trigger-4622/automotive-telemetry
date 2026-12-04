@@ -473,6 +473,10 @@ public:
     /** The HC-05's KEY/EN pin on a master GPIO, -1 = not wired: with it the
      *  master puts the module into AT mode itself to set its name and PIN. */
     int8_t   elmKeyPin   = -1;
+    /** The HC-05's STATE pin on a master GPIO, -1 = not wired: high while a
+     *  phone is connected to the module (its PIO9). Without it the master can
+     *  tell a connection only from an app's bytes. */
+    int8_t   elmStatePin = -1;
     /** @return true for a GPIO the HC-05 may be wired to (MasterConfig.cpp). */
     static bool elmPinFree(int pin);
     /** @brief What a drive log records out of the box: enough to compare

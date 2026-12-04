@@ -7556,6 +7556,53 @@ static void scElmHc05SetupButton() {
     commonChecks();
 }
 
+/**
+ * The HC-05's STATE pin ("what about state?", 2026-12-04): high while a phone
+ * is connected to the module. Wired (elm_state), the master knows a phone is
+ * on it before its app sends a byte, and the moment it leaves - not 30 s after
+ * the app's last message. A phone holds sleep off; Set up is refused while one
+ * is connected (KEY high would drop it, and the module takes no AT commands
+ * with a link up). A pin left unwired reads "no phone" (pulled down).
+ */
+static void scElmHc05State() {
+    elmSimHc05Reset(9600);
+    storedConfig(R"({"elm_on":true,"elm_link":1,"elm_key":7,"elm_state":8,"start_delay_s":0})");
+    boot();
+    runUntil(3);
+    ElmStatus es; elmGetStatus(es);
+    check(es.phone == 0 && !es.connected, "STATE wired, nobody paired: no phone",
+          fmt("phone %d, connected %d", es.phone, es.connected));
+    check(elmSimHc05Pair("HC-05", "1234"), "a phone pairs");
+    runUntil(tNow() + 0.5);
+    elmGetStatus(es);
+    check(es.phone == 0, "STATE high for half a second is not yet a phone (a clone's LED blinks on it)",
+          fmt("%d", es.phone));
+    runUntil(tNow() + 0.8);
+    elmGetStatus(es);
+    check(es.phone == 1 && es.connected && es.heardAgoMs == UINT32_MAX,
+          "high a whole second: a phone is connected - before its app has said anything",
+          fmt("phone %d, connected %d", es.phone, es.connected));
+    check(elmClientConnected(), "and it holds sleep off");
+    char why[160] = "";
+    check(!elmHc05Setup(why, sizeof why) && strstr(why, "phone is connected"),
+          "Set up is refused while a phone is on the module", why);
+    const std::string z = hcCmd("ATZ\r");
+    check(z.find("ELM327") != std::string::npos, "its app is answered", z.substr(0, 30));
+    elmSimHc05Unpair();
+    runUntil(tNow() + 0.3);
+    elmGetStatus(es);
+    check(es.phone == 0, "the phone leaves: STATE says so at once", fmt("%d", es.phone));
+    check(es.connected, "(the app's last message still counts for 30 s)");
+    const std::string said = hc05SetupRun();
+    check(said.find("done") == 0, "with nobody on it, Set up works", said);
+
+    portalPost(R"({"elm_state":7})");
+    check(Cfg.elmStatePin == 8, "STATE on the KEY pin is not taken", fmt("%d", Cfg.elmStatePin));
+    portalPost(R"({"elm_state":5})");
+    check(Cfg.elmStatePin == 8, "nor on a CAN pin", fmt("%d", Cfg.elmStatePin));
+    commonChecks();
+}
+
 static const Scenario SCENARIOS[] = {
     {"auto", scAuto, 0}, {"silent", scSilent, 0}, {"mode_switch", scModeSwitch, 0},
     {"guard", scGuard, 0}, {"guard_off", scGuardOff, 0}, {"idle_errors", scIdleErrors, 0},
@@ -7684,6 +7731,7 @@ static const Scenario SCENARIOS[] = {
     {"elm_hc05_link", scElmHc05Link, 0},
     {"elm_hc05_setup_key", scElmHc05SetupKey, 0},
     {"elm_hc05_setup_button", scElmHc05SetupButton, 0},
+    {"elm_hc05_state", scElmHc05State, 0},
 };
 
 static const Scenario *s_sc = nullptr;

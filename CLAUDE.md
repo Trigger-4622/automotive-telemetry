@@ -948,8 +948,13 @@ when it does not (`lamp_hazard_switch`).
   (high: mini AT at the data rate; `AT+RESET` still high: full AT at 38400)
   or the module's button held at power-up, then name (`elm_name`), PIN 1234
   (both PSWD forms), slave, 38400 - `elm_baud` follows and is saved. The
-  module says nothing of its link: an app counts as connected while it has
-  sent something within 30 s (`s_heardMs`; it holds sleep off). The
+  module's STATE pin (`elm_state`, -1 = not wired, pulled down; its PIO9)
+  is high while a phone is connected: held high a whole second (a clone's
+  LED blinks on it) it is a phone, low at once it is gone and a half-typed
+  line goes with it; Set up is refused while a phone is on (`s_phone`,
+  `/api/live` `elm.phone`; `elm_hc05_state`). Without it, an app counts as
+  connected while it has sent something within 30 s (`s_heardMs`); either
+  holds sleep off. The
   simulator has an HC-05 model (data/mini/full AT, the wrong rate loses the
   bytes; `elm_hc05_link`, `elm_hc05_setup_key`, `elm_hc05_setup_button`).
   Not tried on the car: an app connecting (either link), what BLE's share of

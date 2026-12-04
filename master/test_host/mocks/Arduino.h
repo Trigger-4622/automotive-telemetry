@@ -97,6 +97,7 @@ inline void analogReadResolution(uint8_t) {}
 #define INPUT        0x01
 #define OUTPUT       0x03
 #define INPUT_PULLUP 0x05
+#define INPUT_PULLDOWN 0x09
 #ifndef LOW
 #define LOW  0
 #define HIGH 1
