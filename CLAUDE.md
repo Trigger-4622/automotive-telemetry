@@ -926,8 +926,17 @@ when it does not (`lamp_hazard_switch`).
   (`elm_wait_floor`: an answer after an ATST of 40 ms used to land in the next
   request's wait). `ATRV` is the voltage heard within a minute, or `?` (it
   made up 12.6 V). Holds deep sleep while a BLE client is connected (within
-  the 5-minute parked cap). Not tried on the car: an app connecting, and what
-  BLE's share of the radio costs ESP-NOW.
+  the 5-minute parked cap). The Home tab says what it is doing whenever it is
+  switched on - advertising (to be chosen in the OBD app's Bluetooth LE list:
+  a phone's own Bluetooth settings do not list it, an iPhone's never), not
+  started and why (`ElmStatus::why`, `/api/live` `elm.why`: Bluetooth's own
+  controller and host status, checked after `BLEDevice::init()`, which says
+  nothing), or saved on and waiting for a reboot (`elm_on` is read at boot);
+  it used to appear only once an app had talked to it ("I don't see it on
+  Bluetooth", 2026-12-04; `elm_start_fails`). Bluetooth is started before the
+  bridge takes its tables, so a bridge that did not start holds none and has
+  no task. Not tried on the car: an app connecting, and what BLE's share of
+  the radio costs ESP-NOW.
 - **Firmware update over Wi-Fi** (master only, `master/src/FwUpdate.*`;
   portal Settings > Device, `/api/update`): the upload goes into the spare
   app slot (app0/app1; a USB upload always writes app0 and resets otadata to

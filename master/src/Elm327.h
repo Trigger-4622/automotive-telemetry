@@ -51,6 +51,7 @@ struct ElmStatus {
     uint32_t coalesced = 0;      /**< Suppressed repeat misses/NRCs (0 CAN TX). */
     uint32_t busQueries = 0;     /**< Cache-miss exchanges sent on CAN.         */
     uint32_t refused   = 0;      /**< Refused by the service gate (elmGate).    */
+    char     why[48]   = "";     /**< Switched on but not running: why.        */
 };
 
 /** @brief With `Cfg.elmOn`: its memory, the BLE GATT server and its task;
@@ -79,5 +80,7 @@ void elmFeedBytes(const char *data, size_t len);
 void   elmSimConnect(bool connected);
 size_t elmSimReadTx(char *out, size_t cap);
 void   elmSimClearTx();
+/** The next elmBleStart() fails with @p why (nullptr: starts again). */
+void   elmSimStartFails(const char *why);
 /** @} */
 #endif

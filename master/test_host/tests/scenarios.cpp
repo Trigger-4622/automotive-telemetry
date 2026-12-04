@@ -7303,6 +7303,11 @@ static void scElmServiceGate() {
     elmSimConnect(true);
     runUntil(2.0);
     check(taskStarted("elm327"), "switched on, its task runs");
+    {
+        ElmStatus st; elmGetStatus(st);
+        check(st.enabled && st.running && !st.why[0], "and it is reported running before any app has talked to it",
+              fmt("enabled %d, running %d, why '%s'", st.enabled, st.running, st.why));
+    }
     publishMetric(METRIC_ID_SPEED, 45.0f, SRC_RAW);
     elmCmd("ATZ\r");
     elmCmd("ATE0\r");
@@ -7386,6 +7391,33 @@ static void scElmWaitFloor() {
     const std::string r0 = elmCmd("221017\r");
     check(r0.find("NO DATA") != std::string::npos, "with obd_p2can 0, ATST's 40 ms alone: NO DATA",
           r0.substr(0, r0.find('\r')));
+    commonChecks();
+}
+
+/**
+ * "I don't see it on Bluetooth" (2026-12-04): the portal showed the bridge
+ * only once an app had talked to it, so a bridge that never started looked
+ * like one nobody had found. Bluetooth that will not start now leaves its
+ * reason (ElmStatus::why, /api/live elm.why, the Home tab), no task and no
+ * tables; one that starts is reported running before any app connects.
+ */
+static void scElmStartFails() {
+    elmSimStartFails("Bluetooth did not start (41 KB free)");
+    storedConfig(R"({"elm_on":true,"start_delay_s":0})");
+    boot();
+    runUntil(4);
+    ElmStatus es; elmGetStatus(es);
+    check(es.enabled && !es.running, "switched on, Bluetooth refusing: on but not running",
+          fmt("enabled %d, running %d", es.enabled, es.running));
+    check(!strcmp(es.why, "Bluetooth did not start (41 KB free)"), "with the reason for the portal", es.why);
+    check(!taskStarted("elm327"), "and no task of its own");
+    elmSimConnect(true);
+    elmSimClearTx();
+    elmFeedBytes("ATZ\r", 4);
+    runUntil(5);
+    char tx[64];
+    check(elmSimReadTx(tx, sizeof tx) == 0, "nothing answers what reaches it");
+    elmSimStartFails(nullptr);
     commonChecks();
 }
 
@@ -7513,6 +7545,7 @@ static const Scenario SCENARIOS[] = {
     {"elm_off_by_default", scElmOffByDefault, 0},
     {"elm_service_gate", scElmServiceGate, 0},
     {"elm_wait_floor", scElmWaitFloor, 0},
+    {"elm_start_fails", scElmStartFails, 0},
 };
 
 static const Scenario *s_sc = nullptr;

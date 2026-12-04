@@ -30,6 +30,7 @@
 #include <BLEServer.h>
 #include <BLEUtils.h>
 #include <esp_bt.h>
+#include <esp_bt_main.h>
 #include <esp_wifi.h>
 #endif
 
@@ -45,6 +46,10 @@ void elmBleStop();
 void elmBleSend(const uint8_t *data, size_t len);
 bool elmBleIsConnected();
 }
+
+/** Why elmBleStart() said no, for the portal (ElmStatus::why): the bridge
+ *  switched on and nothing advertising used to look like nothing at all. */
+static char s_bleWhy[48] = "";
 
 #ifdef ESP_PLATFORM
 
@@ -104,10 +109,26 @@ extern "C" bool elmBleStart(const char *name) {
     esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
     esp_bt_controller_mem_release(ESP_BT_MODE_CLASSIC_BT);
 
+    const uint32_t heapBefore = ESP.getFreeHeap();
     BLEDevice::init(name && name[0] ? name : "OBDII");
+    // BLEDevice::init() says nothing when the controller or the host stack
+    // will not start (out of memory, mostly): ask them.
+    if (esp_bt_controller_get_status() != ESP_BT_CONTROLLER_STATUS_ENABLED ||
+        esp_bluedroid_get_status() != ESP_BLUEDROID_STATUS_ENABLED) {
+        snprintf(s_bleWhy, sizeof s_bleWhy, "Bluetooth did not start (%u KB free)",
+                 (unsigned)(heapBefore / 1024));
+        log_e("ELM327 BLE: %s - controller %d, host %d", s_bleWhy,
+              (int)esp_bt_controller_get_status(), (int)esp_bluedroid_get_status());
+        return false;
+    }
     BLEDevice::setMTU(247);
     s_bleSrv = BLEDevice::createServer();
-    if (!s_bleSrv) return false;
+    if (!s_bleSrv) {
+        snprintf(s_bleWhy, sizeof s_bleWhy, "no Bluetooth server (%u KB free)",
+                 (unsigned)(ESP.getFreeHeap() / 1024));
+        log_e("ELM327 BLE: %s", s_bleWhy);
+        return false;
+    }
     s_bleSrv->setCallbacks(&s_srvCb);
 
     // Profile 1: Veepeak / Vgate iCar Pro / Viecar (FFF0: FFF1 notify, FFF2 write)
@@ -139,7 +160,9 @@ extern "C" bool elmBleStart(const char *name) {
     adv->setMaxPreferred(0x12);
     BLEDevice::startAdvertising();
     s_bleInited = true;
-    log_i("ELM327 BLE: advertising as '%s' (services FFF0 + FFE0)", name && name[0] ? name : "OBDII");
+    log_i("ELM327 BLE: advertising as '%s' (services FFF0 + FFE0; Bluetooth took %u KB, %u KB left)",
+          name && name[0] ? name : "OBDII", (unsigned)((heapBefore - ESP.getFreeHeap()) / 1024),
+          (unsigned)(ESP.getFreeHeap() / 1024));
     return true;
 }
 
@@ -183,7 +206,13 @@ static char   s_simTx[8192];
 static size_t s_simTxLen   = 0;
 static portMUX_TYPE s_simMux = portMUX_INITIALIZER_UNLOCKED;
 
-extern "C" bool elmBleStart(const char *) { s_simBleUp = true; return true; }
+static const char *s_simStartFails = nullptr;
+extern "C" bool elmBleStart(const char *) {
+    if (s_simStartFails) { strlcpy(s_bleWhy, s_simStartFails, sizeof s_bleWhy); return false; }
+    s_simBleUp = true;
+    return true;
+}
+void elmSimStartFails(const char *why) { s_simStartFails = why; }
 extern "C" void elmBleStop()              { s_simBleUp = false; s_simBleConn = false; }
 extern "C" bool elmBleIsConnected()       { return s_simBleUp && s_simBleConn; }
 
@@ -1620,6 +1649,15 @@ void elmBegin() {
         return;                      // no task, no tables, no radio time
     }
 
+    // Bluetooth first: its tables are taken only for a bridge that runs, and
+    // never handed back while the receive task's sniffer may be reading them.
+    const bool running = elmBleStart(name);
+    if (!running) {
+        xSemaphoreTake(s_statMux, portMAX_DELAY);
+        strlcpy(s_status.why, s_bleWhy[0] ? s_bleWhy : "Bluetooth did not start", sizeof s_status.why);
+        xSemaphoreGive(s_statMux);
+        return;                      // no task, no tables
+    }
     if (!s_m) {
         // PSRAM first, the internal heap without it (before learnerBegin(),
         // which sizes its tables to what is left).
@@ -1627,18 +1665,22 @@ void elmBegin() {
         if (!p) p = calloc(1, sizeof(ElmMem));
         if (!p) {
             log_e("ELM327 bridge: no memory for its %u bytes - not started", (unsigned)sizeof(ElmMem));
+            elmBleStop();
+            xSemaphoreTake(s_statMux, portMAX_DELAY);
+            snprintf(s_status.why, sizeof s_status.why, "no memory for its %u bytes", (unsigned)sizeof(ElmMem));
+            xSemaphoreGive(s_statMux);
             return;
         }
-        s_m = new (p) ElmMem();      // the members' own defaults
+        if (!s_rxSem) s_rxSem = xSemaphoreCreateBinary();
+        portENTER_CRITICAL(&s_rxMux);
+        s_rxHead = s_rxTail = 0;
+        portEXIT_CRITICAL(&s_rxMux);
+        ElmMem *m = new (p) ElmMem();   // the members' own defaults
+        __sync_synchronize();            // whole before the receive task can see it
+        s_m = m;
     }
-    if (!s_rxSem) s_rxSem = xSemaphoreCreateBinary();
-    portENTER_CRITICAL(&s_rxMux);
-    s_rxHead = s_rxTail = 0;
-    portEXIT_CRITICAL(&s_rxMux);
-
-    const bool running = elmBleStart(name);
     xSemaphoreTake(s_statMux, portMAX_DELAY);
-    s_status.running = running;
+    s_status.running = true;
     xSemaphoreGive(s_statMux);
 
     xTaskCreatePinnedToCore(elmTask, "elm327", 6144, nullptr, 4, nullptr, 0);

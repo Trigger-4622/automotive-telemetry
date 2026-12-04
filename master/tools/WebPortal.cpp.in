@@ -408,6 +408,7 @@ void WebPortal::setupRoutes() {
             el["coal"] = es.coalesced;
             el["bus"]  = es.busQueries;
             el["ref"]  = es.refused;
+            if (es.why[0]) el["why"] = (const char *)es.why;
         }
 
         JsonObject b = doc["bus"].to<JsonObject>();

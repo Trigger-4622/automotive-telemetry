@@ -129,11 +129,11 @@ Configured in the **Master Web Portal** (`http://192.168.4.1` → **Settings** t
 | `elm_fast_ms` | `100` | `20..5000 ms` | Max cache age for fast PIDs (`RPM`, `Speed`, `MAP`, `Throttle`, `Timing`, `MAF`) before refreshing from bus |
 | `elm_slow_ms` | `1000` | `100..30000 ms` | Max cache age for slow PIDs (`Coolant`, `IAT`, `Fuel`, `Trims`, `Voltage`, raw DIDs) |
 
-The **Home** tab (`/api/live` → `elm`) displays live adapter status (`connected` vs `advertising`), `cache_hits`, `bus_queries`, `coalesced` suppressed polls, and total `commands`.
+The **Home** tab (`/api/live` → `elm`) shows the bridge whenever it is switched on: *advertising* (choose it in the app), *app connected* with the answers served from memory against those asked on CAN and the refusals, *switched on but did not start* with the reason (`elm.why`), or *switched on in the settings - starts after a reboot*.
 
 ### Quick Phone Setup
-1. Switch it on first - it is off by default: `http://192.168.4.1` → **Settings** → *Act as a Bluetooth ELM327 adapter*, Save; the master restarts.
-2. Do **not** pair in Android/iOS system Classic Bluetooth settings — open **Car Scanner ELM OBD2** (or **OBD Fusion** / **Torque**) directly.
+1. Switch it on first - it is off by default: `http://192.168.4.1` → **Settings** → *Act as a Bluetooth ELM327 adapter*, then **Save & reboot** (a plain Save keeps it off until the next boot). The Home tab then says *advertising*.
+2. It will **not** appear in the phone's own Bluetooth settings (an iPhone never lists a Bluetooth LE adapter there; don't pair it there on Android either) — open **Car Scanner ELM OBD2** (or **OBD Fusion** / **Torque**) and search from the app.
 3. Choose **Connection Type: Bluetooth LE (4.0+)** and select device **`OBDII`**.
    - If the app asks for an adapter profile, pick **Veepeak BLE** / **Vgate iCar Pro BLE 4.0** (`FFF0`) or **OBD-II BLE / HM-10** (`FFE0`).
 
