@@ -34,6 +34,7 @@ Every feature in the repository is graded honestly by its real-world test status
 | Rule-Driven Automatic Screen Switching (`AutoScreen`) | Screens | **Verified** | Conditional pop-up screens (reverse, park/doors, shift/overheat, launch, braking) |
 | Global Safety Watchdog & Telltale Warning Strip | Screens | **Verified** | Raw-value policing across all screens with hysteresis, mute-on-tap & escalation |
 | Live Day / Night Backlight Dimming | Master + Screens | **Verified** | Automatic vehicle light-switch sensing + live Studio brightness sliders |
+| Smart Bluetooth LE ELM327 Bridge (`Elm327.*`) | Master | **Experimental** | Dual-profile BLE (`FFF0` + `FFE0`), zero-CAN-TX telemetry synthesis, coalesced ISO-TP passthrough |
 | Generic Multi-ECU Discovery & Block Scanner (`Computers.*`) | Master | **Experimental** | Sweeps `0x700–0x7F7` & 29-bit ISO-TP, probes KWP2000 `21 <lid>` & UDS `22`, feeds learner |
 | 5th-Gen Subaru BIU (`0x750`) Gateway, Customizer & Actuator Tests | Master | **Experimental** | Decodes BIU switch/voltage/CVT blocks (`0x30–0x61`), KOEO `3B` writes & bounded `30` output tests |
 | Interactive ISO-TP Diagnostic Command Console | Master | **Experimental** | Raw hex request/response terminal in portal with stationary/KOEO safety interlocks |
@@ -68,6 +69,10 @@ Every feature in the repository is graded honestly by its real-world test status
 
 ### Experimental Capabilities
 
+- **Smart Bluetooth LE ELM327 Bridge (`master/src/Elm327.*`, [`master/ELM327_SMART_BRIDGE.md`](../master/ELM327_SMART_BRIDGE.md))** *(Experimental / WIP)*
+  - Advertises dual BLE GATT profiles (`0xFFF0` Veepeak/Vgate iCar Pro + `0xFFE0` HM-10/Car Scanner/Torque) as `"OBDII"` concurrently with Channel-1 ESP-NOW broadcasts (`WIFI_PS_MIN_MODEM` radio coexistence).
+  - **Zero-Spam Telemetry Synthesis:** Encodes live `MasterTelemetry` metrics (passive CAN, learned signals, OBD-II, and SSM2 equivalents) into SAE J1979 single- and multi-PID (`01 0C 0D 05 11`) replies with `0` CAN TX, and unions passive channels into `0100`/`0120`/... capability bitmaps even in `SILENT` listen-only mode.
+  - **Coalesced Safe Passthrough:** Caches Mode `09` VIN/Cal-ID/CVN, Mode `03`/`07`/`0A` DTCs, and 16 raw ISO-TP exchanges (`elm_fast_ms` = 100 ms, `elm_slow_ms` = 1000 ms) across custom headers (`ATSH 7E0`/`7E1`/`750`), suppresses repeated unsupported-PID probes (`2000 ms`), blocks `ATSH` onto active broadcast IDs (`CAN ERROR`), and gates Mode `04`/`14` DTC clearing on `speed <= 2 km/h`.
 - **Generic Multi-ECU Discovery, Block Search & Learner Integration (`master/src/Computers.*`)** *(Experimental)*
   - Scans `0x700–0x7F7` (automatically skipping any broadcast ID already heard on the wire to prevent arbitration collisions) plus 29-bit `0x18DB33F1`, identifying modules via OBD-II (`01 00`), SSM (`AA`), KWP2000 (`1A 80`), and UDS (`22 F1 97` / `F1 87`).
   - Sweeps KWP2000 `ReadDataByLocalIdentifier` (`21 01`..`21 FE`) and read-only `InputOutputControlByLocalIdentifier` (`30 <id> 01` `reportCurrentState`).

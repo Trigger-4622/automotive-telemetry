@@ -21,6 +21,7 @@
 #include "FwUpdate.h"
 #include "DriveLog.h"
 #include "RawRec.h"
+#include "Elm327.h"
 #include "Biu.h"
 #include "Computers.h"
 #include "Learner.h"
@@ -608,7 +609,7 @@ async function save(andReboot){
    on the Car tab. A row: [key, label, type, arg, about] - type 'bool', 'sel'
    (arg: [[value, text], ...]), 'num' (arg: [min, max, step]) or 'str' (arg:
    its longest, in bytes); about: the line under the label. */
-const REBOOT_KEYS=['bitrate_kbps','wifi_channel','ap_ssid','ap_pass','portal_on','can_sp875','can_timing','bb_on'];
+const REBOOT_KEYS=['bitrate_kbps','wifi_channel','ap_ssid','ap_pass','portal_on','can_sp875','can_timing','bb_on','elm_on','elm_name'];
 const SET_MAIN=[
  ['Requests and learning',[
   ['diag_mode','What the master may ask','sel',[[0,'Auto: listen → OBD-II → SSM2'],[1,'SSM2 requests only'],[2,'OBD-II requests only'],[3,'Both, no preference'],[4,'Listen only - nothing is transmitted']],
@@ -630,6 +631,9 @@ const SET_MAIN=[
  ['Power',[
   ['sleep_enabled','Sleep when the car is off','bool',0,'wakes on the first CAN activity'],
   ['sleep_idle_s','Sleep after','num',[10,3600],'seconds of silence on the bus']]],
+ ['Bluetooth ELM327',[
+  ['elm_on','Act as a Bluetooth ELM327 adapter','bool',0,'phone OBD apps (Car Scanner, Torque, OBD Fusion) connect over BLE — listened and recent values are served from memory without asking the car'],
+  ['elm_name','Bluetooth name','str',15,'1–15 characters · OBDII works out of the box with most apps']]],
  ['Wi-Fi',[
   ['wifi_channel','Display channel','num',[1,13],'must match every display · 1–13'],
   ['ap_ssid','Wi-Fi name','str',32,'1–32 characters'],
@@ -670,6 +674,9 @@ const SET_ADV=[
   ['hold_ms','A better source holds a value for','num',[0,5000],'ms'],
   ['ldr_dark','Light sensor: night below','num',[0,4095],'ADC'],
   ['ldr_light','Light sensor: day above','num',[0,4095],'ADC']]],
+ ['Bluetooth ELM327',[
+  ['elm_fast_ms','Serve fast values from memory up to','num',[20,5000],'ms old (RPM, speed, throttle, boost, Mode 21/22) before asking the car'],
+  ['elm_slow_ms','Serve slow values from memory up to','num',[100,30000],'ms old (temperatures, trims, battery, trouble codes) before asking the car']]],
  ['Wi-Fi',[
   ['portal_on','Start this Wi-Fi at boot','bool',0,'off: only the BOOT button, held 3 s while the master runs, brings this page back']]],
  ['Black box',[
@@ -787,7 +794,12 @@ function renderHome(){
   else if(d.guard.silent)say+='<span class="crit">Bus errors kept following our requests, so the master switched itself to listen-only.</span> See the Bus tab. ';
   else if(d.guard.bo_backoff)say+=`<span class="warn">TX backed off for ${Math.ceil(d.guard.bo_backoff/1000)} s after a bus-off.</span> `;
   else if(d.guard.pause)say+=`<span class="warn">Requests paused for ${Math.ceil(d.guard.pause/1000)} s after bus errors.</span> `;
-  if(todo)say+=`${todo} more ${todo===1?'is':'are'} being learned (Signals tab).`;
+  if(todo)say+=`${todo} more ${todo===1?'is':'are'} being learned (Signals tab). `;
+ }
+ if(d.elm&&d.elm.run&&(d.elm.conn||d.elm.cmds)){
+  const saved=d.elm.hits+d.elm.coal,tot=saved+d.elm.bus;
+  say+=`<br><span class="${d.elm.conn?'ok':'muted'}"><b>Bluetooth ELM327 (${esc(d.elm.name)})</b>: ${d.elm.conn?'app connected':'idle'}</span>`+
+   (tot?` · ${saved} answered without touching the bus (${Math.round(100*saved/tot)}%), ${d.elm.bus} asked on CAN.`:'.');
  }
  $('#dSay').innerHTML=say;$('#hNote').innerHTML=homeNotes(d);
  const q=$('#vq').value.trim().toLowerCase();
@@ -2241,8 +2253,8 @@ static void upChunk(HTTPRawStatus st, const uint8_t *buf, size_t n) {
 
 /** Every task's stack: {"name":[least left, size]}. */
 static void __attribute__((noinline)) addStacks(JsonObject so) {
-    StackView sv[12];
-    const size_t ns = masterStacks(sv, 12);
+    StackView sv[16];
+    const size_t ns = masterStacks(sv, 16);
     for (size_t i = 0; i < ns; i++) {
         JsonArray a = so[sv[i].name].to<JsonArray>();
         a.add(sv[i].minFree);
@@ -2403,6 +2415,19 @@ void WebPortal::setupRoutes() {
         doc["silent"] = st.silent;
         doc["settle"] = st.settleMs;
         doc["night"]  = st.night;
+        {
+            ElmStatus es;
+            elmGetStatus(es);
+            JsonObject el = doc["elm"].to<JsonObject>();
+            el["on"]   = es.enabled;
+            el["run"]  = es.running;
+            el["conn"] = es.connected;
+            el["name"] = (const char *)es.name;
+            el["cmds"] = es.cmds;
+            el["hits"] = es.cacheHits;
+            el["coal"] = es.coalesced;
+            el["bus"]  = es.busQueries;
+        }
 
         JsonObject b = doc["bus"].to<JsonObject>();
         b["alive"]   = st.busAlive;

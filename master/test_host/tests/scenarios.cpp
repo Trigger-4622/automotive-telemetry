@@ -20,6 +20,7 @@
 #include "esp_ota_ops.h"
 #include "DriveLog.h"
 #include "RawRec.h"
+#include "Elm327.h"
 #include "Biu.h"
 #include "Computers.h"
 #include <array>
@@ -1153,9 +1154,9 @@ static void scStackWatch() {
     }
     bool all = true;
     for (const char *want : {"twai_rx", "obd_poll", "broadcast", "housekeep", "busguard", "loopTask",
-                             "ssm2", "codes", "learner", "drivelog", "rawrec"})
+                             "ssm2", "codes", "learner", "drivelog", "rawrec", "elm327"})
         all &= (" " + names + " ").find(std::string(" ") + want + " ") != std::string::npos;
-    check(all && n == 11, "all eleven tasks report their stack", names);
+    check(all && n == 12, "all twelve tasks report their stack", names);
     check(sane, "each with its size and the least it has had left");
     // The raw recorder saves a held black box through LittleFS: 6 KB then, 4 without one.
     uint32_t rr = 0;
@@ -6792,6 +6793,185 @@ static void scRestartAnswersFirst() {
     check(simBugs() == 0, "no misuse of the driver", fmt("%d", simBugs()));
 }
 
+static std::string elmCmd(const char *line, double stepS = 0.03) {
+    elmSimClearTx();
+    elmFeedBytes(line, std::strlen(line));
+    const double deadline = tNow() + 1.2;
+    std::string acc;
+    while (tNow() < deadline) {
+        runUntil(tNow() + stepS);
+        char chunk[1024];
+        if (elmSimReadTx(chunk, sizeof chunk) > 0) {
+            acc += chunk;
+            if (acc.find('>') != std::string::npos) break;
+        }
+    }
+    return acc;
+}
+
+/**
+ * Smart ELM327 Tier 1: passive CAN & recent MasterTelemetry synthesis.
+ * In listen-only mode (0 CAN frames transmitted), an OBD app connects over BLE,
+ * runs AT handshake, reads ATRV voltage, 0100 supported-PID bitmap, single PIDs
+ * (010C RPM, 010D speed, 0105 coolant) and multi-PID requests (01 0C 0D 05 11)
+ * 20 times in a row - all answered accurately with 0 frames put on the CAN bus.
+ */
+static void scElmZeroSpamCache() {
+    storedConfig(R"({"diag_mode":4,"signals":[)"
+        R"({"can_id":561,"start":16,"len":16,"be":false,"signed":false,"scale":0.25,"offset":0,"metric":268,"mode":1,"name":"RPM"},)"
+        R"({"can_id":594,"start":16,"len":16,"be":true,"signed":false,"scale":0.05625,"offset":0,"metric":269,"mode":1,"name":"Speed"},)"
+        R"({"can_id":562,"start":0,"len":8,"be":false,"signed":false,"scale":0.392157,"offset":0,"metric":273,"mode":1,"name":"Throttle"},)"
+        R"({"can_id":864,"start":24,"len":8,"be":false,"signed":false,"scale":1.0,"offset":-40.0,"metric":261,"mode":1,"name":"Coolant"}]})");
+    boot();
+    elmSimConnect(true);
+    runUntil(1.0);
+    publishMetric(METRIC_ID_BATT_VOLTAGE, 14.2f, SRC_RAW);
+
+    check(elmCmd("ATZ\r").find("ELM327 v1.5") != std::string::npos, "ATZ identifies ELM327 v1.5");
+    check(elmCmd("ATE0\r\n").find("OK") != std::string::npos, "ATE0 accepted (CRLF)");
+    check(elmCmd("ATS0\r").find("OK") != std::string::npos, "ATS0 compact hex enabled");
+    check(elmCmd("ATSP0\r").find("OK") != std::string::npos, "ATSP0 auto protocol accepted");
+    check(elmCmd("ATDPN\r").find("A6") != std::string::npos, "ATDPN reports CAN 11/500 (A6)");
+    const std::string rv = elmCmd("ATRV\r");
+    check(rv.find("14.2V") != std::string::npos, "ATRV reads live battery voltage without CAN TX", rv);
+
+    const std::string p00 = elmCmd("0100\r");
+    check(p00.find("4100") != std::string::npos && p00 != "410000000000\r>",
+          "0100 advertises passively-decoded PIDs even in listen-only mode", p00);
+
+    std::string lastMulti;
+    for (int i = 0; i < 20; i++) {
+        publishMetric(METRIC_ID_BATT_VOLTAGE, 14.2f, SRC_RAW);
+        lastMulti = elmCmd("01 0C 0D 05 11\r", 0.01);
+    }
+    check(lastMulti.find("410C") != std::string::npos, "multi-PID Mode 01 synthesized from memory", lastMulti);
+    const std::string rep = elmCmd("\r", 0.01);
+    check(rep.find("410C") != std::string::npos, "empty CR repeats previous ELM327 command", rep);
+
+    check(sim::transmitted.empty(), "zero CAN frames transmitted across 25+ ELM327 queries",
+          fmt("%zu frames", sim::transmitted.size()));
+    ElmStatus es;
+    elmGetStatus(es);
+    check(es.connected && es.cacheHits >= 22 && es.busQueries == 0,
+          "all data requests served from smart cache",
+          fmt("hits=%u bus=%u", (unsigned)es.cacheHits, (unsigned)es.busQueries));
+    commonChecks();
+}
+
+/**
+ * Smart ELM327 Tier 2: coalesced on-demand passthrough & custom headers.
+ * Uncached Mode 09 VIN (multi-frame), custom BIU KWP2000 `1A 80` (`ATSH 750`),
+ * and unsupported PID `01FE` hit the bus once and coalesce rapid repeats.
+ */
+static void scElmPassthroughCoalesce() {
+    sim::others.enabled  = true;
+    sim::others.bmLegacy = true;
+    storedConfig(R"({"diag_mode":1,"start_delay_s":0,"dtc_poll_s":0,"elm_fast_ms":200,"elm_slow_ms":2000})");
+    boot();
+    elmSimConnect(true);
+    runUntil(1.5);
+
+    elmCmd("ATZ\r");
+    elmCmd("ATE0\r");
+
+    // Multi-frame VIN in default reassembled mode (ATH0) and raw header mode (ATH1)
+    const std::string vin0 = elmCmd("0902\r");
+    check(vin0.find("49 02 01") != std::string::npos && vin0.find("1:") != std::string::npos,
+          "0902 multi-frame VIN formatted as ELM327 0:/1:/2: blocks", vin0);
+    elmCmd("ATH1\r");
+    const uint64_t vinTxBefore = txCount([](const twai_message_t &m) {
+        return m.identifier == 0x7E0 && m.data[1] == 0x09;
+    }, 0);
+    const std::string vin1 = elmCmd("0902\r", 0.01);
+    check(vin1.find("7E8 10") != std::string::npos && vin1.find("7E8 21") != std::string::npos,
+          "ATH1 formats multi-frame ISO-TP with 7E8 10 / 7E8 21 headers", vin1);
+    const uint64_t vinTxAfter = txCount([](const twai_message_t &m) {
+        return m.identifier == 0x7E0 && m.data[1] == 0x09;
+    }, 0);
+    check(vinTxAfter == vinTxBefore, "repeated 0902 served from cache (0 Mode-09 CAN TX)");
+
+    // Custom header to Subaru BM Body Integrated Unit (0x750 -> 0x758): KWP 1A 80
+    elmCmd("ATH0\r");
+    check(elmCmd("ATSH 750\r").find("OK") != std::string::npos, "ATSH 750 accepted");
+    const std::string biuId = elmCmd("1A80\r");
+    check(biuId.find("5A 80") != std::string::npos, "custom-header KWP 1A 80 answered by BIU", biuId);
+    const uint64_t txAfterFirstBiu = txCount([](const twai_message_t &m) { return m.identifier == 0x750; }, 0);
+    for (int i = 0; i < 8; i++) elmCmd("1A80\r", 0.01);
+    const uint64_t txAfterBurstBiu = txCount([](const twai_message_t &m) { return m.identifier == 0x750; }, 0);
+    check(txAfterBurstBiu == txAfterFirstBiu,
+          "8 rapid repeat queries to 0x750 answered from cache with 0 extra CAN frames",
+          fmt("before=%llu after=%llu", (unsigned long long)txAfterFirstBiu, (unsigned long long)txAfterBurstBiu));
+
+    // Unsupported PID hammered 6 times: probed once, coalesced 5 times
+    elmCmd("ATD\r");
+    elmCmd("ATE0\r");
+    ElmStatus eb; elmGetStatus(eb);
+    for (int i = 0; i < 6; i++) {
+        const std::string r = elmCmd("01FE\r", 0.02);
+        check(i > 0 || r.find("NO DATA") != std::string::npos, "unsupported PID 01FE returns NO DATA", r);
+    }
+    ElmStatus ea; elmGetStatus(ea);
+    check((ea.busQueries - eb.busQueries) <= 1 && (ea.coalesced - eb.coalesced) >= 5,
+          "unsupported PID spam coalesced after single probe",
+          fmt("bus+%u coal+%u", (unsigned)(ea.busQueries - eb.busQueries), (unsigned)(ea.coalesced - eb.coalesced)));
+    commonChecks();
+}
+
+/**
+ * Smart ELM327 bus safety gates:
+ *  1. `ATSH` targeting a live vehicle broadcast ID (0x231) is refused (`CAN ERROR`).
+ *  2. `ATCRA 231` + `ATMA` reads passive broadcast frames from RAM with 0 ELM bus queries.
+ *  3. Mode `04` Clear DTCs is refused (`7F 04 22`) while the car is moving, and
+ *     allowed once stationary.
+ */
+static void scElmSafetyGates() {
+    ecu.ecmStored = {0x0420};
+    sim::speedOverride = [](double) { return 45.0; };
+    storedConfig(R"({"start_delay_s":0,"dtc_poll_s":0})");
+    boot();
+    elmSimConnect(true);
+    runUntil(1.5);
+    publishMetric(METRIC_ID_SPEED, 45.0f, SRC_RAW);
+
+    elmCmd("ATZ\r");
+    elmCmd("ATE0\r");
+
+    // 1. Refuse transmitting on periodic vehicle broadcast ID 0x231
+    elmCmd("ATSH 231\r");
+    const std::string badTx = elmCmd("0100\r");
+    check(badTx.find("CAN ERROR") != std::string::npos,
+          "ATSH onto periodic broadcast ID 0x231 refused with CAN ERROR", badTx);
+    check(txCount([](const twai_message_t &m) { return m.identifier == 0x231; }, 0) == 0,
+          "never transmitted on 0x231");
+
+    // 2. Passive monitor via ATCRA + ATMA reads census with 0 ELM bus queries
+    elmCmd("ATD\r");
+    elmCmd("ATE0\r");
+    elmCmd("ATH1\r");
+    elmCmd("ATCRA 231\r");
+    ElmStatus ma0, ma1;
+    elmGetStatus(ma0);
+    const std::string ma = elmCmd("ATMA\r", 0.01);
+    elmGetStatus(ma1);
+    check(ma.find("231 ") != std::string::npos && ma1.busQueries == ma0.busQueries,
+          "ATCRA 231 + ATMA reads passive CAN census with 0 ELM bus queries", ma);
+
+    // 3. Stationary gate on Mode 04 Clear DTCs
+    elmCmd("ATD\r");
+    elmCmd("ATE0\r");
+    publishMetric(METRIC_ID_SPEED, 45.0f, SRC_RAW);
+    const std::string clrMoving = elmCmd("04\r", 0.01);
+    check(clrMoving.find("7F 04 22") != std::string::npos && !ecu.ecmStored.empty(),
+          "Mode 04 Clear DTCs refused while moving (7F 04 22)", clrMoving);
+
+    sim::speedOverride = [](double) { return 0.0; };
+    publishMetric(METRIC_ID_SPEED, 0.0f, SRC_RAW);
+    const std::string clrStopped = elmCmd("04\r");
+    check(clrStopped.find("44") != std::string::npos && ecu.ecmStored.empty(),
+          "Mode 04 Clear DTCs succeeds once stationary", clrStopped);
+    commonChecks();
+}
+
 static const Scenario SCENARIOS[] = {
     {"auto", scAuto, 0}, {"silent", scSilent, 0}, {"mode_switch", scModeSwitch, 0},
     {"guard", scGuard, 0}, {"guard_off", scGuardOff, 0}, {"idle_errors", scIdleErrors, 0},
@@ -6907,6 +7087,9 @@ static const Scenario SCENARIOS[] = {
     {"preset_legacy_b4", scPresetLegacyB4, 0},
     {"multi_ecu_dtc", scMultiEcuDtc, 0},
     {"biu_bm_legacy", scBiuBmLegacy, 0},
+    {"elm_zero_spam", scElmZeroSpamCache, 0},
+    {"elm_passthrough_coalesce", scElmPassthroughCoalesce, 0},
+    {"elm_safety_gates", scElmSafetyGates, 0},
 };
 
 static const Scenario *s_sc = nullptr;

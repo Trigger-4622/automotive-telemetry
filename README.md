@@ -81,6 +81,7 @@ Full technical matrix: **[`docs/FEATURES.md`](docs/FEATURES.md)**
 
 ### Experimental (Simulator-Tested, Car Validation Pending)
 
+- **Smart Bluetooth LE ELM327 Bridge ([`master/src/Elm327.h`](master/src/Elm327.h), [`master/ELM327_SMART_BRIDGE.md`](master/ELM327_SMART_BRIDGE.md)):** Exposes dual-profile BLE GATT (`0xFFF0` Veepeak/Vgate + `0xFFE0` HM-10/Car Scanner/Torque) directly on the Master alongside ESP-NOW. Synthesizes SAE J1979 Mode `01` single/multi-PID responses from passive CAN & `MasterTelemetry` with **zero CAN frames transmitted**, coalesces cache-miss ISO-TP/UDS/KWP queries under `diagBusLock()`, blocks broadcast-ID collisions, and enforces stationary DTC clearing.
 - **Generic Multi-ECU Discovery & Block Scanner ([`master/src/Computers.h`](master/src/Computers.h)):** Sweeps `0x700–0x7F7` (skipping active broadcast IDs) and 29-bit `0x18DB33F1`, searches KWP2000 `21 <lid>` & read-only `30 <id> 01` outputs, and feeds polled blocks into the Learner and Teach-by-Doing.
 - **5th-Gen Subaru BIU (`0x750`) Gateway, Customizer & Actuator Suite ([`master/src/Biu.h`](master/src/Biu.h)):** Decodes BM/BR BIU blocks (`21 40–54`), UDS `22 10 17` Lineartronic CVTF temp, stationary KOEO `3B` comfort customization writes, bounded KOEO `30` output tests, and raw ISO-TP hex console.
 - **Impreza / Forester / SGP Passive CAN Profiles:** Replayed in dual-core ESP32-S3 QEMU against 2012 Impreza and 2017 Forester drives; hardware verification and 12-vs-14-bit RPM learner fix scheduled in Phase 1.
@@ -114,7 +115,7 @@ Contributions, vehicle configs, bus captures, and new wireless slave nodes are v
 | Path | What It Is |
 |---|---|
 | [`docs/`](docs/) | **GitHub Pages site** ([`index.html`](docs/index.html)), [`FEATURES.md`](docs/FEATURES.md), [`ROADMAP.md`](docs/ROADMAP.md), [`ARCHITECTURE.md`](docs/ARCHITECTURE.md), and simulator renders |
-| [`master/`](master/) | **Master Node firmware** (ESP32-S3 + SN65HVD230): [`BRINGUP.md`](master/BRINGUP.md), [`MASTER_NODE_BLUEPRINT.md`](master/MASTER_NODE_BLUEPRINT.md), [`P1718_DIAGNOSIS.md`](master/P1718_DIAGNOSIS.md), [`configs/`](master/configs/README.md) |
+| [`master/`](master/) | **Master Node firmware** (ESP32-S3 + SN65HVD230): [`BRINGUP.md`](master/BRINGUP.md), [`MASTER_NODE_BLUEPRINT.md`](master/MASTER_NODE_BLUEPRINT.md), [`ELM327_SMART_BRIDGE.md`](master/ELM327_SMART_BRIDGE.md), [`P1718_DIAGNOSIS.md`](master/P1718_DIAGNOSIS.md), [`configs/`](master/configs/README.md) |
 | [`screens/screen1-round/`](screens/screen1-round/) | **Screen 1 firmware** (ESP32-C3, 1.28" 240×240 GC9A01 + CST816S): [`README.md`](screens/screen1-round/README.md), [`layouts/`](screens/screen1-round/layouts/README.md), [`enclosure/`](screens/screen1-round/enclosure/README.md) |
 | [`screens/screen2-cluster/`](screens/screen2-cluster/) | **Screen 2 firmware** (Guition JC4827W543 ESP32-S3, 4.3" 480×272 QSPI + GT911): [`README.md`](screens/screen2-cluster/README.md) |
 | [`scripts/`](scripts/) | [`test_all.py`](scripts/test_all.py) unified simulator runner, [`check_sync.py`](scripts/check_sync.py) contract gate, [`cloud-setup.sh`](scripts/cloud-setup.sh) Linux setup |

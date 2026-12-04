@@ -440,6 +440,14 @@ public:
     /** What holds it by itself (RawRecBbWhy, each once a drive): 1 the
      *  check-engine light coming on, 2 a new trouble code, 4 a bus-off. */
     uint8_t  bbEvents    = 3;
+    /** Smart Bluetooth LE ELM327 server (Elm327.h): read at boot. */
+    bool     elmOn       = true;
+    /** Advertised BLE device name (1-15 ASCII chars, default "OBDII"). */
+    char     elmName[16] = "OBDII";
+    /** Freshness window [ms] for fast channels (RPM, speed, throttle, Mode 21/22). */
+    uint16_t elmFastMs   = 100;
+    /** Freshness window [ms] for slow channels (temperatures, trims, voltage, DTCs). */
+    uint16_t elmSlowMs   = 1000;
     /** @brief What a drive log records out of the box: enough to compare
      *         SI-Drive modes (boost against its target, load, timing). */
     static void defaultLogIds(std::vector<uint16_t> &ids);

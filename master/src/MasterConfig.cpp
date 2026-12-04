@@ -231,6 +231,9 @@ void MasterConfig::loadDefaults() {
     logOn = false; logHz = 10; logMaxKb = 8000;
     defaultLogIds(logIds);
     bbOn = true; bbEvents = 3;
+    elmOn = true;
+    strlcpy(elmName, "OBDII", sizeof(elmName));
+    elmFastMs = 100; elmSlowMs = 1000;
 
     unlock();
     reseedPids();
@@ -624,6 +627,10 @@ void MasterConfig::toJson(JsonDocument &doc) const {
     doc["log_max_kb"]   = logMaxKb;
     doc["bb_on"]        = bbOn;
     doc["bb_events"]    = bbEvents;
+    doc["elm_on"]       = elmOn;
+    doc["elm_name"]     = copied(elmName);
+    doc["elm_fast_ms"]  = elmFastMs;
+    doc["elm_slow_ms"]  = elmSlowMs;
     JsonArray li = doc["log_ids"].to<JsonArray>();
     for (uint16_t id : logIds) li.add(id);
     JsonArray ra = doc["reads"].to<JsonArray>();
@@ -838,6 +845,14 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
     logMaxKb   = (uint16_t)jint(v["log_max_kb"], logMaxKb, 64, 8000);
     bbOn       = v["bb_on"] | bbOn;
     bbEvents   = (uint8_t)jint(v["bb_events"], bbEvents, 0, 7);
+    elmOn      = v["elm_on"] | elmOn;
+    if (v["elm_name"].is<const char *>()) {
+        const char *nm = v["elm_name"].as<const char *>();
+        while (*nm == ' ') nm++;
+        if (*nm) strlcpy(elmName, nm, sizeof(elmName));
+    }
+    elmFastMs  = (uint16_t)jint(v["elm_fast_ms"], elmFastMs, 20, 5000);
+    elmSlowMs  = (uint16_t)jint(v["elm_slow_ms"], elmSlowMs, 100, 30000);
     if (v["log_ids"].is<JsonArrayConst>()) {
         logIds.clear();
         for (JsonVariantConst a : v["log_ids"].as<JsonArrayConst>()) {

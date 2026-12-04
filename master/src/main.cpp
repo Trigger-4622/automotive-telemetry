@@ -57,6 +57,7 @@
 #include "FwUpdate.h"
 #include "DriveLog.h"
 #include "RawRec.h"
+#include "Elm327.h"
 #include "WebPortal.h"
 
 /**
@@ -549,6 +550,7 @@ static struct { TaskHandle_t h; const char *name; uint16_t size; } s_tasks[] = {
     // through LittleFS) - it says which. Never reported before: its name was
     // not in this table.
     { nullptr, "rawrec", 4096 },
+    { nullptr, "elm327", 6144 },
 };
 
 void masterWatchStack(const char *name, uint16_t size) {
@@ -1655,6 +1657,7 @@ static void handleObdResponse(const twai_message_t &msg) {
         return;
     }
     if (len < 3 || msg.data[1] != 0x41) return;
+    elmSniffObdFrame(msg.identifier, msg.data, msg.data_length_code);
     const uint8_t pid   = msg.data[2];
     const uint8_t avail = (uint8_t)min((int)len - 2, (int)msg.data_length_code - 3);
     const uint8_t *d    = &msg.data[3];
@@ -1791,6 +1794,22 @@ static AskResult obdAsk(uint8_t pid, uint32_t waitMs, bool functional) {
 }
 static AskResult obdAsk(uint8_t pid, uint32_t waitMs) {
     return obdAsk(pid, waitMs, !s_obdPhysical);
+}
+
+uint32_t masterObdSupportMask(uint8_t basePid, bool &probed) {
+    probed = (basePid <= 0xC0) && ((s_rangeGot & (1u << (basePid >> 5))) != 0);
+    uint32_t mask = 0;
+    for (uint8_t i = 0; i < 32; i++) {
+        const uint16_t p = (uint16_t)basePid + 1u + i;
+        if (p <= 0xFF && ((s_pidSupport[p >> 3] >> (p & 7)) & 1))
+            mask |= (1UL << (31 - i));
+    }
+    return mask;
+}
+
+uint8_t masterObdQueryPid(uint8_t pid, uint32_t waitMs) {
+    if (!diagGuardOk() || !masterHeardWithin(250)) return (uint8_t)ASK_BUSY;
+    return (uint8_t)obdAsk(pid, waitMs);
 }
 
 /**
@@ -3489,6 +3508,7 @@ static void enterDeepSleep() {
     canShutdown();
     rawRecFlush();                   // a raw recording's last frames, now that no more come
     rawRecBeforeSleep();             // a held black box: to the flash now, the bus quiet
+    elmStop();
     esp_now_deinit();
     WiFi.mode(WIFI_OFF);
 
@@ -3526,11 +3546,11 @@ static void sleepCheck() {
     if (quietFor < idleMs) return;
 
     const uint32_t holdMax = max((uint32_t)(idleMs * 3), (uint32_t)300000);
-    if (Portal.running() && WiFi.softAPgetStationNum() > 0 && quietFor < holdMax) {
+    if (((Portal.running() && WiFi.softAPgetStationNum() > 0) || elmClientConnected()) && quietFor < holdMax) {
         static uint32_t nagged = 0;
         if (millis() - nagged > 30000) {
             nagged = millis();
-            log_i("bus quiet but a portal client is connected - staying awake "
+            log_i("bus quiet but a client is connected - staying awake "
                   "(at most %u s more)", (unsigned)((holdMax - quietFor) / 1000));
         }
         return;
@@ -3862,6 +3882,7 @@ void masterBeforeRestart() {
     canShutdown();
     rawRecFlush();                   // a raw recording's last frames
     rawRecBeforeSleep();             // a held black box: PSRAM does not outlast the restart
+    elmStop();
     if (Cfg.txRecessiveHold) gpio_hold_en((gpio_num_t)CAN_TX_GPIO);
 }
 
@@ -4110,6 +4131,7 @@ void setup() {
     // drive logs off it (they would format it).
     rawRecBegin();
     driveLogBegin();
+    elmBegin();
     // Last: the learner sizes its tables to the heap free now, keeping 95 KB
     // for Wi-Fi, the portal and its saves. Anything started after it would
     // take its share out of that reserve - the trouble codes and the drive

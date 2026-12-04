@@ -885,5 +885,9 @@ void __wrap__ZN9WebPortal4loopEv(void *) {
 }
 bool __wrap__ZN16WiFiGenericClass4modeE11wifi_mode_t(void *, int) { return true; }
 bool __wrap__ZN12WiFiSTAClass10disconnectEbb(void *, bool, bool) { return true; }
+bool __wrap_elmBleStart(const char *) { return false; }
+void __wrap_elmBleStop() {}
+void __wrap_elmBleSend(const uint8_t *, size_t) {}
+bool __wrap_elmBleIsConnected() { return false; }
 
 }  // extern "C"
