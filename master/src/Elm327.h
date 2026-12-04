@@ -51,6 +51,12 @@ struct ElmStatus {
     uint32_t coalesced = 0;      /**< Suppressed repeat misses/NRCs (0 CAN TX). */
     uint32_t busQueries = 0;     /**< Cache-miss exchanges sent on CAN.         */
     uint32_t refused   = 0;      /**< Refused by the service gate (elmGate).    */
+    char     why[48]   = "";     /**< Switched on but not running: why.        */
+    uint8_t  link      = 0;      /**< ELM_LINK_BLE or ELM_LINK_HC05 (at boot).  */
+    uint32_t heardAgoMs = UINT32_MAX; /**< HC-05: since the app's last byte.     */
+    int8_t   phone     = -1;     /**< HC-05 STATE: 1 a phone on it, 0 none, -1 not wired. */
+    char     hc05[120] = "";     /**< "Set up the HC-05": what it did.          */
+    bool     hc05Busy  = false;  /**< ...still at it.                           */
 };
 
 /** @brief With `Cfg.elmOn`: its memory, the BLE GATT server and its task;
@@ -63,6 +69,12 @@ void elmStop();
 
 /** @brief True while a Bluetooth ELM327 client is connected. */
 bool elmClientConnected();
+
+/** @brief Ask the elm task to give the HC-05 its adapter identity (name,
+ *         PIN 1234, 38400 baud) in AT mode; progress in ElmStatus::hc05.
+ *  @return false, with the reason, when the bridge does not run on an HC-05
+ *          or is at it already. */
+bool elmHc05Setup(char *why, size_t whyCap);
 
 /** @brief Passively record a single-frame Mode-01 reply heard on 0x7E8-0x7EF. */
 void elmSniffObdFrame(uint32_t rxId, const uint8_t *data, uint8_t dlc);
@@ -79,5 +91,22 @@ void elmFeedBytes(const char *data, size_t len);
 void   elmSimConnect(bool connected);
 size_t elmSimReadTx(char *out, size_t cap);
 void   elmSimClearTx();
+/** The ESP32's own Bluetooth LE was started (elmBleStart). */
+bool   elmSimBleUp();
+/** The next elmBleStart() fails with @p why (nullptr: starts again). */
+void   elmSimStartFails(const char *why);
+/** The simulated HC-05: fresh, passing data at @p dataBaud; @p quotedPin for
+ *  firmware 3.0 (AT+PSWD="1234"); @p deaf for one that answers no AT. */
+void   elmSimHc05Reset(uint32_t dataBaud, bool quotedPin = false, bool deaf = false);
+/** Its button held (full AT mode at 38400, as at power-up) or let go. */
+void   elmSimHc05Button(bool held);
+/** A phone pairing with @p name / @p pin: true when it connects. */
+bool   elmSimHc05Pair(const char *name, const char *pin);
+/** The phone leaves (STATE low). */
+void   elmSimHc05Unpair();
+/** What the paired phone's app sends. Its answers land in elmSimReadTx(). */
+void   elmSimHc05App(const char *text);
+/** The module's name, PIN, data rate and mode (0 data, 1 mini AT, 2 full AT). */
+void   elmSimHc05Get(char *name, size_t nameCap, char *pin, size_t pinCap, uint32_t &baud, int &mode);
 /** @} */
 #endif

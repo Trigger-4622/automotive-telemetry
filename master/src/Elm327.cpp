@@ -19,6 +19,7 @@
 #include <freertos/semphr.h>
 #include <freertos/task.h>
 #include <math.h>
+#include <stdarg.h>
 #include <new>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,6 +31,7 @@
 #include <BLEServer.h>
 #include <BLEUtils.h>
 #include <esp_bt.h>
+#include <esp_bt_main.h>
 #include <esp_wifi.h>
 #endif
 
@@ -45,6 +47,28 @@ void elmBleStop();
 void elmBleSend(const uint8_t *data, size_t len);
 bool elmBleIsConnected();
 }
+
+/*
+ * The HC-05 link (elm_link 1): a Bluetooth Classic module on a UART, which a
+ * phone pairs with in its own Bluetooth settings like a shop-bought adapter
+ * (the ESP32-S3 has no Bluetooth Classic of its own). The module passes the
+ * app's bytes through; its KEY pin, when wired, lets the master put it into AT
+ * mode to set its name and PIN (hc05Setup()).
+ */
+extern "C" {
+bool   elmSerialStart(int rxPin, int txPin, uint32_t baud);
+void   elmSerialBaud(uint32_t baud);
+void   elmSerialWrite(const uint8_t *data, size_t len);
+size_t elmSerialRead(uint8_t *data, size_t max, uint32_t waitMs);
+void   elmSerialFlushIn();
+void   elmKeyLevel(int pin, bool high);
+void   elmStateInit(int pin);
+bool   elmStateHigh(int pin);
+}
+
+/** Why elmBleStart() said no, for the portal (ElmStatus::why): the bridge
+ *  switched on and nothing advertising used to look like nothing at all. */
+static char s_bleWhy[48] = "";
 
 #ifdef ESP_PLATFORM
 
@@ -104,10 +128,26 @@ extern "C" bool elmBleStart(const char *name) {
     esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
     esp_bt_controller_mem_release(ESP_BT_MODE_CLASSIC_BT);
 
+    const uint32_t heapBefore = ESP.getFreeHeap();
     BLEDevice::init(name && name[0] ? name : "OBDII");
+    // BLEDevice::init() says nothing when the controller or the host stack
+    // will not start (out of memory, mostly): ask them.
+    if (esp_bt_controller_get_status() != ESP_BT_CONTROLLER_STATUS_ENABLED ||
+        esp_bluedroid_get_status() != ESP_BLUEDROID_STATUS_ENABLED) {
+        snprintf(s_bleWhy, sizeof s_bleWhy, "Bluetooth did not start (%u KB free)",
+                 (unsigned)(heapBefore / 1024));
+        log_e("ELM327 BLE: %s - controller %d, host %d", s_bleWhy,
+              (int)esp_bt_controller_get_status(), (int)esp_bluedroid_get_status());
+        return false;
+    }
     BLEDevice::setMTU(247);
     s_bleSrv = BLEDevice::createServer();
-    if (!s_bleSrv) return false;
+    if (!s_bleSrv) {
+        snprintf(s_bleWhy, sizeof s_bleWhy, "no Bluetooth server (%u KB free)",
+                 (unsigned)(ESP.getFreeHeap() / 1024));
+        log_e("ELM327 BLE: %s", s_bleWhy);
+        return false;
+    }
     s_bleSrv->setCallbacks(&s_srvCb);
 
     // Profile 1: Veepeak / Vgate iCar Pro / Viecar (FFF0: FFF1 notify, FFF2 write)
@@ -139,7 +179,9 @@ extern "C" bool elmBleStart(const char *name) {
     adv->setMaxPreferred(0x12);
     BLEDevice::startAdvertising();
     s_bleInited = true;
-    log_i("ELM327 BLE: advertising as '%s' (services FFF0 + FFE0)", name && name[0] ? name : "OBDII");
+    log_i("ELM327 BLE: advertising as '%s' (services FFF0 + FFE0; Bluetooth took %u KB, %u KB left)",
+          name && name[0] ? name : "OBDII", (unsigned)((heapBefore - ESP.getFreeHeap()) / 1024),
+          (unsigned)(ESP.getFreeHeap() / 1024));
     return true;
 }
 
@@ -175,7 +217,43 @@ extern "C" void elmBleSend(const uint8_t *data, size_t len) {
     }
 }
 
+/* The HC-05's UART: UART1 (UART0 is the serial log). The receive buffer holds
+ * an app's longest line many times over; the transmit side blocks until the
+ * FIFO takes the bytes, which at 9600 baud is about 1 ms a byte. */
+static HardwareSerial s_uart(1);
+
+extern "C" bool elmSerialStart(int rxPin, int txPin, uint32_t baud) {
+    s_uart.setRxBufferSize(1024);
+    s_uart.begin(baud, SERIAL_8N1, rxPin, txPin);
+    log_i("ELM327 HC-05: UART1 at %u baud, RX GPIO %d (its TXD), TX GPIO %d (its RXD)",
+          (unsigned)baud, rxPin, txPin);
+    return true;
+}
+extern "C" void elmSerialBaud(uint32_t baud) { s_uart.flush(); s_uart.updateBaudRate(baud); }
+extern "C" void elmSerialWrite(const uint8_t *data, size_t len) { if (data && len) s_uart.write(data, len); }
+extern "C" size_t elmSerialRead(uint8_t *data, size_t max, uint32_t waitMs) {
+    const uint32_t t0 = millis();
+    while (!s_uart.available()) {
+        if (millis() - t0 >= waitMs) return 0;
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    size_t n = 0;
+    while (n < max && s_uart.available()) data[n++] = (uint8_t)s_uart.read();
+    return n;
+}
+extern "C" void elmSerialFlushIn() { while (s_uart.available()) s_uart.read(); }
+extern "C" void elmKeyLevel(int pin, bool high) {
+    if (pin < 0) return;
+    pinMode(pin, OUTPUT);
+    digitalWrite(pin, high ? HIGH : LOW);
+}
+// STATE: pulled down, so a pin set but not wired reads "no phone".
+extern "C" void elmStateInit(int pin) { if (pin >= 0) pinMode(pin, INPUT_PULLDOWN); }
+extern "C" bool elmStateHigh(int pin) { return pin >= 0 && digitalRead(pin) == HIGH; }
+
 #else  // !ESP_PLATFORM — host simulator
+
+#include <string>
 
 static bool   s_simBleUp   = false;
 static bool   s_simBleConn = false;
@@ -183,11 +261,19 @@ static char   s_simTx[8192];
 static size_t s_simTxLen   = 0;
 static portMUX_TYPE s_simMux = portMUX_INITIALIZER_UNLOCKED;
 
-extern "C" bool elmBleStart(const char *) { s_simBleUp = true; return true; }
+static const char *s_simStartFails = nullptr;
+extern "C" bool elmBleStart(const char *) {
+    if (s_simStartFails) { strlcpy(s_bleWhy, s_simStartFails, sizeof s_bleWhy); return false; }
+    s_simBleUp = true;
+    return true;
+}
+void elmSimStartFails(const char *why) { s_simStartFails = why; }
 extern "C" void elmBleStop()              { s_simBleUp = false; s_simBleConn = false; }
 extern "C" bool elmBleIsConnected()       { return s_simBleUp && s_simBleConn; }
 
-extern "C" void elmBleSend(const uint8_t *data, size_t len) {
+static void elmBleSendSim(const uint8_t *data, size_t len);
+extern "C" void elmBleSend(const uint8_t *data, size_t len) { elmBleSendSim(data, len); }
+static void elmBleSendSim(const uint8_t *data, size_t len) {
     if (!data || !len) return;
     portENTER_CRITICAL(&s_simMux);
     for (size_t i = 0; i < len && s_simTxLen + 1 < sizeof(s_simTx); i++)
@@ -197,6 +283,116 @@ extern "C" void elmBleSend(const uint8_t *data, size_t len) {
 }
 
 void elmSimConnect(bool connected) { s_simBleConn = connected; }
+bool elmSimBleUp() { return s_simBleUp; }
+
+/*
+ * An HC-05 on the simulated UART: data mode at its data rate, passing bytes
+ * to and from a paired phone (the phone's side is s_simTx, as for BLE); with
+ * KEY high it answers AT at that rate ("mini" AT mode), and after AT+RESET with
+ * KEY high it restarts in full AT mode at 38400, as the real module does. Bytes
+ * sent at the wrong rate are lost, as they would arrive as garbage.
+ */
+namespace {
+struct SimHc05 {
+    bool        wired = false;          // its UART started by the master
+    uint32_t    masterBaud = 0;
+    uint32_t    dataBaud = 9600;
+    bool        key = false;
+    int         mode = 0;               // 0 data, 1 mini AT, 2 full AT
+    bool        quotedPin = false;      // firmware 3.0: AT+PSWD="1234"
+    bool        deaf = false;           // a clone that ignores AT
+    bool        paired = false;         // a phone connected over SPP
+    std::string name = "HC-05", pin = "1234";
+    std::string toMaster, atLine;
+    uint32_t moduleBaud() const { return mode == 2 ? 38400 : dataBaud; }
+} s_hc;
+
+void hcReply(const char *t) { s_hc.toMaster += t; }
+
+void hcCommand(const std::string &c) {
+    if (s_hc.deaf) return;
+    auto starts = [&](const char *p) { return c.rfind(p, 0) == 0; };
+    if (c == "AT")                         { hcReply("OK\r\n"); return; }
+    if (c == "AT+RESET")                   { hcReply("OK\r\n"); s_hc.mode = s_hc.key ? 2 : 0; s_hc.paired = false; return; }
+    if (starts("AT+NAME="))                { s_hc.name = c.substr(8); hcReply("OK\r\n"); return; }
+    if (starts("AT+PSWD=")) {
+        std::string v = c.substr(8);
+        const bool quoted = v.size() >= 2 && v.front() == '"' && v.back() == '"';
+        if (quoted != s_hc.quotedPin) { hcReply("ERROR:(1D)\r\n"); return; }
+        s_hc.pin = quoted ? v.substr(1, v.size() - 2) : v;
+        hcReply("OK\r\n");
+        return;
+    }
+    if (starts("AT+UART=")) {
+        const long b = std::strtol(c.c_str() + 8, nullptr, 10);
+        if (b >= 4800 && b <= 1382400) { s_hc.dataBaud = (uint32_t)b; hcReply("OK\r\n"); }
+        else hcReply("ERROR:(1C)\r\n");
+        return;
+    }
+    if (starts("AT+ROLE="))                { hcReply("OK\r\n"); return; }
+    hcReply("ERROR:(0)\r\n");
+}
+}  // namespace
+
+extern "C" bool elmSerialStart(int, int, uint32_t baud) { s_hc.wired = true; s_hc.masterBaud = baud; return true; }
+extern "C" void elmSerialBaud(uint32_t baud) { s_hc.masterBaud = baud; }
+extern "C" void elmSerialWrite(const uint8_t *data, size_t len) {
+    if (!s_hc.wired || s_hc.masterBaud != s_hc.moduleBaud()) return;     // garbage, lost
+    if (s_hc.mode == 0) {
+        if (s_hc.paired) elmBleSendSim(data, len);
+        return;
+    }
+    for (size_t i = 0; i < len; i++) {
+        const char ch = (char)data[i];
+        if (ch == '\n') continue;
+        if (ch == '\r') { const std::string c = s_hc.atLine; s_hc.atLine.clear(); hcCommand(c); continue; }
+        s_hc.atLine += ch;
+    }
+}
+extern "C" size_t elmSerialRead(uint8_t *data, size_t max, uint32_t waitMs) {
+    if (s_hc.toMaster.empty()) vTaskDelay(pdMS_TO_TICKS(waitMs ? waitMs : 1));
+    if (s_hc.masterBaud != s_hc.moduleBaud()) { s_hc.toMaster.clear(); return 0; }
+    const size_t n = s_hc.toMaster.size() < max ? s_hc.toMaster.size() : max;
+    memcpy(data, s_hc.toMaster.data(), n);
+    s_hc.toMaster.erase(0, n);
+    return n;
+}
+extern "C" void elmSerialFlushIn() { s_hc.toMaster.clear(); }
+extern "C" void elmKeyLevel(int pin, bool high) {
+    if (pin < 0) return;
+    s_hc.key = high;
+    if (high && s_hc.mode == 0) { s_hc.mode = 1; s_hc.paired = false; }   // a link drops in AT mode
+    if (!high && s_hc.mode == 1) s_hc.mode = 0;
+}
+
+extern "C" void elmStateInit(int) {}
+extern "C" bool elmStateHigh(int pin) { return pin >= 0 && s_hc.paired && s_hc.mode == 0; }
+
+void elmSimHc05Unpair() { s_hc.paired = false; }
+
+void elmSimHc05Reset(uint32_t dataBaud, bool quotedPin, bool deaf) {
+    s_hc = SimHc05{};
+    s_hc.dataBaud = dataBaud;
+    s_hc.quotedPin = quotedPin;
+    s_hc.deaf = deaf;
+}
+void elmSimHc05Button(bool held) {
+    s_hc.key = held;
+    if (held) s_hc.mode = 2;                // held at power-up: full AT mode
+}
+bool elmSimHc05Pair(const char *name, const char *pin) {
+    s_hc.paired = s_hc.mode == 0 && s_hc.name == name && s_hc.pin == pin;
+    return s_hc.paired;
+}
+void elmSimHc05App(const char *text) {
+    if (s_hc.paired && s_hc.mode == 0) s_hc.toMaster += text;
+}
+void elmSimHc05Get(char *name, size_t nameCap, char *pin, size_t pinCap, uint32_t &baud, int &mode) {
+    strlcpy(name, s_hc.name.c_str(), nameCap);
+    strlcpy(pin, s_hc.pin.c_str(), pinCap);
+    baud = s_hc.dataBaud;
+    mode = s_hc.mode;
+}
 
 size_t elmSimReadTx(char *out, size_t cap) {
     if (!out || !cap) return 0;
@@ -334,6 +530,11 @@ static SemaphoreHandle_t s_rxSem    = nullptr;
 static SemaphoreHandle_t s_statMux  = nullptr;
 
 static ElmMem  *s_m = nullptr;               /**< nullptr: the bridge is off. */
+static uint8_t  s_link = ELM_LINK_BLE;       /**< Fixed at boot (elm_link).   */
+static volatile uint32_t s_heardMs = 0;      /**< HC-05: last byte from the app (0 = none). */
+static volatile bool s_hc05Req = false;      /**< The portal asked for hc05Setup(). */
+static int8_t   s_statePin = -1;             /**< HC-05 STATE (-1: not wired), fixed at boot. */
+static volatile bool s_phone = false;        /**< HC-05: STATE says a phone is connected. */
 static size_t   s_rxHead = 0, s_rxTail = 0;
 static ElmStatus s_status;
 
@@ -1489,6 +1690,12 @@ static void handleAtCommand(OutBuf &out, const char *arg) {
     out.eol(lf);
 }
 
+/** The answer to the app, over whichever link it came on. */
+static void elmOut(const uint8_t *data, size_t len) {
+    if (s_link == ELM_LINK_HC05) elmSerialWrite(data, len);
+    else                         elmBleSend(data, len);
+}
+
 static void processCommandLine(const char *rawLine) {
     OutBuf &out = s_m->outBuf;
     out.clear();
@@ -1524,7 +1731,7 @@ static void processCommandLine(const char *rawLine) {
     }
 
     out.putc('>');
-    elmBleSend((const uint8_t *)out.buf, out.len);
+    elmOut((const uint8_t *)out.buf, out.len);
 }
 
 /* ═══════════════════════════ task & public API ════════════════════════════ */
@@ -1554,26 +1761,16 @@ static bool popRxChar(char &c) {
     return got;
 }
 
-static void elmTask(void *) {
-    masterWatchStack("elm327", 6144);
-    char line[CMD_LINE_MAX];
+/** One line of the app's input, as an ELM327 assembles it. */
+struct LineIn {
+    char   line[CMD_LINE_MAX];
     size_t len = 0;
-    bool lastWasCr = false;
-
-    for (;;) {
-        char c = 0;
-        if (!popRxChar(c)) {
-            xSemaphoreTake(s_rxSem, pdMS_TO_TICKS(200));
-            continue;
-        }
+    bool   lastWasCr = false;
+    void byte(char c) {
         // Ignore the `\n` half of a `\r\n` pair so Windows/Android CRLF does
         // not trigger ELM327's empty-line command repeat!
-        if (c == '\n' && lastWasCr) {
-            lastWasCr = false;
-            continue;
-        }
+        if (c == '\n' && lastWasCr) { lastWasCr = false; return; }
         lastWasCr = (c == '\r');
-
         if (c == '\r' || c == '\n') {
             line[len] = '\0';
             len = 0;
@@ -1584,6 +1781,189 @@ static void elmTask(void *) {
             line[len++] = c;
         }
     }
+};
+
+/* ═══════════════════════════ HC-05 setup (AT mode) ═══════════════════════ */
+
+static void hc05Say(bool busy, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void hc05Say(bool busy, const char *fmt, ...) {
+    char t[sizeof(ElmStatus::hc05)];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(t, sizeof t, fmt, ap);
+    va_end(ap);
+    log_i("ELM327 HC-05: %s", t);
+    xSemaphoreTake(s_statMux, portMAX_DELAY);
+    strlcpy(s_status.hc05, t, sizeof s_status.hc05);
+    s_status.hc05Busy = busy;
+    xSemaphoreGive(s_statMux);
+}
+
+/** Send one AT command; @return true on "OK". @p reply holds what came back. */
+static bool atCmd(const char *cmd, char *reply, size_t cap, uint32_t waitMs = 600) {
+    elmSerialFlushIn();
+    elmSerialWrite((const uint8_t *)cmd, strlen(cmd));
+    elmSerialWrite((const uint8_t *)"\r\n", 2);
+    size_t got = 0;
+    reply[0] = '\0';
+    const uint32_t t0 = millis();
+    while (millis() - t0 < waitMs) {
+        uint8_t b[32];
+        const size_t n = elmSerialRead(b, sizeof b, 20);
+        for (size_t i = 0; i < n && got + 1 < cap; i++) reply[got++] = (char)b[i];
+        reply[got] = '\0';
+        if (strstr(reply, "OK\r\n") || strstr(reply, "ERROR")) break;
+    }
+    return strstr(reply, "OK") != nullptr;
+}
+
+/**
+ * Give the HC-05 a shop-bought adapter's identity: the bridge's name
+ * (elm_name, "OBDII"), PIN 1234, slave role, and 38400 baud to the master.
+ * AT mode: with the KEY pin wired, KEY high puts a running module in "mini" AT
+ * mode at its data rate, and AT+RESET with KEY still high restarts it in full
+ * AT mode at 38400; without it, the module's button held while the master
+ * powers up starts it in full AT mode. Then KEY low and AT+RESET: back to
+ * passing the app's bytes, at the new rate.
+ */
+static void hc05Setup() {
+    Cfg.lock();
+    const int key = Cfg.elmKeyPin;
+    const uint32_t was = Cfg.elmBaud;
+    char name[16];
+    strlcpy(name, Cfg.elmName[0] ? Cfg.elmName : "OBDII", sizeof name);
+    Cfg.unlock();
+    hc05Say(true, "putting the HC-05 into AT mode%s", key >= 0 ? "" : " (its button held at power-up)");
+
+    char r[96];
+    elmKeyLevel(key, true);
+    vTaskDelay(pdMS_TO_TICKS(300));
+    bool at = false;
+    elmSerialBaud(38400);                        // full AT mode: always 38400
+    at = atCmd("AT", r, sizeof r);
+    uint32_t atBaud = 38400;
+    if (!at && key >= 0) {
+        // Mini AT mode, at whatever rate the module passes data at.
+        const uint32_t tries[] = { was, 9600, 38400, 19200, 57600, 115200 };
+        for (uint32_t b : tries) {
+            elmSerialBaud(b);
+            if (atCmd("AT", r, sizeof r)) { at = true; atBaud = b; break; }
+        }
+        if (at) {
+            // Restart with KEY still high: full AT mode, where every command works.
+            atCmd("AT+RESET", r, sizeof r);
+            vTaskDelay(pdMS_TO_TICKS(1500));
+            elmSerialBaud(38400);
+            if (atCmd("AT", r, sizeof r)) atBaud = 38400;
+            else                          elmSerialBaud(atBaud);
+        }
+    }
+    if (!at) {
+        elmKeyLevel(key, false);
+        elmSerialBaud(was);
+        if (key >= 0)
+            hc05Say(false, "the HC-05 did not answer - check its TXD to GPIO %d, RXD to GPIO %d and "
+                    "KEY/EN to GPIO %d, and that no phone is connected to it",
+                    (int)Cfg.elmRxPin, (int)Cfg.elmTxPin, key);
+        else
+            hc05Say(false, "the HC-05 did not answer - hold its button while the master powers up "
+                    "(its LED then blinks slowly), and press Set up again");
+        return;
+    }
+
+    char cmd[40];
+    const bool role = atCmd("AT+ROLE=0", r, sizeof r);
+    snprintf(cmd, sizeof cmd, "AT+NAME=%s", name);
+    const bool named = atCmd(cmd, r, sizeof r);
+    bool pin = atCmd("AT+PSWD=1234", r, sizeof r);
+    if (!pin) pin = atCmd("AT+PSWD=\"1234\"", r, sizeof r);      // firmware 3.0
+    const bool rate = atCmd("AT+UART=38400,0,0", r, sizeof r);
+    elmKeyLevel(key, false);
+    vTaskDelay(pdMS_TO_TICKS(50));
+    atCmd("AT+RESET", r, sizeof r);
+    vTaskDelay(pdMS_TO_TICKS(1500));
+    const uint32_t now = rate ? 38400 : was;
+    elmSerialBaud(now);
+    elmSerialFlushIn();
+    if (rate && now != was) {
+        Cfg.lock();
+        Cfg.elmBaud = now;
+        Cfg.unlock();
+        Cfg.requestSave();
+    }
+    if (named && pin && rate)
+        hc05Say(false, "done: '%s', PIN 1234, %u baud - pair it in the phone's Bluetooth settings",
+                name, (unsigned)now);
+    else
+        hc05Say(false, "partly done (AT at %u baud): name %s, PIN %s, rate %s, role %s - the module "
+                "may be a clone that differs", (unsigned)atBaud, named ? "set" : "NOT set",
+                pin ? "1234" : "NOT set", rate ? "38400" : "unchanged", role ? "slave" : "unchanged");
+}
+
+static void elmTask(void *) {
+    masterWatchStack("elm327", 6144);
+    LineIn in;
+    if (s_link == ELM_LINK_HC05) {
+        uint32_t highSince = 0;              // STATE high without a break since (0: low)
+        for (;;) {
+            if (s_hc05Req) {
+                s_hc05Req = false;
+                hc05Setup();
+                continue;
+            }
+            /*
+             * STATE (PIO9) is high while a phone is connected. A phone counts
+             * once it has been high a whole second: some clones bring the LED
+             * out on it instead, which blinks while nobody is connected. A
+             * phone gone drops a half-typed line with it.
+             */
+            if (s_statePin >= 0) {
+                const uint32_t now = millis();
+                if (!elmStateHigh(s_statePin)) highSince = 0;
+                else if (!highSince)           highSince = now ? now : 1;
+                const bool phone = highSince && now - highSince >= 1000;
+                if (phone != s_phone) {
+                    s_phone = phone;
+                    log_i("ELM327 HC-05: %s", phone ? "a phone connected" : "the phone disconnected");
+                    if (!phone) in.len = 0;
+                }
+            }
+            uint8_t b[64];
+            const size_t n = elmSerialRead(b, sizeof b, 50);
+            if (n) { const uint32_t now = millis(); s_heardMs = now ? now : 1; }   // never ahead of the clock
+            for (size_t i = 0; i < n; i++) in.byte((char)b[i]);
+        }
+    }
+    for (;;) {
+        char c = 0;
+        if (!popRxChar(c)) {
+            xSemaphoreTake(s_rxSem, pdMS_TO_TICKS(200));
+            continue;
+        }
+        in.byte(c);
+    }
+}
+
+/** Bluetooth's reserved memory to the heap, for a boot that does not use the
+ *  ESP32's own Bluetooth (the bridge off, or on an HC-05). */
+static void elmBtRelease(const char *why) {
+#ifdef ESP_PLATFORM
+    /*
+     * Linking the BLE library makes Arduino's btInUse() say yes, and the
+     * core then keeps the Bluetooth controller's memory and the host
+     * stack's .bss/.data reserved on every master, bridge on or off - it
+     * gives them back only to a sketch that never links Bluetooth. Unused for
+     * this boot (elm_on and elm_link take a restart), they go to the heap here,
+     * before the learner sizes its tables to it. Bluetooth cannot start again
+     * until the next boot (ESP-IDF's esp_bt_mem_release()).
+     */
+    const uint32_t before = ESP.getFreeHeap();
+    const esp_err_t e = esp_bt_mem_release(ESP_BT_MODE_BTDM);
+    log_i("ELM327 %s: Bluetooth's memory given back (%s, +%u bytes of heap)", why,
+          e == ESP_OK ? "ok" : esp_err_to_name(e), (unsigned)(ESP.getFreeHeap() - before));
+#else
+    (void)why;
+#endif
 }
 
 void elmBegin() {
@@ -1593,33 +1973,41 @@ void elmBegin() {
     const bool on = Cfg.elmOn;
     char name[16];
     strlcpy(name, Cfg.elmName[0] ? Cfg.elmName : "OBDII", sizeof name);
+    s_link = Cfg.elmLink;
+    const int rxPin = Cfg.elmRxPin, txPin = Cfg.elmTxPin, keyPin = Cfg.elmKeyPin, statePin = Cfg.elmStatePin;
+    const uint32_t baud = Cfg.elmBaud;
     Cfg.unlock();
 
     xSemaphoreTake(s_statMux, portMAX_DELAY);
     s_status = ElmStatus{};
     s_status.enabled = on;
+    s_status.link = s_link;
     strlcpy(s_status.name, name, sizeof s_status.name);
     xSemaphoreGive(s_statMux);
 
     if (!on) {
-#ifdef ESP_PLATFORM
-        /*
-         * Linking the BLE library makes Arduino's btInUse() say yes, and the
-         * core then keeps the Bluetooth controller's memory and the host
-         * stack's .bss/.data reserved on every master, bridge on or off - it
-         * gives them back only to a sketch that never links Bluetooth. Off for
-         * this boot (elm_on takes a restart), they go to the heap here, before
-         * the learner sizes its tables to it. Bluetooth cannot start again
-         * until the next boot (ESP-IDF's esp_bt_mem_release()).
-         */
-        const uint32_t before = ESP.getFreeHeap();
-        const esp_err_t e = esp_bt_mem_release(ESP_BT_MODE_BTDM);
-        log_i("ELM327 bridge off: Bluetooth's memory given back (%s, +%u bytes of heap)",
-              e == ESP_OK ? "ok" : esp_err_to_name(e), (unsigned)(ESP.getFreeHeap() - before));
-#endif
+        elmBtRelease("bridge off");
         return;                      // no task, no tables, no radio time
     }
+    if (s_link == ELM_LINK_HC05) {
+        // The module is the Bluetooth: the ESP32's own stays off, its memory
+        // goes to the heap, and its radio is ESP-NOW's alone.
+        elmBtRelease("bridge on an HC-05");
+        elmKeyLevel(keyPin, false);  // data mode: KEY low
+        elmSerialStart(rxPin, txPin, baud);
+        s_statePin = (int8_t)statePin;
+        elmStateInit(statePin);
+    }
 
+    // Bluetooth first: its tables are taken only for a bridge that runs, and
+    // never handed back while the receive task's sniffer may be reading them.
+    const bool running = s_link == ELM_LINK_HC05 || elmBleStart(name);
+    if (!running) {
+        xSemaphoreTake(s_statMux, portMAX_DELAY);
+        strlcpy(s_status.why, s_bleWhy[0] ? s_bleWhy : "Bluetooth did not start", sizeof s_status.why);
+        xSemaphoreGive(s_statMux);
+        return;                      // no task, no tables
+    }
     if (!s_m) {
         // PSRAM first, the internal heap without it (before learnerBegin(),
         // which sizes its tables to what is left).
@@ -1627,18 +2015,22 @@ void elmBegin() {
         if (!p) p = calloc(1, sizeof(ElmMem));
         if (!p) {
             log_e("ELM327 bridge: no memory for its %u bytes - not started", (unsigned)sizeof(ElmMem));
+            if (s_link == ELM_LINK_BLE) elmBleStop();
+            xSemaphoreTake(s_statMux, portMAX_DELAY);
+            snprintf(s_status.why, sizeof s_status.why, "no memory for its %u bytes", (unsigned)sizeof(ElmMem));
+            xSemaphoreGive(s_statMux);
             return;
         }
-        s_m = new (p) ElmMem();      // the members' own defaults
+        if (!s_rxSem) s_rxSem = xSemaphoreCreateBinary();
+        portENTER_CRITICAL(&s_rxMux);
+        s_rxHead = s_rxTail = 0;
+        portEXIT_CRITICAL(&s_rxMux);
+        ElmMem *m = new (p) ElmMem();   // the members' own defaults
+        __sync_synchronize();            // whole before the receive task can see it
+        s_m = m;
     }
-    if (!s_rxSem) s_rxSem = xSemaphoreCreateBinary();
-    portENTER_CRITICAL(&s_rxMux);
-    s_rxHead = s_rxTail = 0;
-    portEXIT_CRITICAL(&s_rxMux);
-
-    const bool running = elmBleStart(name);
     xSemaphoreTake(s_statMux, portMAX_DELAY);
-    s_status.running = running;
+    s_status.running = true;
     xSemaphoreGive(s_statMux);
 
     xTaskCreatePinnedToCore(elmTask, "elm327", 6144, nullptr, 4, nullptr, 0);
@@ -1654,14 +2046,60 @@ void elmStop() {
     }
 }
 
+/** HC-05: an app spoke within @p ms (the module says nothing of a link itself;
+ *  an app sends ATZ the moment it connects and polls from then on). The stamp
+ *  is the elm task's: read it, then the clock (CLAUDE.md). */
+static bool hc05HeardWithin(uint32_t ms) {
+    const uint32_t at = s_heardMs;
+    return at && millis() - at < ms;
+}
+
+/** HC-05: a phone on the module (STATE, when wired) or an app talking. */
+static bool hc05Connected() {
+    return s_m && ((s_statePin >= 0 && s_phone) || hc05HeardWithin(30000));
+}
+
 bool elmClientConnected() {
+    if (s_link == ELM_LINK_HC05) return hc05Connected();
     return elmBleIsConnected();
+}
+
+bool elmHc05Setup(char *why, size_t whyCap) {
+    if (!s_m || s_link != ELM_LINK_HC05) {
+        snprintf(why, whyCap, "the bridge is not running on an HC-05 (Settings: Bluetooth adapter = "
+                 "HC-05 module, then Save & reboot)");
+        return false;
+    }
+    if (s_hc05Req || s_status.hc05Busy) {
+        snprintf(why, whyCap, "already setting it up");
+        return false;
+    }
+    if (s_statePin >= 0 && s_phone) {
+        // KEY high with a link up drops the phone mid-session, and the module
+        // takes no AT commands while connected anyway.
+        snprintf(why, whyCap, "a phone is connected to the HC-05 - disconnect it (or switch the "
+                 "phone's Bluetooth off) first");
+        return false;
+    }
+    xSemaphoreTake(s_statMux, portMAX_DELAY);
+    s_status.hc05Busy = true;
+    strlcpy(s_status.hc05, "starting", sizeof s_status.hc05);
+    xSemaphoreGive(s_statMux);
+    s_hc05Req = true;
+    return true;
 }
 
 void elmGetStatus(ElmStatus &out) {
     if (!s_statMux) { out = ElmStatus{}; return; }
     xSemaphoreTake(s_statMux, portMAX_DELAY);
     out = s_status;
-    out.connected = elmBleIsConnected();
     xSemaphoreGive(s_statMux);
+    if (s_link == ELM_LINK_HC05) {
+        out.connected = hc05Connected();
+        out.phone = s_statePin < 0 ? -1 : (s_phone ? 1 : 0);
+        const uint32_t at = s_heardMs;
+        out.heardAgoMs = at ? millis() - at : UINT32_MAX;
+    } else {
+        out.connected = elmBleIsConnected();
+    }
 }

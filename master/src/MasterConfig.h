@@ -54,6 +54,12 @@
 #define DIAG_MODE_SILENT  4
 /** @} */
 
+/** @name How phones reach the ELM327 bridge (MasterConfig::elmLink)
+ *  @{ */
+#define ELM_LINK_BLE      0   /**< The ESP32-S3's own Bluetooth LE.            */
+#define ELM_LINK_HC05     1   /**< An HC-05 module on a UART: Bluetooth Classic. */
+/** @} */
+
 /** @brief Most raw signals the master decodes. Hand-mapped and learned ones
  *  share it; the learner stops proposing when it is reached. */
 static constexpr size_t MAX_RT_SIGNALS = 96;
@@ -453,6 +459,26 @@ public:
     uint16_t elmFastMs   = 100;
     /** Freshness window [ms] for slow channels (temperatures, trims, voltage, DTCs). */
     uint16_t elmSlowMs   = 1000;
+    /** How phones reach the bridge (read at boot): ELM_LINK_BLE, the ESP32's own
+     *  Bluetooth LE (found from inside an OBD app only), or ELM_LINK_HC05, an
+     *  HC-05 module on a UART - Bluetooth Classic, paired in the phone's own
+     *  Bluetooth settings like a shop-bought adapter (Android). */
+    uint8_t  elmLink     = 0;
+    /** The HC-05's UART: the master's RX pin (the module's TXD), its TX pin
+     *  (the module's RXD), and the data rate the module is set to (9600 out of
+     *  the box; "Set up the HC-05" moves both to 38400). */
+    int8_t   elmRxPin    = 18;
+    int8_t   elmTxPin    = 17;
+    uint32_t elmBaud     = 9600;
+    /** The HC-05's KEY/EN pin on a master GPIO, -1 = not wired: with it the
+     *  master puts the module into AT mode itself to set its name and PIN. */
+    int8_t   elmKeyPin   = -1;
+    /** The HC-05's STATE pin on a master GPIO, -1 = not wired: high while a
+     *  phone is connected to the module (its PIO9). Without it the master can
+     *  tell a connection only from an app's bytes. */
+    int8_t   elmStatePin = -1;
+    /** @return true for a GPIO the HC-05 may be wired to (MasterConfig.cpp). */
+    static bool elmPinFree(int pin);
     /** @brief What a drive log records out of the box: enough to compare
      *         SI-Drive modes (boost against its target, load, timing). */
     static void defaultLogIds(std::vector<uint16_t> &ids);

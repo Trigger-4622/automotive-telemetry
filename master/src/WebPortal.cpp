@@ -411,6 +411,10 @@ details summary{cursor:pointer;color:var(--muted);font-size:13px;margin-top:10px
    <button class="b p" id="fwBtn" onclick="fwUpload()">Update firmware</button>
   </div>
   <p class="say" id="fwSay" style="margin:10px 0 0">The master's <b>firmware.bin</b> from a build (GitHub: the CI run's <b>master-firmware</b> download). It goes into the spare slot and the master restarts into it; if the new one does not run properly, it goes back to this one by itself. Not while driving.</p>
+  <div class="grp">Bluetooth adapter (HC-05)</div>
+  <p class="say" style="margin:0 0 8px">With <b>Bluetooth adapter</b> set to the HC-05 module: gives it the name above, PIN 1234 and 38400 baud, so a phone pairs with it as with a shop-bought OBD adapter. With its KEY/EN pin wired the master does it alone; without, hold the module's button while the master powers up, then press this. Unpair it on the phone first.</p>
+  <div class="row"><button class="b" id="hcBtn" onclick="hc05Setup()">Set up the HC-05</button></div>
+  <p class="say" id="hcSay" style="margin:8px 0 0"></p>
   <div class="grp">Settings file</div>
   <p class="say" style="margin:0 0 8px">Everything the master keeps - settings, learned values, the request tables - in one file: a backup, or the way to move them to another master.</p>
   <div class="row">
@@ -609,7 +613,7 @@ async function save(andReboot){
    on the Car tab. A row: [key, label, type, arg, about] - type 'bool', 'sel'
    (arg: [[value, text], ...]), 'num' (arg: [min, max, step]) or 'str' (arg:
    its longest, in bytes); about: the line under the label. */
-const REBOOT_KEYS=['bitrate_kbps','wifi_channel','ap_ssid','ap_pass','portal_on','can_sp875','can_timing','bb_on','elm_on','elm_name'];
+const REBOOT_KEYS=['bitrate_kbps','wifi_channel','ap_ssid','ap_pass','portal_on','can_sp875','can_timing','bb_on','elm_on','elm_name','elm_link','elm_rx','elm_tx','elm_key','elm_state','elm_baud'];
 const SET_MAIN=[
  ['Requests and learning',[
   ['diag_mode','What the master may ask','sel',[[0,'Auto: listen → OBD-II → SSM2'],[1,'SSM2 requests only'],[2,'OBD-II requests only'],[3,'Both, no preference'],[4,'Listen only - nothing is transmitted']],
@@ -632,8 +636,9 @@ const SET_MAIN=[
   ['sleep_enabled','Sleep when the car is off','bool',0,'wakes on the first CAN activity'],
   ['sleep_idle_s','Sleep after','num',[10,3600],'seconds of silence on the bus']]],
  ['Bluetooth ELM327',[
-  ['elm_on','Act as a Bluetooth ELM327 adapter','bool',0,'phone OBD apps (Car Scanner, Torque, OBD Fusion) connect over BLE — listened and recent values are served from memory without asking the car'],
-  ['elm_name','Bluetooth name','str',15,'1–15 characters · OBDII works out of the box with most apps']]],
+  ['elm_on','Act as a Bluetooth ELM327 adapter','bool',0,'phone OBD apps (Car Scanner, Torque, OBD Fusion) connect to the master as to an OBD adapter — listened and recent values are served from memory without asking the car. Starts after Save & reboot'],
+  ['elm_link','Bluetooth adapter','sel',[[1,'HC-05 module - pairs in the phone\'s Bluetooth list (Android)'],[0,'Built-in Bluetooth LE - found from inside the OBD app only']]],
+  ['elm_name','Bluetooth name','str',15,'1–15 characters · OBDII works out of the box with most apps · an HC-05 takes it with Set up the HC-05 (Device)']]],
  ['Wi-Fi',[
   ['wifi_channel','Display channel','num',[1,13],'must match every display · 1–13'],
   ['ap_ssid','Wi-Fi name','str',32,'1–32 characters'],
@@ -675,6 +680,11 @@ const SET_ADV=[
   ['ldr_dark','Light sensor: night below','num',[0,4095],'ADC'],
   ['ldr_light','Light sensor: day above','num',[0,4095],'ADC']]],
  ['Bluetooth ELM327',[
+  ['elm_rx','HC-05 TXD to GPIO','num',[1,48],'the master\'s receive pin · free GPIOs only: 1, 2, 7-18, 21, 38-42, 47, 48'],
+  ['elm_tx','HC-05 RXD to GPIO','num',[1,48],'the master\'s transmit pin'],
+  ['elm_key','HC-05 KEY/EN to GPIO','num',[-1,48],'-1 = not wired (then hold the module\'s button at power-up to set it up)'],
+  ['elm_state','HC-05 STATE to GPIO','num',[-1,48],'-1 = not wired · high while a phone is connected: the master then knows, rather than guessing from the app\'s last message'],
+  ['elm_baud','HC-05 data rate','sel',[[9600,'9600 (out of the box)'],[19200,'19200'],[38400,'38400 (after Set up)'],[57600,'57600'],[115200,'115200']]],
   ['elm_fast_ms','Serve fast values from memory up to','num',[20,5000],'ms old (RPM, speed, throttle, boost, Mode 21/22) before asking the car'],
   ['elm_slow_ms','Serve slow values from memory up to','num',[100,30000],'ms old (temperatures, trims, battery, trouble codes) before asking the car']]],
  ['Wi-Fi',[
@@ -796,11 +806,32 @@ function renderHome(){
   else if(d.guard.pause)say+=`<span class="warn">Requests paused for ${Math.ceil(d.guard.pause/1000)} s after bus errors.</span> `;
   if(todo)say+=`${todo} more ${todo===1?'is':'are'} being learned (Signals tab). `;
  }
- if(d.elm&&d.elm.run&&(d.elm.conn||d.elm.cmds)){
-  const saved=d.elm.hits+d.elm.coal,tot=saved+d.elm.bus;
-  say+=`<br><span class="${d.elm.conn?'ok':'muted'}"><b>Bluetooth ELM327 (${esc(d.elm.name)})</b>: ${d.elm.conn?'app connected':'idle'}</span>`+
-   (tot?` · ${saved} answered without touching the bus (${Math.round(100*saved/tot)}%), ${d.elm.bus} asked on CAN.`:'.')+
-   (d.elm.ref?` ${d.elm.ref} refused: they change a computer while the car moves, or reprogram one.`:'');
+ // The Bluetooth bridge whenever it is switched on: advertising, not started
+ // (and why), or saved on and waiting for a reboot - it used to show only once
+ // an app had talked to it, so "not there" and "never started" looked alike.
+ const E=d.elm;
+ if(E&&E.on&&E.run&&E.link===1){
+  const saved=E.hits+E.coal,tot=saved+E.bus,talk=E.heard>=0&&E.heard<30000;
+  // With STATE wired the module says whether a phone is on it; without, only
+  // an app's messages do.
+  const st=E.phone===1?(talk?'a phone is connected and its app is talking to it':
+    `a phone is connected - choose '${esc(E.name)}' in its OBD app (a Bluetooth, not Bluetooth LE, adapter)`):
+   talk?'an app is talking to it':
+   `waiting for a phone - pair '${esc(E.name)}' (PIN 1234) in its Bluetooth settings, then choose it in the OBD app${E.phone<0&&E.heard<0?' (nothing heard from the module yet)':''}`;
+  say+=`<br><span class="${E.phone===1||talk?'ok':'muted'}"><b>Bluetooth ELM327 (HC-05 '${esc(E.name)}')</b>: ${st}</span>`+
+   (tot?` · ${saved} answered without touching the bus (${Math.round(100*saved/tot)}%), ${E.bus} asked on CAN.`:'.')+
+   (E.ref?` ${E.ref} refused: they change a computer while the car moves, or reprogram one.`:'')+
+   (E.hc05?` <span class="${E.hbusy?'acc':'muted'}">HC-05 setup: ${esc(E.hc05)}</span>`:'');
+ }else if(E&&E.on&&E.run){
+  const saved=E.hits+E.coal,tot=saved+E.bus;
+  say+=`<br><span class="${E.conn?'ok':'muted'}"><b>Bluetooth ELM327 (${esc(E.name)})</b>: ${E.conn?'app connected':
+   'advertising - choose it in the OBD app (its Bluetooth LE / 4.0 adapter list), not in the phone\'s Bluetooth settings'}</span>`+
+   (tot?` · ${saved} answered without touching the bus (${Math.round(100*saved/tot)}%), ${E.bus} asked on CAN.`:'.')+
+   (E.ref?` ${E.ref} refused: they change a computer while the car moves, or reprogram one.`:'');
+ }else if(E&&E.on){
+  say+=`<br><span class="warn"><b>Bluetooth ELM327</b> is switched on but did not start${E.why?': '+esc(E.why):''}.</span>`;
+ }else if(LOADED&&ORIG.elm_on){
+  say+=`<br><span class="warn"><b>Bluetooth ELM327</b> is switched on in the settings - it starts after a reboot (Settings → Device → Reboot).</span>`;
  }
  $('#dSay').innerHTML=say;$('#hNote').innerHTML=homeNotes(d);
  const q=$('#vq').value.trim().toLowerCase();
@@ -2090,6 +2121,17 @@ async function fwInfo(){
      `${d.crash.this?'this firmware':'an earlier firmware (build '+esc(d.crash.build.slice(0,8))+')'} · backtrace ${esc(d.crash.bt.join(' '))}`+
      `${d.crash.cut?' (cut short)':''} <button class="b s" onclick="crashForget()">Forget it</button>`:'');
   return d}catch(e){return null}}
+/* The HC-05's name, PIN and rate (Elm327.cpp hc05Setup): asked for, then
+   followed on /api/live until the master says it is done. */
+async function hc05Setup(){
+ const say=t=>{$('#hcSay').textContent=t};
+ $('#hcBtn').disabled=true;
+ try{await req('/api/elm/hc05',{method:'POST'},8000);say('Setting it up…');
+  for(let i=0;i<20;i++){await new Promise(r=>setTimeout(r,1500));
+   let d;try{d=await req('/api/live',null,6000)}catch(e){continue}
+   const E=d.elm||{};if(E.hc05)say('HC-05: '+E.hc05);if(!E.hbusy)break}}
+ catch(e){say(e.message)}
+ finally{$('#hcBtn').disabled=false}}
 async function crashForget(){
  if(!confirm('Erase the kept crash? The next crash is kept again.'))return;
  try{await req('/api/crash/forget',{method:'POST'},8000);toast('Forgotten');fwInfo()}catch(e){toast(e.message)}}
@@ -2444,6 +2486,14 @@ void WebPortal::setupRoutes() {
             el["coal"] = es.coalesced;
             el["bus"]  = es.busQueries;
             el["ref"]  = es.refused;
+            if (es.why[0]) el["why"] = (const char *)es.why;
+            el["link"] = es.link;
+            if (es.link == ELM_LINK_HC05) {
+                el["heard"] = es.heardAgoMs == UINT32_MAX ? -1 : (long)es.heardAgoMs;
+                el["phone"] = es.phone;
+                if (es.hc05[0]) el["hc05"] = (const char *)es.hc05;
+                el["hbusy"] = es.hc05Busy;
+            }
         }
 
         JsonObject b = doc["bus"].to<JsonObject>();
@@ -3176,6 +3226,18 @@ void WebPortal::setupRoutes() {
         sendJson(d);
     });
     // Forget the kept crash: erases the core dump partition. Not while moving.
+    // The HC-05's name and PIN, set by the master in AT mode (Elm327.cpp,
+    // hc05Setup): answered at once, progress in /api/live elm.hc05.
+    s_server.on("/api/elm/hc05", HTTP_POST, []() {
+        char why[160] = "";
+        if (!elmHc05Setup(why, sizeof why)) {
+            JsonDocument d(memJson());
+            d["error"] = (const char *)why;
+            sendJson(d, 409);
+            return;
+        }
+        sendOk();
+    });
     s_server.on("/api/crash/forget", HTTP_POST, []() {
         char why[64] = "";
         if (!fwCrashForget(why, sizeof why)) {

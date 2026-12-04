@@ -39,6 +39,61 @@ Phone OBD apps on iOS and Android expect one of two de-facto BLE UART GATT layou
 
 ---
 
+## 2b. A Regular (Bluetooth Classic) Adapter: the HC-05 Link
+
+A shop-bought Bluetooth OBD-II adapter is **Bluetooth Classic** (SPP). It shows in the phone's own Bluetooth list and pairs with PIN `1234`. The ESP32-S3 has only Bluetooth LE, which no phone lists in its Bluetooth settings. With **Bluetooth adapter = HC-05 module** (`elm_link` 1), a ~$3 HC-05 module on the master's UART1 is the adapter, and the same ELM327 engine answers through it. This works with **Android only**: iPhones never use Classic OBD adapters.
+
+Running on the HC-05 has two side effects:
+- the ESP32's own Bluetooth stays off, and its memory goes back to the heap at boot;
+- the radio is left to Wi-Fi and ESP-NOW alone.
+
+### Wiring (ZS-040 style HC-05 board)
+
+| HC-05 pin | Master (ESP32-S3 DevKit) | Setting |
+|---|---|---|
+| VCC | 5V pin (the board's regulator takes 3.6-6 V) | |
+| GND | GND | |
+| TXD | GPIO 18 | `elm_rx` |
+| RXD | GPIO 17 | `elm_tx` |
+| EN / KEY *(optional)* | GPIO 7, or any free one | `elm_key` (-1 = not wired) |
+| STATE *(optional)* | GPIO 8, or any free one | `elm_state` (-1 = not wired) |
+
+- **Choosing pins.** Only free GPIOs are taken: 1, 2, 7-18, 21, 38-42, 47, 48. The CAN pair (4, 5), BOOT (0), the light sensor (6), flash, octal PSRAM, USB and the strapping pins are refused.
+- **Voltage.** The HC-05's signal pins are 3.3 V, so they connect to the ESP32 directly.
+
+### Setup, once
+
+1. In the portal, open **Settings**:
+   - tick *Act as a Bluetooth ELM327 adapter*;
+   - set *Bluetooth adapter* to **HC-05 module**;
+   - press **Save & reboot**.
+   The Home tab then says *waiting for an app*.
+2. Go to **Settings → Device → Set up the HC-05**. The module is given:
+   - the Bluetooth name (`elm_name`, **OBDII**);
+   - PIN **1234**;
+   - the slave role;
+   - 38400 baud, which the master saves as `elm_baud`.
+
+   **With the KEY/EN wire,** the master puts the module into AT mode itself:
+   1. KEY high gives "mini" AT mode at the module's data rate.
+   2. `AT+RESET` with KEY still high restarts it in full AT mode at 38400.
+   3. KEY low and `AT+RESET` return it to passing data.
+
+   **Without the wire,** hold the module's button while the master powers up (its LED then blinks slowly), let go, and press Set up.
+
+   Firmware 3.0 modules take the PIN in quotes; both forms are tried. The page shows what the module answered.
+3. On the phone, open **Settings → Bluetooth** and pair **OBDII** (PIN `1234`). In the OBD app, choose a **Bluetooth** (not "Bluetooth LE") adapter and pick **OBDII**.
+
+Without step 2, the module works as it comes: it is named "HC-05", its PIN is 1234, and it runs at 9600 baud (`elm_baud`'s default).
+
+**How the master knows a phone is connected:** with the **STATE** pin wired (`elm_state`), the module says so. STATE (its PIO9) is high while a phone is connected:
+
+- **A phone connects:** STATE has to stay high for a whole second before it counts, because some clones put their blinking LED on that pin instead.
+- **The phone leaves:** the master knows the moment STATE goes low, and drops any half-typed command with it.
+- **While a phone is connected:** **Set up the HC-05** is refused. KEY high would drop the phone, and the module takes no AT commands with a link up.
+
+Without STATE wired, an app counts as connected while it has sent something in the last 30 s. Either way, a connection holds the master's sleep off.
+
 ## 3. Three-Tier Smart Cache & Anti-Spam Engine
 
 ```mermaid
@@ -126,14 +181,19 @@ Configured in the **Master Web Portal** (`http://192.168.4.1` → **Settings** t
 |---|---|---|---|
 | `elm_on` | `false` | `bool` | Enable Bluetooth LE ELM327 server at boot *(reboot key)*. Off, the bridge starts no task, takes no memory and gives Bluetooth's reserved memory back to the heap at boot. |
 | `elm_name` | `"OBDII"` | `1..15` plain ASCII characters | Advertised BLE device name *(reboot key)*; a longer or non-ASCII name is not taken |
+| `elm_link` | `0` | `0` / `1` | `0` built-in Bluetooth LE; `1` an HC-05 module on UART1 (Bluetooth Classic, pairs in the phone's Bluetooth list) *(reboot key)* |
+| `elm_rx`, `elm_tx` | `18`, `17` | free GPIOs | The master's UART pins: `elm_rx` to the HC-05's TXD, `elm_tx` to its RXD *(reboot keys)* |
+| `elm_key` | `-1` | `-1`, free GPIO | The HC-05's KEY/EN, so the master can set it up itself *(reboot key)* |
+| `elm_state` | `-1` | `-1`, free GPIO | The HC-05's STATE: high while a phone is connected *(reboot key)* |
+| `elm_baud` | `9600` | 9600-115200 | The HC-05's data rate; *Set up the HC-05* makes it 38400 *(reboot key)* |
 | `elm_fast_ms` | `100` | `20..5000 ms` | Max cache age for fast PIDs (`RPM`, `Speed`, `MAP`, `Throttle`, `Timing`, `MAF`) before refreshing from bus |
 | `elm_slow_ms` | `1000` | `100..30000 ms` | Max cache age for slow PIDs (`Coolant`, `IAT`, `Fuel`, `Trims`, `Voltage`, raw DIDs) |
 
-The **Home** tab (`/api/live` → `elm`) displays live adapter status (`connected` vs `advertising`), `cache_hits`, `bus_queries`, `coalesced` suppressed polls, and total `commands`.
+The **Home** tab (`/api/live` → `elm`) shows the bridge whenever it is switched on: *advertising* (choose it in the app), *app connected* with the answers served from memory against those asked on CAN and the refusals, *switched on but did not start* with the reason (`elm.why`), or *switched on in the settings - starts after a reboot*.
 
 ### Quick Phone Setup
-1. Switch it on first - it is off by default: `http://192.168.4.1` → **Settings** → *Act as a Bluetooth ELM327 adapter*, Save; the master restarts.
-2. Do **not** pair in Android/iOS system Classic Bluetooth settings — open **Car Scanner ELM OBD2** (or **OBD Fusion** / **Torque**) directly.
+1. Switch it on first - it is off by default: `http://192.168.4.1` → **Settings** → *Act as a Bluetooth ELM327 adapter*, then **Save & reboot** (a plain Save keeps it off until the next boot). The Home tab then says *advertising*.
+2. It will **not** appear in the phone's own Bluetooth settings (an iPhone never lists a Bluetooth LE adapter there; don't pair it there on Android either) — open **Car Scanner ELM OBD2** (or **OBD Fusion** / **Torque**) and search from the app.
 3. Choose **Connection Type: Bluetooth LE (4.0+)** and select device **`OBDII`**.
    - If the app asks for an adapter profile, pick **Veepeak BLE** / **Vgate iCar Pro BLE 4.0** (`FFF0`) or **OBD-II BLE / HM-10** (`FFE0`).
 
@@ -148,5 +208,9 @@ The **Home** tab (`/api/live` → `elm`) displays live adapter status (`connecte
   - `elm_off_by_default`: out of the box no task, no answer to incoming bytes, nothing kept by the sniffer; `elm_name` taken only as 1-15 plain characters.
   - `elm_service_gate`: at 45 km/h eleven changing services refused with `7F xx 22` and not one frame sent, reads (`30 xx 01`, `10 03`, `22`) passed; standing, programming and memory writes still refused (`7F xx 11`), reset, security access and the clear passed; with no speed heard for 3 s, refused again.
   - `elm_wait_floor`: a transmission computer answering in 120 ms with `ATST 0A` (40 ms) and `obd_p2can` 150 is answered and nothing else of the master's goes out meanwhile; with `obd_p2can` 0 the same request is `NO DATA`.
+  - `elm_hc05_link`: on an HC-05 the ESP32's own Bluetooth is not started; a phone pairs with the module as it comes, its app's ATZ / 0100 are answered through it, it counts as connected while it talks, and only free, distinct pins are taken.
+  - `elm_hc05_setup_key`: through the KEY pin, the module becomes OBDII / PIN 1234 at 38400; `elm_baud` follows and is saved; an app is answered at the new rate.
+  - `elm_hc05_state`: with STATE wired, a phone counts as connected after STATE has been high for a second, before its app says anything. It holds sleep off, Set up is refused while it is on, and it is gone as soon as STATE drops. STATE cannot share a pin with KEY or a CAN pin.
+  - `elm_hc05_setup_button`: without a KEY wire the page is told to hold the button; with it held at power-up, a firmware 3.0 module (quoted PIN) is set up; one that answers no AT is reported.
   - `elm_app_quirks_and_ssm`: ELM327 v1.3+ trailing frame-count digits (`010C1`, `01 0C 0D 2`), `ATIGN`/`AT@2`/`ATCS`/`ATPP`/`ATPPS`/29-bit `ATSP7`+`ATCP18`, and zero-CAN-TX Subaru SSM2 `AA` ECU init + `A8 00` multi-address & switch synthesis.
 - Full ESP32-S3 firmware (`pio run -d master`) and QEMU (`pio run -d master/test_qemu`) builds verified.

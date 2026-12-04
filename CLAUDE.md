@@ -926,8 +926,39 @@ when it does not (`lamp_hazard_switch`).
   (`elm_wait_floor`: an answer after an ATST of 40 ms used to land in the next
   request's wait). `ATRV` is the voltage heard within a minute, or `?` (it
   made up 12.6 V). Holds deep sleep while a BLE client is connected (within
-  the 5-minute parked cap). Not tried on the car: an app connecting, and what
-  BLE's share of the radio costs ESP-NOW.
+  the 5-minute parked cap). The Home tab says what it is doing whenever it is
+  switched on - advertising (to be chosen in the OBD app's Bluetooth LE list:
+  a phone's own Bluetooth settings do not list it, an iPhone's never), not
+  started and why (`ElmStatus::why`, `/api/live` `elm.why`: Bluetooth's own
+  controller and host status, checked after `BLEDevice::init()`, which says
+  nothing), or saved on and waiting for a reboot (`elm_on` is read at boot);
+  it used to appear only once an app had talked to it ("I don't see it on
+  Bluetooth", 2026-12-04; `elm_start_fails`). Bluetooth is started before the
+  bridge takes its tables, so a bridge that did not start holds none and has
+  no task. **On an HC-05** (`elm_link` 1; `elm_rx` 18, `elm_tx` 17,
+  `elm_key` -1, `elm_baud` 9600; 2026-12-04, "advertise as a regular OBD-II
+  adapter"): the ESP32-S3 has no Bluetooth Classic, and a phone's Bluetooth
+  settings list only Classic adapters - so a ~$3 HC-05 on UART1 is the
+  adapter (Android; iPhones use no Classic OBD adapter), the ESP32's own
+  Bluetooth stays off and its memory goes to the heap. Pins are taken only
+  where free (`MasterConfig::elmPinFree`: not the CAN pair, BOOT, the light
+  sensor, flash, octal PSRAM, USB or a strapping pin). Settings > Device "Set
+  up the HC-05" (POST `/api/elm/hc05`, `hc05Setup()` in the elm task, which
+  owns the UART; progress in `/api/live` `elm.hc05`): AT mode through KEY
+  (high: mini AT at the data rate; `AT+RESET` still high: full AT at 38400)
+  or the module's button held at power-up, then name (`elm_name`), PIN 1234
+  (both PSWD forms), slave, 38400 - `elm_baud` follows and is saved. The
+  module's STATE pin (`elm_state`, -1 = not wired, pulled down; its PIO9)
+  is high while a phone is connected: held high a whole second (a clone's
+  LED blinks on it) it is a phone, low at once it is gone and a half-typed
+  line goes with it; Set up is refused while a phone is on (`s_phone`,
+  `/api/live` `elm.phone`; `elm_hc05_state`). Without it, an app counts as
+  connected while it has sent something within 30 s (`s_heardMs`); either
+  holds sleep off. The
+  simulator has an HC-05 model (data/mini/full AT, the wrong rate loses the
+  bytes; `elm_hc05_link`, `elm_hc05_setup_key`, `elm_hc05_setup_button`).
+  Not tried on the car: an app connecting (either link), what BLE's share of
+  the radio costs ESP-NOW, and a real HC-05 clone's AT dialect.
 - **Firmware update over Wi-Fi** (master only, `master/src/FwUpdate.*`;
   portal Settings > Device, `/api/update`): the upload goes into the spare
   app slot (app0/app1; a USB upload always writes app0 and resets otadata to
