@@ -235,6 +235,7 @@ void MasterConfig::loadDefaults() {
     elmOn = false;
     strlcpy(elmName, "OBDII", sizeof(elmName));
     elmFastMs = 100; elmSlowMs = 1000;
+    elmLink = 0; elmRxPin = 18; elmTxPin = 17; elmBaud = 9600; elmKeyPin = -1;
 
     unlock();
     reseedPids();
@@ -640,6 +641,11 @@ void MasterConfig::toJson(JsonDocument &doc) const {
     doc["elm_name"]     = copied(elmName);
     doc["elm_fast_ms"]  = elmFastMs;
     doc["elm_slow_ms"]  = elmSlowMs;
+    doc["elm_link"]     = elmLink;
+    doc["elm_rx"]       = elmRxPin;
+    doc["elm_tx"]       = elmTxPin;
+    doc["elm_baud"]     = elmBaud;
+    doc["elm_key"]      = elmKeyPin;
     JsonArray li = doc["log_ids"].to<JsonArray>();
     for (uint16_t id : logIds) li.add(id);
     JsonArray ra = doc["reads"].to<JsonArray>();
@@ -726,6 +732,16 @@ void MasterConfig::toJson(JsonDocument &doc) const {
 /** @brief A whole number from JSON, clamped into [lo, hi]. Read wide and
  *         clamped, so an out-of-range entry cannot wrap round into another
  *         value (a 70000 ms period would otherwise become 4464 ms). */
+/** A GPIO the HC-05 may have: not the CAN pair, BOOT or the light sensor, not
+ *  a strapping pin (3, 45, 46), the USB pair (19, 20), the flash (26-32) or
+ *  octal PSRAM (33-37). */
+bool MasterConfig::elmPinFree(int pin) {
+    static const uint8_t OK[] = { 1, 2, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 21,
+                                  38, 39, 40, 41, 42, 47, 48 };
+    for (uint8_t p : OK) if (p == pin) return pin != CAN_TX_GPIO && pin != CAN_RX_GPIO;
+    return false;
+}
+
 static int jint(JsonVariantConst v, int def, int lo, int hi) {
     const long x = v | (long)def;
     return (int)(x < lo ? lo : x > hi ? hi : x);
@@ -871,6 +887,27 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
     }
     elmFastMs  = (uint16_t)jint(v["elm_fast_ms"], elmFastMs, 20, 5000);
     elmSlowMs  = (uint16_t)jint(v["elm_slow_ms"], elmSlowMs, 100, 30000);
+    elmLink    = (uint8_t)jint(v["elm_link"], elmLink, 0, 1);
+    {
+        // The HC-05's pins: free GPIOs only (not the CAN pair, BOOT, the light
+        // sensor, flash, octal PSRAM, USB or a strapping pin), all different;
+        // else the pins as they were. A wrong pin here would drive the CAN
+        // transceiver or the flash.
+        const int rx  = jint(v["elm_rx"],  elmRxPin, 0, 48);
+        const int tx  = jint(v["elm_tx"],  elmTxPin, 0, 48);
+        const int key = jint(v["elm_key"], elmKeyPin, -1, 48);
+        if (elmPinFree(rx) && elmPinFree(tx) && (key < 0 || elmPinFree(key)) &&
+            rx != tx && rx != key && tx != key) {
+            elmRxPin = (int8_t)rx; elmTxPin = (int8_t)tx; elmKeyPin = (int8_t)key;
+        } else if (rx != elmRxPin || tx != elmTxPin || key != elmKeyPin) {
+            log_w("config: HC-05 pins %d/%d/%d not taken - free, different GPIOs only "
+                  "(1, 2, 7-18, 21, 38-42, 47, 48)", rx, tx, key);
+        }
+    }
+    {
+        const int b = jint(v["elm_baud"], (int)elmBaud, 1200, 1382400);
+        if (b == 9600 || b == 19200 || b == 38400 || b == 57600 || b == 115200) elmBaud = (uint32_t)b;
+    }
     if (v["log_ids"].is<JsonArrayConst>()) {
         logIds.clear();
         for (JsonVariantConst a : v["log_ids"].as<JsonArrayConst>()) {

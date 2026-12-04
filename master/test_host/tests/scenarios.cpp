@@ -7421,6 +7421,141 @@ static void scElmStartFails() {
     commonChecks();
 }
 
+/** What the phone paired with the simulated HC-05 gets back for @p line. */
+static std::string hcCmd(const char *line, double stepS = 0.03) {
+    elmSimClearTx();
+    elmSimHc05App(line);
+    const double deadline = tNow() + 1.5;
+    std::string acc;
+    while (tNow() < deadline) {
+        runUntil(tNow() + stepS);
+        char chunk[1024];
+        if (elmSimReadTx(chunk, sizeof chunk) > 0) {
+            acc += chunk;
+            if (acc.find('>') != std::string::npos) break;
+        }
+    }
+    return acc;
+}
+
+/** "Set up the HC-05", run to its end; @return its last word. */
+static std::string hc05SetupRun() {
+    char why[160] = "";
+    if (!elmHc05Setup(why, sizeof why)) return std::string("refused: ") + why;
+    ElmStatus es;
+    for (int i = 0; i < 400; i++) {
+        runUntil(tNow() + 0.1);
+        elmGetStatus(es);
+        if (!es.hc05Busy) break;
+    }
+    return es.hc05;
+}
+
+/**
+ * "Advertise as a regular OBD-II adapter" (2026-12-04): the ESP32-S3 has only
+ * Bluetooth LE, which a phone's own Bluetooth settings do not list; a
+ * shop-bought adapter is Bluetooth Classic. elm_link 1 puts the bridge on an
+ * HC-05 module on UART1 instead: the phone pairs with it (PIN 1234) and the
+ * app's bytes reach the same ELM327 engine. The ESP32's own Bluetooth stays
+ * off. Pins are taken only where they are free.
+ */
+static void scElmHc05Link() {
+    elmSimHc05Reset(9600);                              // out of the box
+    storedConfig(R"({"elm_on":true,"elm_link":1,"start_delay_s":0})");
+    boot();
+    runUntil(3);
+    ElmStatus es; elmGetStatus(es);
+    check(es.enabled && es.running && es.link == 1, "on an HC-05: running",
+          fmt("enabled %d, running %d, link %u", es.enabled, es.running, (unsigned)es.link));
+    check(!elmSimBleUp() && !es.why[0], "the ESP32's own Bluetooth not started", es.why);
+    check(!es.connected && es.heardAgoMs == UINT32_MAX, "no app yet");
+    check(elmSimHc05Pair("HC-05", "1234"), "a phone pairs with the module as it comes (HC-05, 1234)");
+    const std::string z = hcCmd("ATZ\r");
+    check(z.find("ELM327") != std::string::npos, "the app's ATZ is answered over the module", z.substr(0, 40));
+    hcCmd("ATE0\r");
+    const std::string p00 = hcCmd("0100\r");
+    check(p00.find("41 00") != std::string::npos, "and 0100", p00.substr(0, 40));
+    elmGetStatus(es);
+    check(es.connected && es.heardAgoMs < 2000, "the app counts as connected while it talks",
+          fmt("%u ms ago", (unsigned)es.heardAgoMs));
+    check(elmClientConnected(), "and holds sleep off like a BLE client");
+
+    portalPost(R"({"elm_rx":4})");
+    check(Cfg.elmRxPin == 18, "a CAN pin is not taken for the HC-05", fmt("%d", Cfg.elmRxPin));
+    portalPost(R"({"elm_rx":33,"elm_tx":17})");
+    check(Cfg.elmRxPin == 18, "nor an octal PSRAM pin", fmt("%d", Cfg.elmRxPin));
+    portalPost(R"({"elm_rx":17,"elm_tx":17})");
+    check(Cfg.elmRxPin == 18 && Cfg.elmTxPin == 17, "nor one pin twice", fmt("%d/%d", Cfg.elmRxPin, Cfg.elmTxPin));
+    portalPost(R"({"elm_rx":21,"elm_key":7})");
+    check(Cfg.elmRxPin == 21 && Cfg.elmKeyPin == 7, "free ones are", fmt("%d, key %d", Cfg.elmRxPin, Cfg.elmKeyPin));
+    portalPost(R"({"elm_baud":12345})");
+    check(Cfg.elmBaud == 9600, "a data rate the module has not is not taken", fmt("%u", (unsigned)Cfg.elmBaud));
+    commonChecks();
+}
+
+/**
+ * The HC-05 made into "OBDII", PIN 1234, through its KEY pin: KEY high puts
+ * the running module into "mini" AT mode at its data rate, AT+RESET with KEY
+ * still high restarts it in full AT mode at 38400, the name, PIN, role and
+ * 38400 baud are set, KEY low and AT+RESET put it back to passing data - at
+ * the new rate, which the master saves as elm_baud and goes on at.
+ */
+static void scElmHc05SetupKey() {
+    elmSimHc05Reset(9600);
+    storedConfig(R"({"elm_on":true,"elm_link":1,"elm_key":7,"start_delay_s":0})");
+    boot();
+    runUntil(2);
+    const std::string said = hc05SetupRun();
+    char name[24], pin[12]; uint32_t baud = 0; int mode = -1;
+    elmSimHc05Get(name, sizeof name, pin, sizeof pin, baud, mode);
+    check(!strcmp(name, "OBDII") && !strcmp(pin, "1234"), "the module is OBDII, PIN 1234",
+          fmt("%s / %s - %s", name, pin, said.c_str()));
+    check(baud == 38400 && mode == 0, "back to passing data, at 38400", fmt("%u baud, mode %d", (unsigned)baud, mode));
+    check(said.find("done") == 0, "the portal is told it is done", said);
+    check(Cfg.elmBaud == 38400, "elm_baud follows the module", fmt("%u", (unsigned)Cfg.elmBaud));
+    runUntil(tNow() + 3);
+    check(simfs::files["/config.json"].find("\"elm_baud\":38400") != std::string::npos, "and is saved");
+    check(elmSimHc05Pair("OBDII", "1234"), "a phone pairs with OBDII, 1234, like a shop-bought adapter");
+    const std::string z = hcCmd("ATZ\r");
+    check(z.find("ELM327") != std::string::npos, "and its app is answered at the new rate", z.substr(0, 40));
+    commonChecks();
+}
+
+/**
+ * Without a KEY wire: the module's button held while the master powers up
+ * starts it in full AT mode, and Set up does the rest. Asked without it, the
+ * page is told to hold the button. A firmware 3.0 module wants the PIN in
+ * quotes (AT+PSWD="1234"); one that answers no AT at all is reported.
+ */
+static void scElmHc05SetupButton() {
+    elmSimHc05Reset(9600, true);                        // firmware 3.0
+    storedConfig(R"({"elm_on":true,"elm_link":1,"start_delay_s":0})");
+    boot();
+    runUntil(2);
+    std::string said = hc05SetupRun();
+    check(said.find("hold its button") != std::string::npos, "no KEY wire, no button: told to hold the button", said);
+    elmSimHc05Button(true);                             // held at power-up...
+    elmSimHc05Button(false);                            // ...and let go: still in AT mode
+    said = hc05SetupRun();
+    char name[24], pin[12]; uint32_t baud = 0; int mode = -1;
+    elmSimHc05Get(name, sizeof name, pin, sizeof pin, baud, mode);
+    check(!strcmp(name, "OBDII") && !strcmp(pin, "1234") && baud == 38400 && mode == 0,
+          "with the button: OBDII, PIN 1234 (the quoted form), 38400, passing data",
+          fmt("%s / %s, %u baud, mode %d - %s", name, pin, (unsigned)baud, mode, said.c_str()));
+    check(elmSimHc05Pair("OBDII", "1234") && hcCmd("ATZ\r").find("ELM327") != std::string::npos,
+          "and an app is answered through it");
+
+    elmSimHc05Reset(38400, false, true);                // a module that answers no AT
+    elmSimHc05Button(true);
+    elmSimHc05Button(false);
+    said = hc05SetupRun();
+    check(said.find("did not answer") != std::string::npos, "one that answers no AT is reported", said);
+    check(Cfg.elmBaud == 38400, "and the rate stays as it was", fmt("%u", (unsigned)Cfg.elmBaud));
+    ElmStatus es; elmGetStatus(es);
+    check(!es.hc05Busy, "the setup is over either way");
+    commonChecks();
+}
+
 static const Scenario SCENARIOS[] = {
     {"auto", scAuto, 0}, {"silent", scSilent, 0}, {"mode_switch", scModeSwitch, 0},
     {"guard", scGuard, 0}, {"guard_off", scGuardOff, 0}, {"idle_errors", scIdleErrors, 0},
@@ -7546,6 +7681,9 @@ static const Scenario SCENARIOS[] = {
     {"elm_service_gate", scElmServiceGate, 0},
     {"elm_wait_floor", scElmWaitFloor, 0},
     {"elm_start_fails", scElmStartFails, 0},
+    {"elm_hc05_link", scElmHc05Link, 0},
+    {"elm_hc05_setup_key", scElmHc05SetupKey, 0},
+    {"elm_hc05_setup_button", scElmHc05SetupButton, 0},
 };
 
 static const Scenario *s_sc = nullptr;

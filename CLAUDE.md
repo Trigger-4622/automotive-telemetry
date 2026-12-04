@@ -935,8 +935,25 @@ when it does not (`lamp_hazard_switch`).
   it used to appear only once an app had talked to it ("I don't see it on
   Bluetooth", 2026-12-04; `elm_start_fails`). Bluetooth is started before the
   bridge takes its tables, so a bridge that did not start holds none and has
-  no task. Not tried on the car: an app connecting, and what BLE's share of
-  the radio costs ESP-NOW.
+  no task. **On an HC-05** (`elm_link` 1; `elm_rx` 18, `elm_tx` 17,
+  `elm_key` -1, `elm_baud` 9600; 2026-12-04, "advertise as a regular OBD-II
+  adapter"): the ESP32-S3 has no Bluetooth Classic, and a phone's Bluetooth
+  settings list only Classic adapters - so a ~$3 HC-05 on UART1 is the
+  adapter (Android; iPhones use no Classic OBD adapter), the ESP32's own
+  Bluetooth stays off and its memory goes to the heap. Pins are taken only
+  where free (`MasterConfig::elmPinFree`: not the CAN pair, BOOT, the light
+  sensor, flash, octal PSRAM, USB or a strapping pin). Settings > Device "Set
+  up the HC-05" (POST `/api/elm/hc05`, `hc05Setup()` in the elm task, which
+  owns the UART; progress in `/api/live` `elm.hc05`): AT mode through KEY
+  (high: mini AT at the data rate; `AT+RESET` still high: full AT at 38400)
+  or the module's button held at power-up, then name (`elm_name`), PIN 1234
+  (both PSWD forms), slave, 38400 - `elm_baud` follows and is saved. The
+  module says nothing of its link: an app counts as connected while it has
+  sent something within 30 s (`s_heardMs`; it holds sleep off). The
+  simulator has an HC-05 model (data/mini/full AT, the wrong rate loses the
+  bytes; `elm_hc05_link`, `elm_hc05_setup_key`, `elm_hc05_setup_button`).
+  Not tried on the car: an app connecting (either link), what BLE's share of
+  the radio costs ESP-NOW, and a real HC-05 clone's AT dialect.
 - **Firmware update over Wi-Fi** (master only, `master/src/FwUpdate.*`;
   portal Settings > Device, `/api/update`): the upload goes into the spare
   app slot (app0/app1; a USB upload always writes app0 and resets otadata to
