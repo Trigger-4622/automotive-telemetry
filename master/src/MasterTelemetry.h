@@ -83,6 +83,12 @@ void diagGuardReset();
  *        The full wait while the bus is quiet: it starts when frames do.
  */
 uint32_t diagSettleLeftMs();
+/** @brief SAE J1979 32-bit supported-PID mask for @p basePid (0x00, 0x20...),
+ *         and whether the engine ECU's range bitmap has been received. */
+uint32_t masterObdSupportMask(uint8_t basePid, bool &probed);
+/** @brief Perform one Mode-01 query through the OBD-II engine under
+ *         diagBusLock() (0 = OK, 1 = no reply, 2 = NRC, 3 = busy/refused). */
+uint8_t masterObdQueryPid(uint8_t pid, uint32_t waitMs);
 /** @} */
 
 /** @brief Counters behind the serial heartbeat and the portal's Live tab. */

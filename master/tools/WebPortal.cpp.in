@@ -21,6 +21,7 @@
 #include "FwUpdate.h"
 #include "DriveLog.h"
 #include "RawRec.h"
+#include "Elm327.h"
 #include "Biu.h"
 #include "Computers.h"
 #include "Learner.h"
@@ -225,8 +226,8 @@ static void upChunk(HTTPRawStatus st, const uint8_t *buf, size_t n) {
 
 /** Every task's stack: {"name":[least left, size]}. */
 static void __attribute__((noinline)) addStacks(JsonObject so) {
-    StackView sv[12];
-    const size_t ns = masterStacks(sv, 12);
+    StackView sv[16];
+    const size_t ns = masterStacks(sv, 16);
     for (size_t i = 0; i < ns; i++) {
         JsonArray a = so[sv[i].name].to<JsonArray>();
         a.add(sv[i].minFree);
@@ -394,6 +395,20 @@ void WebPortal::setupRoutes() {
         doc["silent"] = st.silent;
         doc["settle"] = st.settleMs;
         doc["night"]  = st.night;
+        {
+            ElmStatus es;
+            elmGetStatus(es);
+            JsonObject el = doc["elm"].to<JsonObject>();
+            el["on"]   = es.enabled;
+            el["run"]  = es.running;
+            el["conn"] = es.connected;
+            el["name"] = (const char *)es.name;
+            el["cmds"] = es.cmds;
+            el["hits"] = es.cacheHits;
+            el["coal"] = es.coalesced;
+            el["bus"]  = es.busQueries;
+            el["ref"]  = es.refused;
+        }
 
         JsonObject b = doc["bus"].to<JsonObject>();
         b["alive"]   = st.busAlive;

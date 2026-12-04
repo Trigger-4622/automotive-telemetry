@@ -18,13 +18,15 @@ flowchart LR
         STORE["Metric Store<br/>Engineering Units"]
         LOG["8 MB Logs Partition<br/>DriveLog (.tlg) + RawRec"]
         PORTAL["Master Web Portal<br/>Wi-Fi AP + OTA Rollback"]
+        ELM["Smart BLE ELM327 Bridge<br/>Zero-Spam Cache + Coalescer"]
     end
 
-    subgraph Listeners["Wireless Listener Platform (~100 m ESP-NOW Broadcast)"]
+    subgraph Listeners["Wireless Listener Platform (~100 m ESP-NOW + BLE)"]
         S1["Screen 1 · 1.28&quot; Round Pod<br/>ESP32-C3 · GC9A01 240×240<br/>LVGL 8 + Gauge Studio"]
         S2["Screen 2 · 4.3&quot; Dash Cluster<br/>ESP32-S3 · NV3041A 480×272 QSPI<br/>LVGL 8 + Gauge Studio"]
         RELAY["Chassis Relay / Sprayer / Fan Nodes<br/>Zero Firewall Wiring"]
         HOME["Home / Garage Base Station (~100 m)<br/>ESP32 -> Home Assistant / MQTT<br/>Arrival + DTC / Oil / Battery Alerts"]
+        PHONE["Phone OBD Apps (Car Scanner / Torque)<br/>BLE GATT FFF0 + FFE0 (&quot;OBDII&quot;)"]
     end
 
     CAN <--> RX
@@ -33,6 +35,9 @@ flowchart LR
     POLL <--> RX
     POLL --> STORE
     STORE --> LOG
+    STORE --> ELM
+    ELM <--> POLL
+    ELM == "BLE GATT" ==> PHONE
     STORE == "ESP-NOW Broadcast (Ch 1)<br/>Multi-Frame Bursts <= 250 B" ==> S1 & S2 & RELAY & HOME
 ```
 
