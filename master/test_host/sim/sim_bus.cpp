@@ -124,7 +124,7 @@ void sim::txHoldChanged(bool held) {
 }
 bool sim::txPadOnController() { return C.txAttached; }
 
-CtrlView sim::controller() { return { C.installed, C.mode, C.state, C.tec, C.rec }; }
+CtrlView sim::controller() { return { C.installed, C.mode, C.state, C.tec, C.rec, C.rxLen }; }
 
 static void raiseAlert(uint32_t a) {
     C.alerts |= a;
@@ -368,6 +368,7 @@ static bool masterFlagsActive() {
 
 int sim::activeFlagStarts = 0;
 uint64_t sim::resetModeEntries = 0;
+uint64_t sim::junkFrames = 0;
 int sim::installsUnheld = 0;
 int sim::isoAbandoned = 0;
 static bool s_couldFlag = false;
@@ -1566,6 +1567,22 @@ void twai_ll_enter_reset_mode(twai_dev_t *) {
         simLog('E', "SIM-BUG: reset mode entered with a frame of ours in the transmit buffer");
     // Each one is a moment the controller is off the bus: deaf to it.
     if (C.installed && C.state == TWAI_STATE_RUNNING) sim::resetModeEntries++;
+    /*
+     * With interrupts on, the driver's interrupt can run before the exit: in
+     * reset mode the receive window's addresses are the acceptance filter
+     * (all zero to accept everything), read as a standard frame, ID 0x000, no
+     * data, and handed over as received (the car, 2026-12-03). Modelled every
+     * time, not only when a frame happens to arrive in those microseconds.
+     */
+    if (C.installed && C.state == TWAI_STATE_RUNNING && simrtos::g_criticalDepth == 0) {
+        simLog('E', "SIM-BUG: reset mode entered with interrupts on - the TWAI interrupt can take "
+                    "the acceptance filter for a frame (ID 0x000)");
+        if (C.rx.size() < C.rxLen) {
+            C.rx.push_back(twai_message_t{});
+            sim::junkFrames++;
+            simrtos::notify(&C.rxw);
+        }
+    }
     C.inReset = true;
 }
 void twai_ll_set_cmd_abort_tx(twai_dev_t *) { if (C.txPending) C.txAbort = true; }

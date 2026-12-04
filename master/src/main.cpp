@@ -1303,11 +1303,16 @@ static void __attribute__((noinline)) verifyCarry(VerifyState *v, const uint8_t 
  */
 static void refreshSignals() {
     if (s_sigGen == Cfg.generation) return;
+    // Never wait for the settings here: a save holds them while it builds its
+    // document (tens of milliseconds for the car's), and meanwhile the frames
+    // pile up in the driver's queue and are dropped once it is full. The old
+    // table serves until the next frame finds them free
+    // (rx_never_waits_on_settings).
+    if (!Cfg.tryLock()) return;
     const bool clear = s_verifyClearReq;
     s_verifyClearReq = false;
 
     static uint8_t from[MAX_SIGNALS];       // receive task only; not on its stack
-    Cfg.lock();
     s_sigGen = Cfg.generation;
     const size_t n = Cfg.signals.size() < MAX_SIGNALS ? Cfg.signals.size() : MAX_SIGNALS;
     for (size_t i = 0; i < n; i++) {
@@ -2606,6 +2611,20 @@ static volatile uint32_t s_tecSeen = 0, s_recSeen = 0;
  * on the wire - the caller makes sure.
  * @return TEC as read back after the last write.
  */
+/**
+ * The reset-mode window of a TEC write, closed to the TWAI interrupt. In reset
+ * mode the addresses of the receive window are the acceptance filter: the
+ * driver's interrupt, running in between, read it as a frame - all zero to
+ * accept everything, so a standard frame, ID 0x000, no data - and handed it
+ * over as received (the car, 2026-12-03: five of them in a drive, once a
+ * 26-address SSM2 read made top-ups several a second; reset_window_no_junk).
+ * The driver's interrupt is allocated on the core that installed it - core 1,
+ * from setup() or the receive task - and every caller of tecWrite() runs
+ * there too, so masking it on this core closes the window. A few register
+ * accesses: microseconds.
+ */
+static portMUX_TYPE s_resetMux = portMUX_INITIALIZER_UNLOCKED;
+
 static uint32_t tecWrite(uint32_t tec, int rec = -1) {
     // Keep the TX pad detached recessive across reset-mode entry/exit when
     // called from normal mode (txPassiveTopUp), so a controller reset toggle
@@ -2616,11 +2635,13 @@ static uint32_t tecWrite(uint32_t tec, int rec = -1) {
     for (int attempt = 0; attempt < 3; attempt++) {
         masterBusBlind();            // a frame arriving now is lost to us
         s_tecWrites = s_tecWrites + 1;
+        portENTER_CRITICAL(&s_resetMux);
         twai_ll_enter_reset_mode(&TWAI);
         twai_ll_set_tec(&TWAI, tec);
         if (rec >= 0) twai_ll_set_rec(&TWAI, (uint32_t)rec);
         twai_ll_exit_reset_mode(&TWAI);
         got = twai_ll_get_tec(&TWAI);
+        portEXIT_CRITICAL(&s_resetMux);
         if (tec < 128 || got >= 128) break;
     }
     if (detach) txPadAttach();
@@ -3992,7 +4013,11 @@ static void setupTwai(bool silent) {
          */
         silent ? TWAI_MODE_LISTEN_ONLY : TWAI_MODE_NORMAL
     );
-    g.rx_queue_len = 64;          // survive 100%-load 500 kbit/s bursts
+    // About 215 ms of this car's 1,190 frames a second (64 was 54 ms): the
+    // receive task can wait that long behind a settings save (the car,
+    // 2026-12-03: 3 % of frames dropped at a full queue; rx_never_waits_on_settings).
+    // 256 x 13 bytes: under 4 KB, so from the internal heap even with PSRAM.
+    g.rx_queue_len = 256;
     g.tx_queue_len = 16;          // an ISO-TP request is up to 15 frames
     // What the bus guard wakes on (busGuardTask).
     g.alerts_enabled = TWAI_ALERT_BUS_ERROR | TWAI_ALERT_BUS_OFF |
@@ -4159,6 +4184,7 @@ void setup() {
         else log_i("boot: no PSRAM on this module - internal heap only (%u KB free)", (unsigned)(ms.intFree / 1024));
     }
     fwBootReport();                  // which firmware, and whether the last update was rolled back
+    fwCrashRead();                   // the last crash kept in flash: before the bus is up (it reads the flash)
 
     // Listen-only to begin with while there is a settle wait: it runs from
     // the bus's first frame, and busGuardTask switches to normal after it.
@@ -4271,13 +4297,17 @@ void loop() {
         if (ms.psTotal)
             snprintf(psTxt, sizeof psTxt, " | PSRAM: %u KB free of %u (lowest %u)", (unsigned)(ms.psFree / 1024),
                      (unsigned)(ms.psTotal / 1024), (unsigned)(ms.psMin / 1024));
+        LearnerLoad ll;
+        learnerLoad(ll);
         Serial.printf("[stats] CAN rx: %u | OBD resp: %u | SSM2: %u ok/%u err "
                       "(%.0f/s, %u addr) | ESP-NOW: %.0f frame/s, %.0f metric/s "
-                      "(%u sent, %u fail) | night: %d | heap: %u (lowest %u, largest block %u)%s\n",
+                      "(%u sent, %u fail) | night: %d | heap: %u (lowest %u, largest block %u)%s"
+                      " | learner: %u%% busy, %u dropped, %u rests\n",
                       s_canFramesRx, s_obdResponses, ss.responses, ss.errors,
                       ss.exchPerSec, ss.batch, fps, mps,
                       s_espnowFrames, s_espnowFailed,
-                      (int)s_night, ESP.getFreeHeap(), ESP.getMinFreeHeap(), ESP.getMaxAllocHeap(), psTxt);
+                      (int)s_night, ESP.getFreeHeap(), ESP.getMinFreeHeap(), ESP.getMaxAllocHeap(), psTxt,
+                      (unsigned)ll.busyPct, (unsigned)ll.dropped, (unsigned)ll.rests);
         static const char *MODES[] = {"AUTO", "SSM2", "OBD-II", "BOTH", "SILENT"};
         char settleTxt[48] = "";
         const uint32_t settle = settleLeft();

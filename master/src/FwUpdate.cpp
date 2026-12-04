@@ -5,6 +5,7 @@
 #include "FwUpdate.h"
 
 #include <Update.h>
+#include <esp_core_dump.h>
 #include <esp_ota_ops.h>
 #include <string.h>
 
@@ -198,4 +199,57 @@ void fwStatus(FwStatus &out) {
     out.busy = s_busy;
     out.received = s_got;
     out.mark = FW_MARK;                      // used at run time: the linker keeps it in the image
+}
+
+/* ───────────────────────────── the last crash ──────────────────────────── */
+
+static CrashInfo s_crash = {};
+
+void fwCrashRead() {
+    s_crash = {};
+    size_t addr = 0, size = 0;
+    if (esp_core_dump_image_get(&addr, &size) != ESP_OK) return;      // none kept
+    // About 200 bytes: from the heap, not the loop task's stack.
+    esp_core_dump_summary_t *sum = (esp_core_dump_summary_t *)calloc(1, sizeof(esp_core_dump_summary_t));
+    if (!sum) return;
+    const esp_err_t e = esp_core_dump_get_summary(sum);
+    if (e == ESP_OK) {
+        CrashInfo &c = s_crash;
+        c.have = true;
+        memcpy(c.task, sum->exc_task, sizeof c.task - 1);             // not always terminated
+        c.pc = sum->exc_pc;
+        c.depth = (uint8_t)(sum->exc_bt_info.depth < 16 ? sum->exc_bt_info.depth : 16);
+        memcpy(c.bt, sum->exc_bt_info.bt, c.depth * sizeof c.bt[0]);
+        c.corrupted = sum->exc_bt_info.corrupted;
+        memcpy(c.build, sum->app_elf_sha256, sizeof c.build - 1);
+    }
+    free(sum);
+    if (!s_crash.have) {
+        log_w("boot: a core dump is kept (%u bytes) but will not read (error 0x%x)", (unsigned)size, (unsigned)e);
+        return;
+    }
+    char bt[16 * 11 + 1] = "";
+    for (uint8_t i = 0; i < s_crash.depth; i++)
+        snprintf(bt + strlen(bt), sizeof bt - strlen(bt), "%s0x%08x", i ? " " : "", (unsigned)s_crash.bt[i]);
+    FwStatus fs;
+    fwStatus(fs);
+    log_w("boot: the last crash kept - task %s at 0x%08x, firmware %s (%s); backtrace %s%s",
+          s_crash.task[0] ? s_crash.task : "?", (unsigned)s_crash.pc, s_crash.build,
+          strcmp(s_crash.build, fs.build) ? "an earlier one" : "this one", bt, s_crash.corrupted ? " (cut short)" : "");
+}
+
+void fwCrash(CrashInfo &out) { out = s_crash; }
+
+bool fwCrashForget(char *why, size_t cap) {
+    if (!s_crash.have) return true;
+    if (!fwUpdateAllowed(why, cap)) return false;
+    masterBusStall();                        // the erase holds the CAN interrupt off
+    const esp_err_t e = esp_core_dump_image_erase();
+    if (e != ESP_OK) {
+        snprintf(why, cap, "the erase failed (error 0x%x)", (unsigned)e);
+        return false;
+    }
+    s_crash = {};
+    log_i("boot: the kept core dump erased (Forget)");
+    return true;
 }

@@ -90,6 +90,18 @@ bool learnerStatusRow(size_t i, LearnView &out);
 void learnerCounts(uint16_t &fields, uint16_t &bits);
 
 /**
+ * @brief What the learner costs core 0 (learner_rests): the share of the last
+ *        10 s it spent in a pass (time taken from it by tasks above it and
+ *        flash writes included: an upper bound), the readings its queue had
+ *        no room for,
+ *        and the ticks it gave back with readings still waiting - a learner
+ *        that is behind rests a tick after each batch, so the idle task always
+ *        gets the core and the task watchdog never fires for it.
+ */
+struct LearnerLoad { uint8_t busyPct; uint32_t dropped, rests; };
+void learnerLoad(LearnerLoad &out);
+
+/**
  * @brief Start reading this value from the bus now, using the best match
  *        found so far even if it is not fully confirmed. Runs on the
  *        learner task within a quarter second.

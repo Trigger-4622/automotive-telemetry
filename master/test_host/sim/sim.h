@@ -254,6 +254,23 @@ extern bool otaMarkedValid;      ///< esp_ota_mark_app_valid_cancel_rollback() c
 extern bool otaLastInvalid;      ///< A previous update was rolled back.
 /** @} */
 
+/** @name The core dump a crash left in flash (esp_core_dump.h mock)
+ *  @{ */
+struct CoreDump {
+    bool kept = false;               ///< A dump is in the partition.
+    bool unreadable = false;         ///< ...but its summary will not read (a bad checksum).
+    std::string task;                ///< The task that was running.
+    uint32_t pc = 0;
+    std::vector<uint32_t> bt;
+    bool corrupted = false;
+    std::string build;               ///< The crashed firmware's ELF SHA-256, 16 digits.
+};
+extern CoreDump coreDump;
+extern int  coreDumpReads;           ///< esp_core_dump_get_summary() calls.
+extern bool coreDumpReadBusUp;       ///< One came with the CAN controller installed.
+extern int  coreDumpErases;          ///< esp_core_dump_image_erase() calls.
+/** @} */
+
 /** CAN-TX recessive hold observation. gpioHoldPin/Enabled track gpio_hold_en on
  *  the TX pin (latched high across sleep); txDrivenHigh is its driven level. */
 extern int  gpioHoldEnabled;   ///< The TX pin's pad hold: 1 latched, 0 not.
@@ -275,6 +292,10 @@ extern int  activeFlagStarts;
 /** Reset-mode entries of the master's own (TEC/REC writes) on a running
  *  controller: each is a moment it is deaf to the bus. */
 extern uint64_t resetModeEntries;
+/** Frames the TWAI interrupt took from the receive window while the controller
+ *  was in reset mode - the acceptance filter read as a frame, ID 0x000 - as the
+ *  chip does when a register write opens reset mode with interrupts on. */
+extern uint64_t junkFrames;
 /** twai_driver_install() calls made with the TX pad not latched: the driver
  *  routes the pad to the controller before it resets the peripheral. */
 extern int installsUnheld;
@@ -295,7 +316,7 @@ void txPadFromGpio();
 /** Is the controller's TX signal routed to the pad (what twai_driver_install does)? */
 bool txPadOnController();
 
-struct CtrlView { bool installed; twai_mode_t mode; twai_state_t state; uint32_t tec, rec; };
+struct CtrlView { bool installed; twai_mode_t mode; twai_state_t state; uint32_t tec, rec; size_t rxLen; };
 CtrlView controller();
 /** Time a frame of the master's spent being retransmitted onto a bus nobody
  *  acknowledges (faults.nobodyAcks), in microseconds. */
