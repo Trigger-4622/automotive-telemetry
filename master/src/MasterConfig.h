@@ -440,8 +440,11 @@ public:
     /** What holds it by itself (RawRecBbWhy, each once a drive): 1 the
      *  check-engine light coming on, 2 a new trouble code, 4 a bus-off. */
     uint8_t  bbEvents    = 3;
-    /** Smart Bluetooth LE ELM327 server (Elm327.h): read at boot. */
-    bool     elmOn       = true;
+    /** Smart Bluetooth LE ELM327 server (Elm327.h): read at boot. Off by
+     *  default: it answers anyone within Bluetooth range (no pairing, as an
+     *  ELM327 has none), shares the radio with Wi-Fi and ESP-NOW, and takes
+     *  heap - the owner switches it on (portal Settings). */
+    bool     elmOn       = false;
     /** Advertised BLE device name (1-15 ASCII chars, default "OBDII"). */
     char     elmName[16] = "OBDII";
     /** Freshness window [ms] for fast channels (RPM, speed, throttle, Mode 21/22). */

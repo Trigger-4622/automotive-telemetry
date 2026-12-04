@@ -24,9 +24,15 @@
  *     listen-only mode, startup settle, bus-off backoff, or on a quiet bus, and
  *     never onto a CAN ID another module broadcasts on. Read replies and
  *     refusals are cached/coalesced so high-rate app polling cannot spam ECUs.
- *  3. **Stationary Safety Gate:**
- *     Mode `04` / `14` trouble-code clears are refused (`7F xx 22`) whenever
- *     vehicle road speed exceeds 2 km/h.
+ *  3. **Service gate** (`elmGate` in Elm327.cpp):
+ *     reads always pass; what changes a computer (clear codes, reset, security
+ *     access, writes, outputs, routines, communication control) is refused
+ *     (`7F xx 22`) unless the road speed was heard within 3 s at 2 km/h or less;
+ *     what reprograms one (34-38, 3D, sessions 10 02 / 10 85) is never passed
+ *     on (`7F xx 11`).
+ *
+ * Off (`elm_on` false, the default) the bridge takes no memory, starts no task
+ * and gives Bluetooth's reserved memory back to the heap at boot.
  */
 #pragma once
 
@@ -44,10 +50,12 @@ struct ElmStatus {
     uint32_t cacheHits = 0;      /**< Answered from RAM/passive CAN (0 CAN TX). */
     uint32_t coalesced = 0;      /**< Suppressed repeat misses/NRCs (0 CAN TX). */
     uint32_t busQueries = 0;     /**< Cache-miss exchanges sent on CAN.         */
+    uint32_t refused   = 0;      /**< Refused by the service gate (elmGate).    */
 };
 
-/** @brief Start the smart ELM327 task (and BLE GATT server when `Cfg.elmOn`).
- *         Call before `learnerBegin()` so internal heap reserve stays exact. */
+/** @brief With `Cfg.elmOn`: its memory, the BLE GATT server and its task;
+ *         without, Bluetooth's memory back to the heap and nothing else.
+ *         Call before `learnerBegin()`, which sizes its tables to the heap. */
 void elmBegin();
 
 /** @brief Stop BLE advertising/connections cleanly before restart or sleep. */

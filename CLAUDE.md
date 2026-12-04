@@ -407,7 +407,9 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   tried on the board: which module it has (the boot line), the learner's CPU
   with 400 fields.
 - **Static RAM is the learner's heap too** (2026-11-16: data + bss 84 KB, was
-  123 KB; `pio run` prints it - check it after adding a table). Never keep a
+  123 KB; 105 KB with the BLE library linked, 2026-12-04, of which Bluetooth's
+  ~9 KB go back to the heap at boot with the bridge off; `pio run` prints it -
+  check it after adding a table). Never keep a
   `static` copy of a table for a portal page or a task: read it a row at a
   time (`masterCensusRow` / `masterCensusOrder`, `masterMetricAt`,
   `learnerStatusRow`; the learner's `Census` holds one row), or take it from
@@ -423,6 +425,21 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   with `masterWatchStack()` and needs its row in main.cpp's `s_tasks` (the
   raw recorder had none until 2026-11-30; `stack_watch`). Cut a stack only
   from the car's figures.
+- **The hot paths** (callgrind on `learn_all_psram`, 2026-12-04: 16.3 to
+  9.9 billion instructions for the whole simulator run, the simulator's own
+  share included; results unchanged):
+  a field's census row is reused for the next field of the same frame
+  (`RowRun` in Learner.cpp), a field is extracted with one 64-bit load
+  (`extractField`, the receive task's too), the claims scan is skipped for
+  identifiers no signal holds (`s_claimIds`), and the proposal pass tests its
+  cheap filters before the exclusion and claim scans. The metric store finds a
+  slot by hash (`findSlot`, was a scan of 192 under the spinlock), the receive
+  task skips frames no signal reads (`s_sigIds`), and JSON goes to and from
+  LittleFS 128 bytes at a time (`JsonFile.h`: the settings save was 18,000
+  one-byte writes through the VFS, a boot's load as many one-byte reads). A
+  per-reading census cache was tried and dropped: copying rows cost more than
+  it saved. Run `valgrind --tool=callgrind` on `test_host/build/sim <scenario>`
+  (PROJECT_DIR set) before and after a change to one of these.
 - **Let errors pass** (`tx_passive`, default on; "passive transmit mode" in
   the code): the master never sends an error frame. A controller cannot stop
   signalling errors, or acknowledging, while it transmits (only listen-only
@@ -847,19 +864,34 @@ when it does not (`lamp_hazard_switch`).
   `master/ELM327_SMART_BRIDGE.md`; portal Home + Settings `elm_on`, `elm_name`,
   `elm_fast_ms`, `elm_slow_ms`): dual-profile BLE GATT server (`0xFFF0`
   FFF1/FFF2 + `0xFFE0` FFE1, default `"OBDII"`) with `WIFI_PS_MIN_MODEM` for
-  2.4 GHz Wi-Fi/ESP-NOW coexistence, started before `learnerBegin()` so
-  internal-RAM heap sizing accounts for Bluedroid + the 6 KB `elm327` task.
-  Synthesizes SAE J1979 Mode 01 single/multi-PID replies (including ELM327 v1.3+
-  trailing frame-count digits like `010C1`), `0100`..`01E0` bitmaps, and Subaru
-  SSM2 `0xAA` init + `0xA8` memory/switch batch reads directly from
-  `MasterTelemetry` / `MasterConfig` + passive `0x7E8..0x7EF` frame taps with 0
-  CAN TX (`elm_zero_spam`, `elm_app_quirks_and_ssm`), caches Mode 09/03/07/0A
-  and 16 raw ISO-TP exchanges under `diagBusLock()` + `diagGuardOk()` with 2 s
-  negative-miss coalescing (`elm_passthrough_coalesce`), blocks `ATSH` onto
-  active vehicle broadcast IDs (`CAN ERROR`), answers `ATCRA` + `ATMA` from the
-  passive census, and gates Mode 04 / Service 14 DTC clear on `speed <= 2 km/h`
-  (`elm_safety_gates`). Holds deep sleep while a BLE client is connected (within
-  the 5-minute parked cap).
+  2.4 GHz Wi-Fi/ESP-NOW coexistence. **Off by default** (`elm_on` false,
+  2026-12-04): it answers anyone in Bluetooth range (an ELM327 has no pairing),
+  shares the radio with ESP-NOW and takes heap. Off, it starts no task, takes no
+  memory (its 13 KB of tables come from the heap, PSRAM first, only when on -
+  they were static RAM on every master) and gives Bluetooth's reserved memory
+  back (`esp_bt_mem_release`: linking BLE makes Arduino's `btInUse()` say yes,
+  and the core then kept it on every master); started before `learnerBegin()`
+  either way (`elm_off_by_default`). `elm_name` is taken only as 1-15 plain
+  characters. Synthesizes SAE J1979 Mode 01 single/multi-PID replies
+  (including ELM327 v1.3+ trailing frame-count digits like `010C1`),
+  `0100`..`01E0` bitmaps, and Subaru SSM2 `0xAA` init + `0xA8` memory/switch
+  batch reads from `MasterTelemetry` / `MasterConfig` + passive `0x7E8..0x7EF`
+  frame taps with 0 CAN TX (`elm_zero_spam`, `elm_app_quirks_and_ssm`), caches
+  Mode 09/03/07/0A and 16 raw ISO-TP exchanges under `diagBusLock()` +
+  `diagGuardOk()` with 2 s negative-miss coalescing
+  (`elm_passthrough_coalesce`), blocks `ATSH` onto active vehicle broadcast IDs
+  (`CAN ERROR`), answers `ATCRA` + `ATMA` from the passive census
+  (`elm_safety_gates`). What an app may send (`elmGate`, `elm_service_gate`):
+  reads at any speed; what changes a computer (04, 14, 08, 11, 27, 28, 2C, 2E,
+  2F, 30 other than xx 01, 31, 32, 3B, 83-87, SSM2 B0/B8) only with the speed
+  heard within 3 s at 2 km/h or less (`7F xx 22`; unknown is not standing);
+  what reprograms one (34-38, 3D, sessions 10 02 / 10 85) never (`7F xx 11`).
+  Every exchange it sends waits the longer of the app's ATST and `obd_p2can`
+  (`elm_wait_floor`: an answer after an ATST of 40 ms used to land in the next
+  request's wait). `ATRV` is the voltage heard within a minute, or `?` (it
+  made up 12.6 V). Holds deep sleep while a BLE client is connected (within
+  the 5-minute parked cap). Not tried on the car: an app connecting, and what
+  BLE's share of the radio costs ESP-NOW.
 - **Firmware update over Wi-Fi** (master only, `master/src/FwUpdate.*`;
   portal Settings > Device, `/api/update`): the upload goes into the spare
   app slot (app0/app1; a USB upload always writes app0 and resets otadata to

@@ -11,6 +11,7 @@
 #include "MasterConfig.h"
 #include "MasterPacket.h"
 #include "MasterTelemetry.h"
+#include "Mem.h"
 #include "Ssm2.h"
 
 #include <ctype.h>
@@ -18,6 +19,7 @@
 #include <freertos/semphr.h>
 #include <freertos/task.h>
 #include <math.h>
+#include <new>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -277,58 +279,6 @@ struct ElmSession {
     }
 };
 
-static portMUX_TYPE      s_rxMux    = portMUX_INITIALIZER_UNLOCKED;
-static portMUX_TYPE      s_sniffMux = portMUX_INITIALIZER_UNLOCKED;
-static SemaphoreHandle_t s_rxSem    = nullptr;
-static SemaphoreHandle_t s_statMux  = nullptr;
-
-static char     s_rxRing[RX_RING_CAP];
-static size_t   s_rxHead = 0, s_rxTail = 0;
-
-static ObdSniffSlot s_obdSniff[256];
-static uint32_t     s_pidMissAt[256];
-static bool         s_pidMissed[256];
-static RawCacheSlot s_rawCache[RAW_CACHE_SLOTS];
-static ElmSession   s_sess;
-static ElmStatus    s_status;
-
-/* ═══════════════════════════ passive sniff tap ════════════════════════════ */
-
-void elmSniffObdFrame(uint32_t rxId, const uint8_t *data, uint8_t dlc) {
-    if (!data || dlc < 4 || (data[0] & 0xF0) != 0) return;
-    const uint8_t pciLen = data[0] & 0x0F;
-    if (pciLen < 3 || data[1] != 0x41) return;
-    const uint8_t pid = data[2];
-    const int avail = ((int)pciLen - 2 < (int)dlc - 3) ? ((int)pciLen - 2) : ((int)dlc - 3);
-    if (avail < 1 || avail > 4) return;
-    // Prefer ECM (0x7E8) when both ECM and TCM answer a shared PID.
-    const uint32_t now = millis();
-    portENTER_CRITICAL(&s_sniffMux);
-    ObdSniffSlot &sl = s_obdSniff[pid];
-    if (!sl.valid || rxId == 0x7E8 || sl.rxId != 0x7E8) {
-        sl.rxId = rxId;
-        sl.len  = (uint8_t)avail;
-        for (int i = 0; i < avail; i++) sl.d[i] = data[3 + i];
-        sl.atMs  = now;
-        sl.valid = true;
-    }
-    portEXIT_CRITICAL(&s_sniffMux);
-}
-
-static bool lookupSniffedPid(uint8_t pid, uint8_t out[4], uint8_t &outLen, uint32_t &rxId, uint32_t maxAgeMs) {
-    ObdSniffSlot snap;
-    portENTER_CRITICAL(&s_sniffMux);
-    snap = s_obdSniff[pid];
-    portEXIT_CRITICAL(&s_sniffMux);
-    if (!snap.valid) return false;
-    const uint32_t age = millis() - snap.atMs;
-    if (age > maxAgeMs) return false;
-    memcpy(out, snap.d, snap.len);
-    outLen = snap.len;
-    rxId   = snap.rxId;
-    return true;
-}
-
 /* ═══════════════════════════ output helpers ═══════════════════════════════ */
 
 struct OutBuf {
@@ -361,13 +311,76 @@ struct OutBuf {
     }
 };
 
+/*
+ * Everything the bridge keeps, about 13 KB, taken from the heap when it starts
+ * (PSRAM first) and only when elm_on is set. As static tables it took that from
+ * every master, bridge on or off - and static RAM is the learner's heap
+ * (CLAUDE.md). Nothing here is touched from an interrupt: the receive task
+ * writes the sniffed answers, the BLE task the incoming bytes.
+ */
+struct ElmMem {
+    char         rxRing[RX_RING_CAP];
+    ObdSniffSlot obdSniff[256];
+    uint32_t     pidMissAt[256];
+    bool         pidMissed[256];
+    RawCacheSlot rawCache[RAW_CACHE_SLOTS];
+    ElmSession   sess;
+    OutBuf       outBuf;
+};
+
+static portMUX_TYPE      s_rxMux    = portMUX_INITIALIZER_UNLOCKED;
+static portMUX_TYPE      s_sniffMux = portMUX_INITIALIZER_UNLOCKED;
+static SemaphoreHandle_t s_rxSem    = nullptr;
+static SemaphoreHandle_t s_statMux  = nullptr;
+
+static ElmMem  *s_m = nullptr;               /**< nullptr: the bridge is off. */
+static size_t   s_rxHead = 0, s_rxTail = 0;
+static ElmStatus s_status;
+
+/* ═══════════════════════════ passive sniff tap ════════════════════════════ */
+
+void elmSniffObdFrame(uint32_t rxId, const uint8_t *data, uint8_t dlc) {
+    if (!s_m || !data || dlc < 4 || (data[0] & 0xF0) != 0) return;
+    const uint8_t pciLen = data[0] & 0x0F;
+    if (pciLen < 3 || data[1] != 0x41) return;
+    const uint8_t pid = data[2];
+    const int avail = ((int)pciLen - 2 < (int)dlc - 3) ? ((int)pciLen - 2) : ((int)dlc - 3);
+    if (avail < 1 || avail > 4) return;
+    // Prefer ECM (0x7E8) when both ECM and TCM answer a shared PID.
+    const uint32_t now = millis();
+    portENTER_CRITICAL(&s_sniffMux);
+    ObdSniffSlot &sl = s_m->obdSniff[pid];
+    if (!sl.valid || rxId == 0x7E8 || sl.rxId != 0x7E8) {
+        sl.rxId = rxId;
+        sl.len  = (uint8_t)avail;
+        for (int i = 0; i < avail; i++) sl.d[i] = data[3 + i];
+        sl.atMs  = now;
+        sl.valid = true;
+    }
+    portEXIT_CRITICAL(&s_sniffMux);
+}
+
+static bool lookupSniffedPid(uint8_t pid, uint8_t out[4], uint8_t &outLen, uint32_t &rxId, uint32_t maxAgeMs) {
+    ObdSniffSlot snap;
+    portENTER_CRITICAL(&s_sniffMux);
+    snap = s_m->obdSniff[pid];
+    portEXIT_CRITICAL(&s_sniffMux);
+    if (!snap.valid) return false;
+    const uint32_t age = millis() - snap.atMs;
+    if (age > maxAgeMs) return false;
+    memcpy(out, snap.d, snap.len);
+    outLen = snap.len;
+    rxId   = snap.rxId;
+    return true;
+}
+
 /** Format one ISO 15765-2 response payload according to active ELM327 flags. */
 static void formatIsoReply(OutBuf &out, uint32_t rxId, const uint8_t *rsp, size_t len) {
     if (!len) return;
-    const bool sp = s_sess.spaces;
-    const bool lf = s_sess.linefeeds;
+    const bool sp = s_m->sess.spaces;
+    const bool lf = s_m->sess.linefeeds;
 
-    if (!s_sess.headers && s_sess.autoFmt) {
+    if (!s_m->sess.headers && s_m->sess.autoFmt) {
         if (len <= 7) {
             for (size_t i = 0; i < len; i++)
                 out.hexByte(rsp[i], sp && (i + 1 < len));
@@ -398,12 +411,12 @@ static void formatIsoReply(OutBuf &out, uint32_t rxId, const uint8_t *rsp, size_
 
     // Raw CAN / Headered view (`ATH1` or `ATCAF0`): emit actual ISO-TP frames.
     if (len <= 7) {
-        if (s_sess.headers) out.hexId(rxId, sp);
-        if (s_sess.showDlc) { out.putc('8'); if (sp) out.putc(' '); }
+        if (s_m->sess.headers) out.hexId(rxId, sp);
+        if (s_m->sess.showDlc) { out.putc('8'); if (sp) out.putc(' '); }
         out.hexByte((uint8_t)(len & 0x0F), sp);
         for (size_t i = 0; i < len; i++)
-            out.hexByte(rsp[i], sp && (i + 1 < len || !s_sess.autoFmt));
-        if (!s_sess.autoFmt) {
+            out.hexByte(rsp[i], sp && (i + 1 < len || !s_m->sess.autoFmt));
+        if (!s_m->sess.autoFmt) {
             for (size_t pad = len + 1; pad < 8; pad++)
                 out.hexByte(0x00, sp && (pad + 1 < 8));
         }
@@ -412,8 +425,8 @@ static void formatIsoReply(OutBuf &out, uint32_t rxId, const uint8_t *rsp, size_
     }
 
     // First Frame (`10 <len>` + 6 bytes) + Consecutive Frames (`21`, `22`, ... + 7 bytes)
-    if (s_sess.headers) out.hexId(rxId, sp);
-    if (s_sess.showDlc) { out.putc('8'); if (sp) out.putc(' '); }
+    if (s_m->sess.headers) out.hexId(rxId, sp);
+    if (s_m->sess.showDlc) { out.putc('8'); if (sp) out.putc(' '); }
     out.hexByte((uint8_t)(0x10 | ((len >> 8) & 0x0F)), sp);
     out.hexByte((uint8_t)(len & 0xFF), sp);
     for (size_t i = 0; i < 6; i++)
@@ -424,12 +437,12 @@ static void formatIsoReply(OutBuf &out, uint32_t rxId, const uint8_t *rsp, size_
     uint8_t sn = 1;
     while (off < len) {
         const size_t n = (len - off < 7) ? (len - off) : 7;
-        if (s_sess.headers) out.hexId(rxId, sp);
-        if (s_sess.showDlc) { out.putc('8'); if (sp) out.putc(' '); }
+        if (s_m->sess.headers) out.hexId(rxId, sp);
+        if (s_m->sess.showDlc) { out.putc('8'); if (sp) out.putc(' '); }
         out.hexByte((uint8_t)(0x20 | (sn & 0x0F)), sp);
         for (size_t i = 0; i < n; i++)
-            out.hexByte(rsp[off + i], sp && (i + 1 < n || !s_sess.autoFmt));
-        if (!s_sess.autoFmt) {
+            out.hexByte(rsp[off + i], sp && (i + 1 < n || !s_m->sess.autoFmt));
+        if (!s_m->sess.autoFmt) {
             for (size_t pad = n + 1; pad < 8; pad++)
                 out.hexByte(0x00, sp && (pad + 1 < 8));
         }
@@ -437,6 +450,20 @@ static void formatIsoReply(OutBuf &out, uint32_t rxId, const uint8_t *rsp, size_
         off += n;
         sn++;
     }
+}
+
+/**
+ * How long an exchange the bridge sends waits for its answer: the app's ATST,
+ * but never less than the master's own P2CAN (obd_p2can). isoExchange() frees
+ * the bus when its wait ends; an answer that comes after it - an ECU taking
+ * 35 ms against an app's ATST of 40, or of its own default 150 against the
+ * TCM's slower one - would then arrive inside the next request's wait, the
+ * mix-up "Asking the car" (CLAUDE.md) is about. An answer that comes sooner
+ * still ends the wait at once.
+ */
+static uint32_t elmWaitMs() {
+    const uint32_t p2 = Cfg.obdP2CanMs;
+    return s_m->sess.timeoutMs > p2 ? s_m->sess.timeoutMs : p2;
 }
 
 /* ═══════════════════════ smart telemetry synthesis ════════════════════════ */
@@ -489,7 +516,7 @@ static bool encodePidFromTelemetry(uint8_t pid, uint8_t out[4], uint8_t &outLen,
     // not modelled as separate metrics retain the car's real bits.
     ObdSniffSlot prev;
     portENTER_CRITICAL(&s_sniffMux);
-    prev = s_obdSniff[pid];
+    prev = s_m->obdSniff[pid];
     portEXIT_CRITICAL(&s_sniffMux);
 
     if (prev.valid) memcpy(out, prev.d, 4);
@@ -619,9 +646,9 @@ static uint32_t sidCacheTtlMs(uint8_t sid) {
 }
 
 static RawCacheSlot *findRawCache(uint32_t txId, uint32_t rxId, const uint8_t *req, size_t reqLen, uint32_t ttlMs) {
-    if (reqLen > sizeof(s_rawCache[0].req)) return nullptr;
+    if (reqLen > sizeof(s_m->rawCache[0].req)) return nullptr;
     for (size_t i = 0; i < RAW_CACHE_SLOTS; i++) {
-        RawCacheSlot &c = s_rawCache[i];
+        RawCacheSlot &c = s_m->rawCache[i];
         if (!c.used || c.txId != txId || c.rxId != rxId || c.reqLen != reqLen) continue;
         if (memcmp(c.req, req, reqLen) != 0) continue;
         const uint32_t window = (c.res == ISO_OK) ? ttlMs : MISS_HOLD_MS;
@@ -633,12 +660,12 @@ static RawCacheSlot *findRawCache(uint32_t txId, uint32_t rxId, const uint8_t *r
 
 static void putRawCache(uint32_t txId, uint32_t rxId, const uint8_t *req, size_t reqLen,
                         IsoResult res, const uint8_t *rsp, size_t rspLen) {
-    if (reqLen > sizeof(s_rawCache[0].req) || rspLen > sizeof(s_rawCache[0].rsp)) return;
+    if (reqLen > sizeof(s_m->rawCache[0].req) || rspLen > sizeof(s_m->rawCache[0].rsp)) return;
     if (res == ISO_BUSY) return;
     RawCacheSlot *slot = nullptr;
     uint32_t oldestAge = 0;
     for (size_t i = 0; i < RAW_CACHE_SLOTS; i++) {
-        RawCacheSlot &c = s_rawCache[i];
+        RawCacheSlot &c = s_m->rawCache[i];
         if (c.used && c.txId == txId && c.rxId == rxId && c.reqLen == reqLen &&
             memcmp(c.req, req, reqLen) == 0) {
             slot = &c;
@@ -648,7 +675,7 @@ static void putRawCache(uint32_t txId, uint32_t rxId, const uint8_t *req, size_t
         const uint32_t age = millis() - c.atMs;
         if (oldestAge != UINT32_MAX && age >= oldestAge) { oldestAge = age; slot = &c; }
     }
-    if (!slot) slot = &s_rawCache[0];
+    if (!slot) slot = &s_m->rawCache[0];
     slot->used   = true;
     slot->atMs   = millis();
     slot->txId   = txId;
@@ -662,10 +689,10 @@ static void putRawCache(uint32_t txId, uint32_t rxId, const uint8_t *req, size_t
 
 static void invalidateDtcRawCache() {
     for (size_t i = 0; i < RAW_CACHE_SLOTS; i++) {
-        if (!s_rawCache[i].used || !s_rawCache[i].reqLen) continue;
-        const uint8_t sid = s_rawCache[i].req[0];
+        if (!s_m->rawCache[i].used || !s_m->rawCache[i].reqLen) continue;
+        const uint8_t sid = s_m->rawCache[i].req[0];
         if (sid == 0x03 || sid == 0x07 || sid == 0x0A || sid == 0x18 || sid == 0x19)
-            s_rawCache[i].used = false;
+            s_m->rawCache[i].used = false;
     }
 }
 
@@ -685,7 +712,7 @@ static bool idHeardOnBus(uint32_t id) {
 }
 
 static uint32_t resolveRxId(uint32_t txId) {
-    if (s_sess.rxFilter) return s_sess.rxFilter;
+    if (s_m->sess.rxFilter) return s_m->sess.rxFilter;
     if (txId == 0 || txId == 0x7DF || txId == 0x7E0) return 0x7E8;
     if (txId > 0x7FF) return 0x18DAF100u | ((txId >> 8) & 0xFFu);
     CompFound cf;
@@ -726,11 +753,11 @@ static void handleMode01(OutBuf &out, const uint8_t *req, size_t reqLen) {
             bool probed = false;
             masterObdSupportMask(pid, probed);
             if (!probed && diagGuardOk() && masterHeardWithin(250)) {
-                const bool missedRecently = s_pidMissed[pid] && (millis() - s_pidMissAt[pid] <= MISS_HOLD_MS);
+                const bool missedRecently = s_m->pidMissed[pid] && (millis() - s_m->pidMissAt[pid] <= MISS_HOLD_MS);
                 if (!missedRecently) {
-                    const uint8_t r = masterObdQueryPid(pid, s_sess.timeoutMs);
+                    const uint8_t r = masterObdQueryPid(pid, s_m->sess.timeoutMs);
                     askedBus = true;
-                    if (r == 1 || r == 2) { s_pidMissed[pid] = true; s_pidMissAt[pid] = millis(); }
+                    if (r == 1 || r == 2) { s_m->pidMissed[pid] = true; s_m->pidMissAt[pid] = millis(); }
                     mask = buildSupportedBitmap(pid, known);
                 } else {
                     hitCoalesce = true;
@@ -763,19 +790,19 @@ static void handleMode01(OutBuf &out, const uint8_t *req, size_t reqLen) {
             hitCache = true;
         } else {
             // Tier 3: Coalesced on-demand bus poll
-            const bool missedRecently = s_pidMissed[pid] && (millis() - s_pidMissAt[pid] <= MISS_HOLD_MS);
+            const bool missedRecently = s_m->pidMissed[pid] && (millis() - s_m->pidMissAt[pid] <= MISS_HOLD_MS);
             if (missedRecently) {
                 hitCoalesce = true;
             } else if (diagGuardOk() && masterHeardWithin(250)) {
-                const uint8_t r = masterObdQueryPid(pid, s_sess.timeoutMs);
+                const uint8_t r = masterObdQueryPid(pid, s_m->sess.timeoutMs);
                 askedBus = true;
                 if (r == 0) {
-                    s_pidMissed[pid] = false;
+                    s_m->pidMissed[pid] = false;
                     if (!encodePidFromTelemetry(pid, d, dLen, 1000))
                         lookupSniffedPid(pid, d, dLen, replyRxId, 1000);
                 } else if (r == 1 || r == 2) {
-                    s_pidMissed[pid] = true;
-                    s_pidMissAt[pid] = millis();
+                    s_m->pidMissed[pid] = true;
+                    s_m->pidMissAt[pid] = millis();
                 }
             }
         }
@@ -794,7 +821,7 @@ static void handleMode01(OutBuf &out, const uint8_t *req, size_t reqLen) {
 
     if (!anyAnswered) {
         out.puts("NO DATA");
-        out.eol(s_sess.linefeeds);
+        out.eol(s_m->sess.linefeeds);
         return;
     }
     formatIsoReply(out, replyRxId, combined, combLen);
@@ -1043,22 +1070,68 @@ static IsoResult runCachedIso(uint32_t txId, uint32_t rxId, uint32_t fcId,
     if (!diagGuardOk() || !masterHeardWithin(250)) return ISO_BUSY;
     char why[64] = "";
     const IsoResult r = isoExchange(txId, rxId, fcId, req, reqLen, rsp, rspCap, got,
-                                    s_sess.timeoutMs, why, sizeof why);
+                                    elmWaitMs(), why, sizeof why);
     if (cacheable) putRawCache(txId, rxId, req, reqLen, r, rsp, got);
     return r;
+}
+
+/**
+ * What an app may ask the car's computers through the bridge.
+ *
+ * The bridge answers anyone within Bluetooth range - an ELM327 has no pairing
+ * - and an app's raw commands go to the computer it names. Reading is always
+ * allowed. What changes a computer's state waits for the car standing still,
+ * as the master's own Clear and firmware update do: the speed heard within 3 s
+ * and at most 2 km/h (unknown is not standing). What reprograms a computer is
+ * never passed on: an ELM327 is far too slow to flash one, and a cut transfer
+ * leaves it unable to start.
+ *
+ * Changing, standing only: 04 and 14 (clear codes), 08 (on-board tests), 11
+ * (reset), 27 (security access), 28 (communication control: a computer told
+ * to stop sending), 2C, 2E and 3B (writes), 2F and 30 other than 01 (outputs;
+ * 30 xx 01 only reads an output's state), 31 and 32 (routines), 83, 84, 85
+ * (DTC setting), 86, 87, and SSM2 B0 / B8 (memory writes).
+ * Never: 34-38 (download, upload, transfer), 3D (write memory by address),
+ * and the programming sessions 10 02 and 10 85.
+ */
+enum class ElmGate : uint8_t { OK, STANDING, NEVER };
+
+static ElmGate elmGate(const uint8_t *req, size_t len) {
+    const uint8_t sid = req[0];
+    const uint8_t sub = len > 1 ? (uint8_t)(req[1] & 0x7F) : 0;   // without suppressPosRsp
+    switch (sid) {
+        case 0x34: case 0x35: case 0x36: case 0x37: case 0x38: case 0x3D:
+            return ElmGate::NEVER;
+        case 0x10:
+            return (sub == 0x02 || sub == 0x05) ? ElmGate::NEVER : ElmGate::OK;   // 0x85 = 0x05 | 0x80
+        case 0x30:
+            return (len >= 3 && req[2] == 0x01) ? ElmGate::OK : ElmGate::STANDING;
+        case 0x04: case 0x14: case 0x08: case 0x11: case 0x27: case 0x28: case 0x2C:
+        case 0x2E: case 0x2F: case 0x31: case 0x32: case 0x3B: case 0x83: case 0x84:
+        case 0x85: case 0x86: case 0x87: case 0xB0: case 0xB8:
+            return ElmGate::STANDING;
+        default:
+            return ElmGate::OK;
+    }
+}
+
+/** @return true when the road speed was heard within 3 s and is 2 km/h or less. */
+static bool elmStanding() {
+    float spd = 0; uint32_t age = 0; uint8_t src = 0;
+    return metricLookup(METRIC_ID_SPEED, spd, age, src) && age < 3000 && spd <= 2.0f;
 }
 
 static void handleHexCommand(OutBuf &out, const char *cmd) {
     size_t nChars = strlen(cmd);
     if (nChars < 2) {
         out.puts("?");
-        out.eol(s_sess.linefeeds);
+        out.eol(s_m->sess.linefeeds);
         return;
     }
     for (size_t i = 0; i < nChars; i++) {
         if (!isxdigit((unsigned char)cmd[i])) {
             out.puts("?");
-            out.eol(s_sess.linefeeds);
+            out.eol(s_m->sess.linefeeds);
             return;
         }
     }
@@ -1067,7 +1140,7 @@ static void handleHexCommand(OutBuf &out, const char *cmd) {
     if ((nChars & 1) == 1) {
         if (nChars < 3) {
             out.puts("?");
-            out.eol(s_sess.linefeeds);
+            out.eol(s_m->sess.linefeeds);
             return;
         }
         nChars--;
@@ -1077,33 +1150,42 @@ static void handleHexCommand(OutBuf &out, const char *cmd) {
     size_t rawLen = 0;
     if (!decodeHexBytes(cmd, nChars, raw, sizeof(raw), rawLen) || !rawLen) {
         out.puts("?");
-        out.eol(s_sess.linefeeds);
+        out.eol(s_m->sess.linefeeds);
         return;
     }
 
     const uint8_t *req = raw;
     size_t reqLen = rawLen;
-    if (!s_sess.autoFmt && rawLen >= 2 && (raw[0] & 0xF0) == 0 && (size_t)(raw[0] & 0x0F) + 1 <= rawLen) {
+    if (!s_m->sess.autoFmt && rawLen >= 2 && (raw[0] & 0xF0) == 0 && (size_t)(raw[0] & 0x0F) + 1 <= rawLen) {
         reqLen = raw[0] & 0x0F;
         req = raw + 1;
     }
     if (!reqLen) {
         out.puts("?");
-        out.eol(s_sess.linefeeds);
+        out.eol(s_m->sess.linefeeds);
         return;
     }
 
-    const uint32_t customTx = s_sess.txId;
+    const uint32_t customTx = s_m->sess.txId;
     if (customTx && customTx != 0x7DF && idHeardOnBus(customTx)) {
         // Never transmit onto a periodic broadcast ID owned by another ECU on the car.
         out.puts("CAN ERROR");
-        out.eol(s_sess.linefeeds);
+        out.eol(s_m->sess.linefeeds);
         return;
     }
 
     const uint8_t sid = req[0];
+    const ElmGate gate = elmGate(req, reqLen);
+    if (gate == ElmGate::NEVER || (gate == ElmGate::STANDING && !elmStanding())) {
+        // Refused as a computer would: 11 serviceNotSupported for what is never
+        // passed on, 22 conditionsNotCorrect for what waits for the car to stand.
+        const uint8_t nrc[3] = { 0x7F, sid, (uint8_t)(gate == ElmGate::NEVER ? 0x11 : 0x22) };
+        formatIsoReply(out, resolveRxId(customTx && customTx != 0x7DF ? customTx : 0x7E0), nrc, sizeof nrc);
+        bumpStat(&ElmStatus::refused);
+        return;
+    }
     const bool toEcm = (customTx == 0 || customTx == 0x7DF || customTx == 0x7E0) &&
-                       (s_sess.rxFilter == 0 || s_sess.rxFilter == 0x7E8);
+                       (s_m->sess.rxFilter == 0 || s_m->sess.rxFilter == 0x7E8);
 
     // Standard Mode 01 to default / functional / ECM
     if (sid == 0x01 && toEcm) {
@@ -1116,17 +1198,11 @@ static void handleHexCommand(OutBuf &out, const char *cmd) {
         if (handleSsmCached(out, req, reqLen)) return;
     }
 
-    // Stationary safety gate on Mode 04 (OBD Clear DTCs) & Service 14 (UDS/KWP Clear DTCs)
+    // Mode 04 (OBD Clear DTCs) & Service 14 (UDS/KWP Clear DTCs): standing only (elmGate)
     if (sid == 0x04 || sid == 0x14) {
-        float spd = 0; uint32_t age = 0; uint8_t src = 0;
-        if (metricLookup(METRIC_ID_SPEED, spd, age, src) && age < 3000 && spd > 2.0f) {
-            const uint8_t nrc[3] = { 0x7F, sid, 0x22 };   // conditionsNotCorrect
-            formatIsoReply(out, resolveRxId(customTx ? customTx : 0x7E0), nrc, sizeof nrc);
-            return;
-        }
         if (!diagGuardOk() || !masterHeardWithin(250)) {
             out.puts("NO DATA");
-            out.eol(s_sess.linefeeds);
+            out.eol(s_m->sess.linefeeds);
             return;
         }
         bool anyOk = false;
@@ -1134,14 +1210,17 @@ static void handleHexCommand(OutBuf &out, const char *cmd) {
         if (sid == 0x04 && (customTx == 0 || customTx == 0x7DF)) {
             // Clear physically on ECM (0x7E0) and CVT TCM (0x7E1) under diagBusLock.
             if (isoExchange(0x7E0, 0x7E8, 0x7E0, req, reqLen, rsp, sizeof rsp, got,
-                            s_sess.timeoutMs, why, sizeof why) == ISO_OK) {
+                            elmWaitMs(), why, sizeof why) == ISO_OK) {
                 formatIsoReply(out, 0x7E8, rsp, got);
                 anyOk = true;
             }
             size_t gotTcm = 0;
             uint8_t rspTcm[32];
+            // Each computer's answer on its own line, as an ELM327 prints them: the
+            // transmission computer's "44" was printed only with headers on, and
+            // one that cleared while the engine computer refused said NO DATA.
             if (isoExchange(0x7E1, 0x7E9, 0x7E1, req, reqLen, rspTcm, sizeof rspTcm, gotTcm,
-                            s_sess.timeoutMs, why, sizeof why) == ISO_OK && s_sess.headers) {
+                            elmWaitMs(), why, sizeof why) == ISO_OK) {
                 formatIsoReply(out, 0x7E9, rspTcm, gotTcm);
                 anyOk = true;
             }
@@ -1149,9 +1228,9 @@ static void handleHexCommand(OutBuf &out, const char *cmd) {
         } else {
             const uint32_t txId = customTx ? customTx : 0x7E0;
             const uint32_t rxId = resolveRxId(txId);
-            const uint32_t fcId = s_sess.fcTxId ? s_sess.fcTxId : txId;
+            const uint32_t fcId = s_m->sess.fcTxId ? s_m->sess.fcTxId : txId;
             const IsoResult r = isoExchange(txId, rxId, fcId, req, reqLen, rsp, sizeof rsp, got,
-                                            s_sess.timeoutMs, why, sizeof why);
+                                            elmWaitMs(), why, sizeof why);
             bumpStat(&ElmStatus::busQueries);
             if (r == ISO_OK || r == ISO_NRC) {
                 formatIsoReply(out, rxId, rsp, got);
@@ -1160,7 +1239,7 @@ static void handleHexCommand(OutBuf &out, const char *cmd) {
         }
         invalidateDtcRawCache();
         codesRequestRead(false);
-        if (!anyOk) { out.puts("NO DATA"); out.eol(s_sess.linefeeds); }
+        if (!anyOk) { out.puts("NO DATA"); out.eol(s_m->sess.linefeeds); }
         return;
     }
 
@@ -1184,11 +1263,11 @@ static void handleHexCommand(OutBuf &out, const char *cmd) {
 
             bool any = false;
             if (rE == ISO_OK && gotE) { formatIsoReply(out, 0x7E8, rspE, gotE); any = true; }
-            if (rT == ISO_OK && gotT && (gotT > 2 || rspT[1] > 0 || s_sess.headers)) {
+            if (rT == ISO_OK && gotT && (gotT > 2 || rspT[1] > 0 || s_m->sess.headers)) {
                 formatIsoReply(out, 0x7E9, rspT, gotT);
                 any = true;
             }
-            if (!any) { out.puts("NO DATA"); out.eol(s_sess.linefeeds); }
+            if (!any) { out.puts("NO DATA"); out.eol(s_m->sess.linefeeds); }
             return;
         }
     }
@@ -1196,7 +1275,7 @@ static void handleHexCommand(OutBuf &out, const char *cmd) {
     // General physical / custom-header ISO-TP exchange (7E0, 7E1 CVT, 750 BIU, 7B0 ABS, etc.)
     const uint32_t txId = (customTx == 0 || customTx == 0x7DF) ? 0x7E0 : customTx;
     const uint32_t rxId = resolveRxId(txId);
-    const uint32_t fcId = s_sess.fcTxId ? s_sess.fcTxId : txId;
+    const uint32_t fcId = s_m->sess.fcTxId ? s_m->sess.fcTxId : txId;
 
     uint8_t rsp[160];
     size_t got = 0;
@@ -1210,7 +1289,7 @@ static void handleHexCommand(OutBuf &out, const char *cmd) {
         formatIsoReply(out, rxId, rsp, got);
     } else {
         out.puts("NO DATA");
-        out.eol(s_sess.linefeeds);
+        out.eol(s_m->sess.linefeeds);
     }
 }
 
@@ -1224,21 +1303,21 @@ static void handlePassiveMonitor(OutBuf &out) {
         CensusView c;
         if (!masterCensusRow(order[i], c)) continue;
         if (c.ageMs > 5000) continue;
-        if (s_sess.rxFilter && c.id != s_sess.rxFilter) continue;
-        if (s_sess.headers) out.hexId(c.id, s_sess.spaces);
-        if (s_sess.showDlc) {
+        if (s_m->sess.rxFilter && c.id != s_m->sess.rxFilter) continue;
+        if (s_m->sess.headers) out.hexId(c.id, s_m->sess.spaces);
+        if (s_m->sess.showDlc) {
             out.putc((char)('0' + (c.dlc & 0xF)));
-            if (s_sess.spaces) out.putc(' ');
+            if (s_m->sess.spaces) out.putc(' ');
         }
         for (uint8_t b = 0; b < c.dlc; b++)
-            out.hexByte(c.data[b], s_sess.spaces && (b + 1 < c.dlc));
-        out.eol(s_sess.linefeeds);
+            out.hexByte(c.data[b], s_m->sess.spaces && (b + 1 < c.dlc));
+        out.eol(s_m->sess.linefeeds);
         printed++;
     }
     bumpStat(&ElmStatus::cacheHits);
     if (!printed) {
         out.puts("NO DATA");
-        out.eol(s_sess.linefeeds);
+        out.eol(s_m->sess.linefeeds);
     }
 }
 
@@ -1252,38 +1331,47 @@ static bool parseHexArg(const char *s, uint32_t &outVal, size_t minDigits = 1, s
 }
 
 static void handleAtCommand(OutBuf &out, const char *arg) {
-    const bool lf = s_sess.linefeeds;
+    const bool lf = s_m->sess.linefeeds;
     auto ok = [&]() { out.puts("OK"); out.eol(lf); };
 
     if (!strcmp(arg, "Z") || !strcmp(arg, "WS")) {
-        s_sess.resetDefaults();
+        s_m->sess.resetDefaults();
         out.puts("ELM327 v1.5");
-        out.eol(s_sess.linefeeds);
+        out.eol(s_m->sess.linefeeds);
         return;
     }
-    if (!strcmp(arg, "D"))   { s_sess.resetDefaults(); ok(); return; }
+    if (!strcmp(arg, "D"))   { s_m->sess.resetDefaults(); ok(); return; }
     if (!strcmp(arg, "I"))   { out.puts("ELM327 v1.5"); out.eol(lf); return; }
     if (!strcmp(arg, "@1"))  { out.puts("SUBARU TELEMETRY SMART BRIDGE"); out.eol(lf); return; }
     if (!strcmp(arg, "@2"))  { out.puts("ELM327"); out.eol(lf); return; }
     if (!strcmp(arg, "IGN")) { out.puts(diagBusAlive() ? "ON" : "OFF"); out.eol(lf); return; }
     if (!strcmp(arg, "CS"))  { out.puts("T:00 R:00"); out.eol(lf); return; }
     if (!strcmp(arg, "DP"))  {
-        if (s_sess.extProto)
-            out.puts(s_sess.autoProto ? "AUTO, ISO 15765-4 (CAN 29/500)" : "ISO 15765-4 (CAN 29/500)");
+        if (s_m->sess.extProto)
+            out.puts(s_m->sess.autoProto ? "AUTO, ISO 15765-4 (CAN 29/500)" : "ISO 15765-4 (CAN 29/500)");
         else
-            out.puts(s_sess.autoProto ? "AUTO, ISO 15765-4 (CAN 11/500)" : "ISO 15765-4 (CAN 11/500)");
+            out.puts(s_m->sess.autoProto ? "AUTO, ISO 15765-4 (CAN 11/500)" : "ISO 15765-4 (CAN 11/500)");
         out.eol(lf);
         return;
     }
     if (!strcmp(arg, "DPN")) {
-        if (s_sess.extProto) out.puts(s_sess.autoProto ? "A7" : "7");
-        else                 out.puts(s_sess.autoProto ? "A6" : "6");
+        if (s_m->sess.extProto) out.puts(s_m->sess.autoProto ? "A7" : "7");
+        else                 out.puts(s_m->sess.autoProto ? "A6" : "6");
         out.eol(lf);
         return;
     }
     if (!strcmp(arg, "RV"))  {
-        float v = 12.6f; uint32_t age = 0; uint8_t src = 0;
-        lookupMetricSmart(METRIC_ID_BATT_VOLTAGE, v, age, src);
+        // The battery as the master last heard it, within a minute. A made-up
+        // 12.6 V (as before) reads as a healthy battery on a flat one, or with
+        // nothing known at all; "?" is what an ELM327 says to what it cannot
+        // answer.
+        float v = 0; uint32_t age = 0; uint8_t src = 0;
+        if (!lookupMetricSmart(METRIC_ID_BATT_VOLTAGE, v, age, src) || age > 60000 ||
+            !(v > 0.0f && v < 40.0f)) {
+            out.puts("?");
+            out.eol(lf);
+            return;
+        }
         char vb[16];
         snprintf(vb, sizeof vb, "%.1fV", (double)v);
         bumpStat(&ElmStatus::cacheHits);
@@ -1306,22 +1394,22 @@ static void handleAtCommand(OutBuf &out, const char *arg) {
         handlePassiveMonitor(out);
         return;
     }
-    if (!strcmp(arg, "E0"))   { s_sess.echo = false; ok(); return; }
-    if (!strcmp(arg, "E1"))   { s_sess.echo = true;  ok(); return; }
-    if (!strcmp(arg, "L0"))   { s_sess.linefeeds = false; out.puts("OK\r"); return; }
-    if (!strcmp(arg, "L1"))   { s_sess.linefeeds = true;  out.puts("OK\r\n"); return; }
-    if (!strcmp(arg, "S0"))   { s_sess.spaces = false; ok(); return; }
-    if (!strcmp(arg, "S1"))   { s_sess.spaces = true;  ok(); return; }
-    if (!strcmp(arg, "H0"))   { s_sess.headers = false; ok(); return; }
-    if (!strcmp(arg, "H1"))   { s_sess.headers = true;  ok(); return; }
-    if (!strcmp(arg, "D0"))   { s_sess.showDlc = false; ok(); return; }
-    if (!strcmp(arg, "D1"))   { s_sess.showDlc = true;  ok(); return; }
-    if (!strcmp(arg, "CAF0")) { s_sess.autoFmt = false; ok(); return; }
-    if (!strcmp(arg, "CAF1")) { s_sess.autoFmt = true;  ok(); return; }
+    if (!strcmp(arg, "E0"))   { s_m->sess.echo = false; ok(); return; }
+    if (!strcmp(arg, "E1"))   { s_m->sess.echo = true;  ok(); return; }
+    if (!strcmp(arg, "L0"))   { s_m->sess.linefeeds = false; out.puts("OK\r"); return; }
+    if (!strcmp(arg, "L1"))   { s_m->sess.linefeeds = true;  out.puts("OK\r\n"); return; }
+    if (!strcmp(arg, "S0"))   { s_m->sess.spaces = false; ok(); return; }
+    if (!strcmp(arg, "S1"))   { s_m->sess.spaces = true;  ok(); return; }
+    if (!strcmp(arg, "H0"))   { s_m->sess.headers = false; ok(); return; }
+    if (!strcmp(arg, "H1"))   { s_m->sess.headers = true;  ok(); return; }
+    if (!strcmp(arg, "D0"))   { s_m->sess.showDlc = false; ok(); return; }
+    if (!strcmp(arg, "D1"))   { s_m->sess.showDlc = true;  ok(); return; }
+    if (!strcmp(arg, "CAF0")) { s_m->sess.autoFmt = false; ok(); return; }
+    if (!strcmp(arg, "CAF1")) { s_m->sess.autoFmt = true;  ok(); return; }
     if (!strncmp(arg, "CP", 2)) {
         uint32_t v = 0;
         if (parseHexArg(arg + 2, v, 2, 2)) {
-            s_sess.canPrio = (uint8_t)(v & 0x1F);
+            s_m->sess.canPrio = (uint8_t)(v & 0x1F);
             ok();
             return;
         }
@@ -1341,14 +1429,14 @@ static void handleAtCommand(OutBuf &out, const char *arg) {
     if (!strncmp(arg, "SP", 2) || !strncmp(arg, "TP", 2)) {
         const char *p = arg + 2;
         if (*p == 'A' && strlen(p) == 2 && isxdigit((unsigned char)p[1])) {
-            s_sess.autoProto = true;
-            s_sess.extProto  = (p[1] == '7' || p[1] == '9');
+            s_m->sess.autoProto = true;
+            s_m->sess.extProto  = (p[1] == '7' || p[1] == '9');
             ok();
             return;
         }
         if (strlen(p) == 1 && isxdigit((unsigned char)*p)) {
-            s_sess.autoProto = (*p == '0');
-            s_sess.extProto  = (*p == '7' || *p == '9');
+            s_m->sess.autoProto = (*p == '0');
+            s_m->sess.extProto  = (*p == '7' || *p == '9');
             ok();
             return;
         }
@@ -1359,7 +1447,7 @@ static void handleAtCommand(OutBuf &out, const char *arg) {
             uint32_t ms = v * 4u;
             if (ms < 40) ms = 40;
             if (ms > 1000) ms = 1000;
-            s_sess.timeoutMs = ms;
+            s_m->sess.timeoutMs = ms;
             ok();
             return;
         }
@@ -1368,9 +1456,9 @@ static void handleAtCommand(OutBuf &out, const char *arg) {
         uint32_t v = 0;
         const size_t digits = strlen(arg + 2);
         if (parseHexArg(arg + 2, v, 3, 8)) {
-            if (digits == 6 && s_sess.extProto && v > 0x7FF)
-                v |= ((uint32_t)s_sess.canPrio << 24);
-            s_sess.txId = v;
+            if (digits == 6 && s_m->sess.extProto && v > 0x7FF)
+                v |= ((uint32_t)s_m->sess.canPrio << 24);
+            s_m->sess.txId = v;
             ok();
             return;
         }
@@ -1378,20 +1466,20 @@ static void handleAtCommand(OutBuf &out, const char *arg) {
     if (!strncmp(arg, "FCSH", 4)) {
         uint32_t v = 0;
         if (parseHexArg(arg + 4, v, 3, 8)) {
-            s_sess.fcTxId = v;
+            s_m->sess.fcTxId = v;
             ok();
             return;
         }
     }
     if (!strcmp(arg, "AR") || !strcmp(arg, "CRA")) {
-        s_sess.rxFilter = 0;
+        s_m->sess.rxFilter = 0;
         ok();
         return;
     }
     if (!strncmp(arg, "CRA", 3)) {
         uint32_t v = 0;
         if (parseHexArg(arg + 3, v, 3, 8)) {
-            s_sess.rxFilter = v;
+            s_m->sess.rxFilter = v;
             ok();
             return;
         }
@@ -1401,14 +1489,12 @@ static void handleAtCommand(OutBuf &out, const char *arg) {
     out.eol(lf);
 }
 
-static OutBuf s_outBuf;
-
 static void processCommandLine(const char *rawLine) {
-    OutBuf &out = s_outBuf;
+    OutBuf &out = s_m->outBuf;
     out.clear();
-    if (s_sess.echo) {
+    if (s_m->sess.echo) {
         out.puts(rawLine);
-        out.eol(s_sess.linefeeds);
+        out.eol(s_m->sess.linefeeds);
     }
 
     // Strip spaces and uppercase for canonical ELM327 parsing.
@@ -1421,11 +1507,11 @@ static void processCommandLine(const char *rawLine) {
     clean[n] = '\0';
 
     // Empty carriage return repeats the previous command per ELM327 spec.
-    if (n == 0 && s_sess.lastCmd[0]) {
-        strlcpy(clean, s_sess.lastCmd, sizeof clean);
+    if (n == 0 && s_m->sess.lastCmd[0]) {
+        strlcpy(clean, s_m->sess.lastCmd, sizeof clean);
         n = strlen(clean);
     } else if (n > 0) {
-        strlcpy(s_sess.lastCmd, clean, sizeof s_sess.lastCmd);
+        strlcpy(s_m->sess.lastCmd, clean, sizeof s_m->sess.lastCmd);
     }
 
     if (n > 0) {
@@ -1444,12 +1530,12 @@ static void processCommandLine(const char *rawLine) {
 /* ═══════════════════════════ task & public API ════════════════════════════ */
 
 void elmFeedBytes(const char *data, size_t len) {
-    if (!data || !len) return;
+    if (!s_m || !data || !len) return;
     portENTER_CRITICAL(&s_rxMux);
     for (size_t i = 0; i < len; i++) {
         const size_t next = (s_rxHead + 1) % RX_RING_CAP;
         if (next == s_rxTail) break;   // drop overflow rather than corrupting an active line
-        s_rxRing[s_rxHead] = data[i];
+        s_m->rxRing[s_rxHead] = data[i];
         s_rxHead = next;
     }
     portEXIT_CRITICAL(&s_rxMux);
@@ -1460,7 +1546,7 @@ static bool popRxChar(char &c) {
     bool got = false;
     portENTER_CRITICAL(&s_rxMux);
     if (s_rxTail != s_rxHead) {
-        c = s_rxRing[s_rxTail];
+        c = s_m->rxRing[s_rxTail];
         s_rxTail = (s_rxTail + 1) % RX_RING_CAP;
         got = true;
     }
@@ -1501,21 +1587,7 @@ static void elmTask(void *) {
 }
 
 void elmBegin() {
-    if (!s_rxSem)   s_rxSem   = xSemaphoreCreateBinary();
     if (!s_statMux) s_statMux = xSemaphoreCreateMutex();
-
-    portENTER_CRITICAL(&s_rxMux);
-    s_rxHead = s_rxTail = 0;
-    portEXIT_CRITICAL(&s_rxMux);
-
-    portENTER_CRITICAL(&s_sniffMux);
-    for (size_t i = 0; i < 256; i++) s_obdSniff[i] = ObdSniffSlot{};
-    portEXIT_CRITICAL(&s_sniffMux);
-
-    memset(s_pidMissAt, 0, sizeof s_pidMissAt);
-    memset(s_pidMissed, 0, sizeof s_pidMissed);
-    for (size_t i = 0; i < RAW_CACHE_SLOTS; i++) s_rawCache[i] = RawCacheSlot{};
-    s_sess = ElmSession{};
 
     Cfg.lock();
     const bool on = Cfg.elmOn;
@@ -1523,14 +1595,50 @@ void elmBegin() {
     strlcpy(name, Cfg.elmName[0] ? Cfg.elmName : "OBDII", sizeof name);
     Cfg.unlock();
 
-    bool running = false;
-    if (on) running = elmBleStart(name);
-
     xSemaphoreTake(s_statMux, portMAX_DELAY);
     s_status = ElmStatus{};
     s_status.enabled = on;
-    s_status.running = running;
     strlcpy(s_status.name, name, sizeof s_status.name);
+    xSemaphoreGive(s_statMux);
+
+    if (!on) {
+#ifdef ESP_PLATFORM
+        /*
+         * Linking the BLE library makes Arduino's btInUse() say yes, and the
+         * core then keeps the Bluetooth controller's memory and the host
+         * stack's .bss/.data reserved on every master, bridge on or off - it
+         * gives them back only to a sketch that never links Bluetooth. Off for
+         * this boot (elm_on takes a restart), they go to the heap here, before
+         * the learner sizes its tables to it. Bluetooth cannot start again
+         * until the next boot (ESP-IDF's esp_bt_mem_release()).
+         */
+        const uint32_t before = ESP.getFreeHeap();
+        const esp_err_t e = esp_bt_mem_release(ESP_BT_MODE_BTDM);
+        log_i("ELM327 bridge off: Bluetooth's memory given back (%s, +%u bytes of heap)",
+              e == ESP_OK ? "ok" : esp_err_to_name(e), (unsigned)(ESP.getFreeHeap() - before));
+#endif
+        return;                      // no task, no tables, no radio time
+    }
+
+    if (!s_m) {
+        // PSRAM first, the internal heap without it (before learnerBegin(),
+        // which sizes its tables to what is left).
+        void *p = memPsCalloc(1, sizeof(ElmMem));
+        if (!p) p = calloc(1, sizeof(ElmMem));
+        if (!p) {
+            log_e("ELM327 bridge: no memory for its %u bytes - not started", (unsigned)sizeof(ElmMem));
+            return;
+        }
+        s_m = new (p) ElmMem();      // the members' own defaults
+    }
+    if (!s_rxSem) s_rxSem = xSemaphoreCreateBinary();
+    portENTER_CRITICAL(&s_rxMux);
+    s_rxHead = s_rxTail = 0;
+    portEXIT_CRITICAL(&s_rxMux);
+
+    const bool running = elmBleStart(name);
+    xSemaphoreTake(s_statMux, portMAX_DELAY);
+    s_status.running = running;
     xSemaphoreGive(s_statMux);
 
     xTaskCreatePinnedToCore(elmTask, "elm327", 6144, nullptr, 4, nullptr, 0);

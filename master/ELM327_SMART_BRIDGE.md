@@ -87,7 +87,8 @@ flowchart TD
 |---|---|
 | **Broadcast ID Collision Block (`idHeardOnBus`)** | If a client sets `ATSH <id>` to any 11-bit CAN ID that another module on the car periodically broadcasts on (e.g., `0x231`, `0x0D1`, `0x002`), transmission is refused immediately with `CAN ERROR` (`0` frames sent). |
 | **Zero-TX Passive Bus Monitor (`ATCRA` + `ATMA`)** | `ATMA`, `ATMR`, and `ATMT` read recent broadcast frames directly from the Master's in-RAM CAN census (`masterCensusRow`) with `0` CAN TX and without blocking the BLE task. |
-| **Stationary Clear-DTC Gate (`04` / `14`)** | Mode `04` and UDS/KWP Service `14` (Clear Diagnostic Information) check `METRIC_ID_SPEED`: if vehicle speed is `> 2.0 km/h`, the Master refuses with `7F <sid> 22` (`conditionsNotCorrect`) without touching the bus. |
+| **Service gate (`elmGate`)** | Reads pass at any speed. What changes a computer - `04` / `14` clear codes, `08`, `11` reset, `27` security access, `28` communication control, `2C` / `2E` / `3B` writes, `2F` and `30` (other than `30 xx 01`, which only reads an output) outputs, `31` / `32` routines, `83`-`87`, SSM2 `B0` / `B8` memory writes - is refused with `7F <sid> 22` (`conditionsNotCorrect`) unless the road speed was heard within 3 s and is `<= 2 km/h` (an unknown speed is not standing). What reprograms one - `34`-`38`, `3D`, sessions `10 02` / `10 85` - is never passed on (`7F <sid> 11`). Nothing refused reaches the bus; each refusal is counted (`/api/live` `elm.ref`). The bridge has no pairing, as an ELM327 has none: anyone in Bluetooth range can connect while it is on. |
+| **P2CAN wait floor** | Every ISO-TP exchange the bridge sends waits the longer of the app's `ATST` and the master's `obd_p2can`, so a computer's late answer never lands inside the next request's wait (the rule of "Asking the car" in CLAUDE.md). |
 | **Listen-Only & Bus-Guard Respect** | Whenever `diag_mode == SILENT`, `start_delay_s` is still counting down, `diagGuardOk()` has paused TX, or the bus has been silent for `> 250 ms`, Tier 3 bus queries are suppressed automatically while Tier 1/2 cache reads keep working. |
 
 ---
@@ -98,7 +99,7 @@ flowchart TD
 |---|---|
 | `ATZ`, `ATWS`, `ATD` | Full reset / warm start (`ELM327 v1.5` banner) / reset session defaults |
 | `ATI`, `AT@1`, `AT@2` | Adapter identity (`ELM327 v1.5` / `SUBARU TELEMETRY SMART BRIDGE` / `ELM327`) |
-| `ATIGN`, `ATRV`, `ATCS` | Ignition sense (`ON`/`OFF`), live battery voltage (`14.2V`), and CAN error status (`T:00 R:00`) |
+| `ATIGN`, `ATRV`, `ATCS` | Ignition sense (`ON`/`OFF`), battery voltage heard within the last minute (`14.2V`, else `?`), and CAN error status (`T:00 R:00`) |
 | `ATE0` / `ATE1` | Command echo off / on |
 | `ATL0` / `ATL1` | Linefeeds (`\n` after `\r`) off / on |
 | `ATS0` / `ATS1` | Hex byte spaces off / on |
@@ -111,7 +112,7 @@ flowchart TD
 | `ATCRA <xyz>` / `ATCRA` / `ATAR` | Set or reset receive CAN ID filter |
 | `ATFCSH`, `ATFCSD`, `ATFCSM` | Configure ISO-TP Flow Control header/data/mode |
 | `ATPP*`, `ATPPS` | Programmable Parameters acceptance & summary table (`00:FF N ...`) |
-| `ATST <hh>` | Set response timeout (`hh × 4 ms`, clamped `40..1000 ms`) |
+| `ATST <hh>` | Set response timeout (`hh × 4 ms`, clamped `40..1000 ms`; never less than `obd_p2can` on the bus) |
 | `ATMA`, `ATMR <hh>`, `ATMT <hh>` | Non-intrusive snapshot of live CAN census frames matching filter |
 | `<CR>` (empty line) | Repeat previous command |
 
@@ -123,15 +124,15 @@ Configured in the **Master Web Portal** (`http://192.168.4.1` → **Settings** t
 
 | JSON Key | Default | Range | Effect |
 |---|---|---|---|
-| `elm_on` | `true` | `bool` | Enable Bluetooth LE ELM327 server at boot *(reboot key)* |
-| `elm_name` | `"OBDII"` | `1..15` chars | Advertised BLE device name *(reboot key)* |
+| `elm_on` | `false` | `bool` | Enable Bluetooth LE ELM327 server at boot *(reboot key)*. Off, the bridge starts no task, takes no memory and gives Bluetooth's reserved memory back to the heap at boot. |
+| `elm_name` | `"OBDII"` | `1..15` plain ASCII characters | Advertised BLE device name *(reboot key)*; a longer or non-ASCII name is not taken |
 | `elm_fast_ms` | `100` | `20..5000 ms` | Max cache age for fast PIDs (`RPM`, `Speed`, `MAP`, `Throttle`, `Timing`, `MAF`) before refreshing from bus |
 | `elm_slow_ms` | `1000` | `100..30000 ms` | Max cache age for slow PIDs (`Coolant`, `IAT`, `Fuel`, `Trims`, `Voltage`, raw DIDs) |
 
 The **Home** tab (`/api/live` → `elm`) displays live adapter status (`connected` vs `advertising`), `cache_hits`, `bus_queries`, `coalesced` suppressed polls, and total `commands`.
 
 ### Quick Phone Setup
-1. Power the Master Node in the car (ensure `Bluetooth ELM327` is enabled in `http://192.168.4.1`).
+1. Switch it on first - it is off by default: `http://192.168.4.1` → **Settings** → *Act as a Bluetooth ELM327 adapter*, Save; the master restarts.
 2. Do **not** pair in Android/iOS system Classic Bluetooth settings — open **Car Scanner ELM OBD2** (or **OBD Fusion** / **Torque**) directly.
 3. Choose **Connection Type: Bluetooth LE (4.0+)** and select device **`OBDII`**.
    - If the app asks for an adapter profile, pick **Veepeak BLE** / **Vgate iCar Pro BLE 4.0** (`FFF0`) or **OBD-II BLE / HM-10** (`FFE0`).
@@ -144,5 +145,8 @@ The **Home** tab (`/api/live` → `elm`) displays live adapter status (`connecte
   - `elm_zero_spam`: `SILENT` listen-only mode, `AT` handshake, `ATRV`, `0100` bitmap, 20× packed multi-PID `01 0C 0D 05 11` + `<CR>` repeat → **0 CAN frames transmitted**.
   - `elm_passthrough_coalesce`: multi-frame `0902` VIN (`ATH0` + `ATH1`), custom-header `ATSH 750` `1A80` cached across 8 rapid repeats, and unsupported `01FE` coalesced (`1` bus probe, `5` suppressed).
   - `elm_safety_gates`: `ATSH 231` broadcast-ID collision block (`CAN ERROR`), `ATCRA 231` + `ATMA` zero-TX census monitor, and stationary speed gate on Mode `04` Clear DTCs (`7F 04 22` at 45 km/h, `44` at 0 km/h).
+  - `elm_off_by_default`: out of the box no task, no answer to incoming bytes, nothing kept by the sniffer; `elm_name` taken only as 1-15 plain characters.
+  - `elm_service_gate`: at 45 km/h eleven changing services refused with `7F xx 22` and not one frame sent, reads (`30 xx 01`, `10 03`, `22`) passed; standing, programming and memory writes still refused (`7F xx 11`), reset, security access and the clear passed; with no speed heard for 3 s, refused again.
+  - `elm_wait_floor`: a transmission computer answering in 120 ms with `ATST 0A` (40 ms) and `obd_p2can` 150 is answered and nothing else of the master's goes out meanwhile; with `obd_p2can` 0 the same request is `NO DATA`.
   - `elm_app_quirks_and_ssm`: ELM327 v1.3+ trailing frame-count digits (`010C1`, `01 0C 0D 2`), `ATIGN`/`AT@2`/`ATCS`/`ATPP`/`ATPPS`/29-bit `ATSP7`+`ATCP18`, and zero-CAN-TX Subaru SSM2 `AA` ECU init + `A8 00` multi-address & switch synthesis.
 - Full ESP32-S3 firmware (`pio run -d master`) and QEMU (`pio run -d master/test_qemu`) builds verified.

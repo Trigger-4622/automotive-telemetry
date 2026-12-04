@@ -400,6 +400,7 @@ void WebPortal::setupRoutes() {
             el["hits"] = es.cacheHits;
             el["coal"] = es.coalesced;
             el["bus"]  = es.busQueries;
+            el["ref"]  = es.refused;
         }
 
         JsonObject b = doc["bus"].to<JsonObject>();

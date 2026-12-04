@@ -799,7 +799,8 @@ function renderHome(){
  if(d.elm&&d.elm.run&&(d.elm.conn||d.elm.cmds)){
   const saved=d.elm.hits+d.elm.coal,tot=saved+d.elm.bus;
   say+=`<br><span class="${d.elm.conn?'ok':'muted'}"><b>Bluetooth ELM327 (${esc(d.elm.name)})</b>: ${d.elm.conn?'app connected':'idle'}</span>`+
-   (tot?` · ${saved} answered without touching the bus (${Math.round(100*saved/tot)}%), ${d.elm.bus} asked on CAN.`:'.');
+   (tot?` · ${saved} answered without touching the bus (${Math.round(100*saved/tot)}%), ${d.elm.bus} asked on CAN.`:'.')+
+   (d.elm.ref?` ${d.elm.ref} refused: they change a computer while the car moves, or reprogram one.`:'');
  }
  $('#dSay').innerHTML=say;$('#hNote').innerHTML=homeNotes(d);
  const q=$('#vq').value.trim().toLowerCase();
@@ -2427,6 +2428,7 @@ void WebPortal::setupRoutes() {
             el["hits"] = es.cacheHits;
             el["coal"] = es.coalesced;
             el["bus"]  = es.busQueries;
+            el["ref"]  = es.refused;
         }
 
         JsonObject b = doc["bus"].to<JsonObject>();

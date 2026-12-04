@@ -49,6 +49,7 @@
 #include "CanDecoderConfig.h"
 #include "MasterConfig.h"
 #include "Mem.h"
+#include "JsonFile.h"
 #include "MasterTelemetry.h"
 #include "Learner.h"
 #include "Ssm2.h"
@@ -208,7 +209,8 @@ static void evLoad() {
     if (!f && LittleFS.exists(EV_TMP)) f = LittleFS.open(EV_TMP, "r");
     if (!f) return;
     JsonDocument d(memJson());
-    const DeserializationError err = deserializeJson(d, f);
+    JsonFileReader rd(f);
+    const DeserializationError err = deserializeJson(d, rd);
     f.close();
     if (err || !d.is<JsonArrayConst>()) return;
     for (JsonVariantConst v : d.as<JsonArrayConst>()) {
@@ -255,7 +257,13 @@ static void evSaveNow() {
     File f = LittleFS.open(EV_TMP, "w");
     if (f) {
         const size_t expected = measureJson(d);
-        const size_t written = serializeJson(d, f);
+        size_t written;
+        {
+            JsonFileWriter w(f);
+            serializeJson(d, w);
+            w.flush();
+            written = w.written();
+        }
         f.close();
         if (!written || written != expected) {
             LittleFS.remove(EV_TMP);              // a short write never replaces the log
@@ -285,10 +293,34 @@ static const char *evName(uint8_t type) {
     return type < EV_TYPE_COUNT ? N[type] : "?";
 }
 
+/*
+ * The metric store's index: metric ID -> slot + 1, open addressing. Every
+ * publish and every lookup went through a scan of the 192 slots - the
+ * firmware's busiest function, 16 % of all its work in the simulator's drive
+ * (callgrind, 2026-12-04). Slots are claimed under s_metricMux and never given
+ * back, so entries are only ever added; at most 192 in 256 keeps every probe
+ * short and always ends at an empty entry. 256 bytes.
+ */
+static uint8_t s_slotIndex[256] = {};
+static inline uint8_t slotHash(uint16_t id) { return (uint8_t)(((uint32_t)id * 0x9E37u) >> 8); }
+
 static MasterMetric *findSlot(uint16_t id) {
-    for (auto &m : s_metrics)
-        if (m.used && m.id == id) return &m;
+    uint8_t h = slotHash(id);
+    for (size_t n = 0; n < sizeof s_slotIndex; n++, h++) {     // h wraps at 256
+        const uint8_t e = s_slotIndex[h];
+        if (!e) return nullptr;
+        MasterMetric &m = s_metrics[e - 1];
+        if (m.id == id) return &m;
+    }
     return nullptr;
+}
+
+/** @brief Enter a newly claimed slot in the index (under s_metricMux). */
+static void indexSlot(const MasterMetric *m) {
+    const uint8_t slot1 = (uint8_t)(m - s_metrics + 1);
+    uint8_t h = slotHash(m->id);
+    for (size_t n = 0; n < sizeof s_slotIndex; n++, h++)
+        if (!s_slotIndex[h]) { s_slotIndex[h] = slot1; return; }
 }
 
 /**
@@ -322,7 +354,7 @@ void publishMetric(uint16_t id, float value, uint8_t source) {
         for (auto &m : s_metrics)
             if (!m.used) { slot = &m; slot->used = true; slot->id = id;
                            slot->everSent = false; slot->repeats = 0; slot->source = SRC_NONE;
-                           slot->reqMs = 0; break; }
+                           slot->reqMs = 0; indexSlot(slot); break; }
     if (slot && (source == SRC_OBD || source == SRC_SSM)) {
         slot->reqValue = value;
         slot->reqMs    = now ? now : 1;
@@ -990,6 +1022,32 @@ static void censusPrint() {
  * @param s   Signal definition giving position, length and byte order.
  * @return The unscaled, unsigned bit field.
  */
+static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "frame words are loaded little-endian");
+
+/**
+ * @brief One field of a frame: the payload loaded as one 64-bit word (bytes
+ *        beyond @p dlc read as zero) rather than shifted in a byte at a time -
+ *        with the metric store's scan, the firmware's busiest code
+ *        (callgrind, 2026-12-04).
+ */
+static uint64_t extractField(const uint8_t *d, uint8_t dlc, uint8_t start, uint8_t len, bool be) {
+    uint8_t b[8] = {};
+    memcpy(b, d, dlc < 8 ? dlc : 8);
+    uint64_t word;
+    memcpy(&word, b, 8);                 // byte 0 the lowest (Intel order)
+    if (!be) {
+        word >>= start;
+    } else {
+        word = __builtin_bswap64(word);  // byte 0 the highest (Motorola order)
+        // DBC Motorola start bit → offset from the MSB of the 64-bit word
+        const uint8_t msbOffset = (start / 8) * 8 + (7 - start % 8);
+        const int shift = 64 - msbOffset - len;
+        word = shift >= 0 ? (word >> shift) : 0;
+    }
+    if (len >= 64) return word;
+    return word & ((1ULL << len) - 1);
+}
+
 static uint64_t extractRaw(const uint8_t *d, uint8_t dlc, const RtSignal &s) {
     if (s.nBits) {                       // a bit combination: gather its bits
         uint64_t v = 0;
@@ -999,21 +1057,7 @@ static uint64_t extractRaw(const uint8_t *d, uint8_t dlc, const RtSignal &s) {
         }
         return v;
     }
-    uint64_t word = 0;
-    if (!s.bigEndian) {
-        for (int i = 7; i >= 0; i--)
-            word = (word << 8) | (i < dlc ? d[i] : 0);
-        word >>= s.startBit;
-    } else {
-        for (int i = 0; i < 8; i++)
-            word = (word << 8) | (i < dlc ? d[i] : 0);
-        // DBC Motorola start bit → offset from the MSB of the 64-bit word
-        const uint8_t msbOffset = (s.startBit / 8) * 8 + (7 - s.startBit % 8);
-        const int shift = 64 - msbOffset - s.bitLength;
-        word = shift >= 0 ? (word >> shift) : 0;
-    }
-    if (s.bitLength >= 64) return word;
-    return word & ((1ULL << s.bitLength) - 1);
+    return extractField(d, dlc, s.startBit, s.bitLength, s.bigEndian);
 }
 
 /**
@@ -1143,6 +1187,13 @@ struct VerifyState {
 };
 static VerifyState s_verify[MAX_SIGNALS] = {};
 static std::vector<RtSignal> s_sigs;        /**< RX task's copy of the table. */
+/** One bit per identifier (hashed) the table has a signal on: a frame whose
+ *  bit is clear has none, and decodeSignals() is done with it at once
+ *  instead of comparing it with every row (most of this car's frames). */
+static uint64_t s_sigIds = 0;
+static inline uint64_t sigIdBit(uint32_t id, bool ext) {
+    return 1ULL << (((id ^ (ext ? 0x80000000u : 0)) * 0x9E3779B1u) >> 26);
+}
 static uint32_t s_sigGen = 0xFFFFFFFF;
 static volatile bool s_verifyClearReq = false;  /**< Portal: start over.      */
 /** @name The lever against a separate "reverse" bit (receive task only)
@@ -1280,6 +1331,9 @@ static void refreshSignals() {
     }
     s_sigs.assign(Cfg.signals.begin(), Cfg.signals.begin() + n);
     Cfg.unlock();
+    uint64_t ids = 0;
+    for (const auto &sg : s_sigs) ids |= sigIdBit(sg.canId, sg.extended);
+    s_sigIds = ids;
     verifyCarry(s_verify, from, n, MAX_SIGNALS);
     // Any metric whose raw signal was switched off or rejected immediately
     // yields to live OBD-II / SSM2 readings instead of holding SRC_RAW priority.
@@ -2722,6 +2776,7 @@ static void decodeSignals(const twai_message_t &msg, uint32_t rxMs) {
      * between attempts would make that unusable.
      */
     refreshSignals();
+    if (!(s_sigIds & sigIdBit(msg.identifier, msg.extd))) return;
     for (size_t i = 0; i < s_sigs.size(); i++) {
         const RtSignal &rs = s_sigs[i];
         if (rs.mode == SIG_OFF || rs.mode == SIG_REJECTED) continue;
@@ -3789,9 +3844,7 @@ size_t masterCensusOrder(uint8_t *order, size_t max) {
 }
 
 uint64_t masterExtract(const uint8_t *d, uint8_t dlc, uint8_t start, uint8_t len, bool be) {
-    RtSignal s;
-    s.startBit = start; s.bitLength = len; s.bigEndian = be;
-    return extractRaw(d, dlc, s);
+    return extractField(d, dlc, start, len, be);
 }
 
 bool masterCensusEdges(uint32_t id, bool extd, uint8_t out[64]) {

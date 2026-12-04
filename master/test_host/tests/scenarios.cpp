@@ -1139,9 +1139,11 @@ static void scVerifyCarry() {
  * Every task's stack is watched, the five started outside main.cpp as well
  * (they never were; the raw recorder's not until 2026-11-30): the least each
  * has had left is what says whether a stack - 61 KB of the heap between them -
- * could be smaller.
+ * could be smaller. The Bluetooth bridge's task runs only with it switched on
+ * (elm_off_by_default), so it is on here.
  */
 static void scStackWatch() {
+    simfs::files["/config.json"] = fmt(R"({"cfg_ver":%d,"elm_on":true})", (int)MasterConfig::CFG_VERSION);
     boot();
     runUntil(8);
     StackView sv[16];
@@ -6817,7 +6819,7 @@ static std::string elmCmd(const char *line, double stepS = 0.03) {
  * 20 times in a row - all answered accurately with 0 frames put on the CAN bus.
  */
 static void scElmZeroSpamCache() {
-    storedConfig(R"({"diag_mode":4,"signals":[)"
+    storedConfig(R"({"elm_on":true,"diag_mode":4,"signals":[)"
         R"({"can_id":561,"start":16,"len":16,"be":false,"signed":false,"scale":0.25,"offset":0,"metric":268,"mode":1,"name":"RPM"},)"
         R"({"can_id":594,"start":16,"len":16,"be":true,"signed":false,"scale":0.05625,"offset":0,"metric":269,"mode":1,"name":"Speed"},)"
         R"({"can_id":562,"start":0,"len":8,"be":false,"signed":false,"scale":0.392157,"offset":0,"metric":273,"mode":1,"name":"Throttle"},)"
@@ -6825,13 +6827,18 @@ static void scElmZeroSpamCache() {
     boot();
     elmSimConnect(true);
     runUntil(1.0);
-    publishMetric(METRIC_ID_BATT_VOLTAGE, 14.2f, SRC_RAW);
 
     check(elmCmd("ATZ\r").find("ELM327 v1.5") != std::string::npos, "ATZ identifies ELM327 v1.5");
     check(elmCmd("ATE0\r\n").find("OK") != std::string::npos, "ATE0 accepted (CRLF)");
     check(elmCmd("ATS0\r").find("OK") != std::string::npos, "ATS0 compact hex enabled");
     check(elmCmd("ATSP0\r").find("OK") != std::string::npos, "ATSP0 auto protocol accepted");
     check(elmCmd("ATDPN\r").find("A6") != std::string::npos, "ATDPN reports CAN 11/500 (A6)");
+    const std::string rv0 = elmCmd("ATRV\r");
+    float vNow = 0; uint32_t vAge = 0; uint8_t vSrc = 0;
+    if (!metricLookup(METRIC_ID_BATT_VOLTAGE, vNow, vAge, vSrc))
+        check(rv0.find('?') != std::string::npos && rv0.find('V') == std::string::npos,
+              "ATRV with no battery voltage known says ? (it used to make up 12.6 V)", rv0);
+    publishMetric(METRIC_ID_BATT_VOLTAGE, 14.2f, SRC_RAW);
     const std::string rv = elmCmd("ATRV\r");
     check(rv.find("14.2V") != std::string::npos, "ATRV reads live battery voltage without CAN TX", rv);
 
@@ -6866,7 +6873,7 @@ static void scElmZeroSpamCache() {
 static void scElmPassthroughCoalesce() {
     sim::others.enabled  = true;
     sim::others.bmLegacy = true;
-    storedConfig(R"({"diag_mode":1,"start_delay_s":0,"dtc_poll_s":0,"elm_fast_ms":200,"elm_slow_ms":2000})");
+    storedConfig(R"({"elm_on":true,"diag_mode":1,"start_delay_s":0,"dtc_poll_s":0,"elm_fast_ms":200,"elm_slow_ms":2000})");
     boot();
     elmSimConnect(true);
     runUntil(1.5);
@@ -6927,7 +6934,7 @@ static void scElmPassthroughCoalesce() {
 static void scElmSafetyGates() {
     ecu.ecmStored = {0x0420};
     sim::speedOverride = [](double) { return 45.0; };
-    storedConfig(R"({"start_delay_s":0,"dtc_poll_s":0})");
+    storedConfig(R"({"elm_on":true,"start_delay_s":0,"dtc_poll_s":0})");
     boot();
     elmSimConnect(true);
     runUntil(1.5);
@@ -6980,7 +6987,7 @@ static void scElmSafetyGates() {
  *     1-byte Coolant, and ECU switch byte `0x000062`) after switching to listen-only.
  */
 static void scElmAppQuirksAndSsm() {
-    storedConfig(R"({"start_delay_s":0,"dtc_poll_s":0,"elm_fast_ms":500,"elm_slow_ms":5000})");
+    storedConfig(R"({"elm_on":true,"start_delay_s":0,"dtc_poll_s":0,"elm_fast_ms":500,"elm_slow_ms":5000})");
     boot();
     elmSimConnect(true);
     runUntil(2.0);   // let SSM2 finish 0xAA init & populate Cfg.ecuSysId / ecuId / ecuFlags
@@ -7043,6 +7050,176 @@ static void scElmAppQuirksAndSsm() {
     check(sim::transmitted.size() == txAtSilent,
           "zero CAN frames transmitted across fast-mode OBD + SSM2 AA/A8 session",
           fmt("delta=%zu", sim::transmitted.size() - txAtSilent));
+    commonChecks();
+}
+
+/** A task that reported its stack (masterWatchStack): it was started. */
+static bool taskStarted(const char *name) {
+    StackView v[24];
+    const size_t n = masterStacks(v, 24);
+    for (size_t i = 0; i < n; i++)
+        if (!strcmp(v[i].name, name)) return true;
+    return false;
+}
+
+/**
+ * The Bluetooth bridge is off unless switched on (2026-12-04): it answers
+ * anyone within Bluetooth range, shares the radio with Wi-Fi and ESP-NOW and
+ * takes heap. Off, it takes nothing - no task, no tables (13 KB that were
+ * static RAM, the learner's heap, on every master), no answer to bytes that
+ * reach it - and its name is taken only as 1-15 plain characters.
+ */
+static void scElmOffByDefault() {
+    boot();
+    runUntil(4);
+    ElmStatus es; elmGetStatus(es);
+    check(!Cfg.elmOn && !es.enabled && !es.running, "the bridge is off out of the box",
+          fmt("elm_on %d, enabled %d, running %d", Cfg.elmOn, es.enabled, es.running));
+    check(!taskStarted("elm327"), "no task of its own");
+    check(taskStarted("learner"), "(the stack table does list the tasks that run)");
+    elmSimConnect(true);
+    elmSimClearTx();
+    elmFeedBytes("ATZ\r0100\r", 9);
+    runUntil(5);
+    char tx[256];
+    check(elmSimReadTx(tx, sizeof tx) == 0, "bytes that reach it are not answered");
+    check(sim::obdRequests > 0, "the master's own polling goes on (its answers pass the sniffer, which keeps nothing)",
+          fmt("%llu requests", (unsigned long long)sim::obdRequests));
+
+    portalPost(R"({"elm_name":"A name far too long for it"})");
+    check(!strcmp(Cfg.elmName, "OBDII"), "a Bluetooth name over 15 characters is not cut short and taken",
+          Cfg.elmName);
+    portalPost("{\"elm_name\":\"Caf\xC3\xA9\"}");
+    check(!strcmp(Cfg.elmName, "OBDII"), "nor one with characters outside plain ASCII", Cfg.elmName);
+    portalPost(R"({"elm_name":"  Legacy B4"})");
+    check(!strcmp(Cfg.elmName, "Legacy B4"), "a plain one is (leading spaces dropped)", Cfg.elmName);
+    commonChecks();
+}
+
+/** The bridge's refusal of @p cmd: the computer's negative answer @p nrc
+ *  (e.g. "7F 11 22") and not one frame of that service on @p txId. */
+static void elmRefused(const char *cmd, const char *nrc, uint32_t txId, const char *what) {
+    const double t0 = tNow();
+    const std::string r = elmCmd(cmd, 0.01);
+    const uint8_t sid = (uint8_t)strtoul(std::string(nrc + 3, 2).c_str(), nullptr, 16);
+    const uint64_t sent = txCount([&](const twai_message_t &m) {
+        return m.identifier == txId && (m.data[0] & 0xF0) == 0 && m.data[1] == sid; }, t0);
+    check(r.find(nrc) != std::string::npos && sent == 0, what, fmt("%s -> %s, %llu sent", cmd,
+          r.substr(0, r.find('\r')).c_str(), (unsigned long long)sent));
+}
+
+/** @p cmd was passed on: a frame of its service went to @p txId (what the
+ *  simulator's engine computer answers - most of these it refuses with 11,
+ *  as one that does not offer them would - is the computer's business). */
+static void elmPassed(const char *cmd, uint8_t sid, uint32_t txId, const char *what) {
+    const double t0 = tNow();
+    const std::string r = elmCmd(cmd, 0.01);
+    const uint64_t sent = txCount([&](const twai_message_t &m) {
+        return m.identifier == txId && (m.data[0] & 0xF0) == 0 && m.data[1] == sid; }, t0);
+    check(sent >= 1, what,
+          fmt("%s -> %s, %llu sent", cmd, r.substr(0, r.find('\r')).c_str(), (unsigned long long)sent));
+}
+
+/**
+ * What an app may ask through the bridge (elmGate, 2026-12-04). The PR held
+ * back only a clear of the codes, and only with the speed known above 2 km/h:
+ * any app within Bluetooth range could reset a computer, open its security,
+ * write to it, run its routines, switch its outputs or silence it while the
+ * car was driven, or start reprogramming it. Now reads pass at any speed, what
+ * changes a computer waits for the car standing (speed heard within 3 s, at
+ * most 2 km/h - unknown is not standing), and what reprograms one never passes.
+ */
+static void scElmServiceGate() {
+    ecu.ecmStored = {0x0420};
+    sim::speedOverride = [](double) { return 45.0; };
+    storedConfig(R"({"elm_on":true,"start_delay_s":0,"dtc_poll_s":0})");
+    boot();
+    elmSimConnect(true);
+    runUntil(2.0);
+    check(taskStarted("elm327"), "switched on, its task runs");
+    publishMetric(METRIC_ID_SPEED, 45.0f, SRC_RAW);
+    elmCmd("ATZ\r");
+    elmCmd("ATE0\r");
+    elmCmd("ATSH 7E0\r");
+
+    elmRefused("1101\r",       "7F 11 22", 0x7E0, "moving: an ECU reset is refused");
+    elmRefused("2701\r",       "7F 27 22", 0x7E0, "moving: security access is refused");
+    elmRefused("2EF19041\r",   "7F 2E 22", 0x7E0, "moving: a write is refused");
+    elmRefused("2F100003FF\r", "7F 2F 22", 0x7E0, "moving: an output by identifier is refused");
+    elmRefused("300107FF\r",   "7F 30 22", 0x7E0, "moving: an output switched (KWP 30 xx 07) is refused");
+    elmRefused("31010203\r",   "7F 31 22", 0x7E0, "moving: a routine is refused");
+    elmRefused("280301\r",     "7F 28 22", 0x7E0, "moving: communication control is refused");
+    elmRefused("8502\r",       "7F 85 22", 0x7E0, "moving: DTC setting control is refused");
+    elmRefused("B800006101\r", "7F B8 22", 0x7E0, "moving: an SSM2 memory write is refused");
+    elmRefused("14FFFFFF\r",   "7F 14 22", 0x7E0, "moving: a UDS clear is refused");
+    elmRefused("04\r",         "7F 04 22", 0x7E0, "moving: an OBD-II clear is refused");
+    check(!ecu.ecmStored.empty(), "the code is still there");
+    elmPassed("300101\r", 0x30, 0x7E0, "moving: reading an output's state (30 xx 01) passes");
+    elmPassed("1003\r",   0x10, 0x7E0, "moving: an extended diagnostic session passes");
+    elmPassed("22F190\r", 0x22, 0x7E0, "moving: a read by identifier passes");
+
+    sim::speedOverride = [](double) { return 0.0; };
+    publishMetric(METRIC_ID_SPEED, 0.0f, SRC_RAW);
+    runUntil(tNow() + 1.0);
+    publishMetric(METRIC_ID_SPEED, 0.0f, SRC_RAW);
+    elmRefused("1002\r",           "7F 10 11", 0x7E0, "standing: a programming session never passes");
+    elmRefused("1085\r",           "7F 10 11", 0x7E0, "nor KWP's");
+    elmRefused("3400000000000100\r", "7F 34 11", 0x7E0, "nor a download");
+    elmRefused("3D14000000010000\r", "7F 3D 11", 0x7E0, "nor a write to memory by address");
+    elmPassed("1101\r", 0x11, 0x7E0, "standing: an ECU reset passes");
+    elmPassed("2701\r", 0x27, 0x7E0, "standing: security access passes");
+    publishMetric(METRIC_ID_SPEED, 0.0f, SRC_RAW);
+    const std::string clr = elmCmd("04\r");
+    check(clr.find("44") != std::string::npos && ecu.ecmStored.empty(), "standing: the clear passes and clears",
+          clr.substr(0, clr.find('\r')));
+
+    // No speed heard for 3 s (both engines quiet): not standing.
+    ecu.obdEnabled = false;
+    ecu.ssmEnabled = false;
+    runUntil(tNow() + 4.0);
+    elmRefused("1101\r", "7F 11 22", 0x7E0, "speed not heard for 3 s: an ECU reset is refused");
+    ElmStatus es; elmGetStatus(es);
+    check(es.refused >= 16, "each refusal counted (the portal's Home line)", fmt("%u", (unsigned)es.refused));
+    check(simBugs() == 0, "no misuse of the driver", fmt("%d", simBugs()));
+}
+
+/**
+ * An exchange the bridge sends waits the longer of the app's ATST and the
+ * master's P2CAN (obd_p2can), as obdAsk() does: the bus is freed when the wait
+ * ends, and an answer after it used to arrive inside the next request's wait.
+ * A transmission computer answering in 120 ms, an app asking ATST 0A (40 ms),
+ * obd_p2can 150: answered, and nothing of the master's goes out meanwhile.
+ * With obd_p2can 0 the app's 40 ms are all it waits, as before: NO DATA.
+ */
+static void scElmWaitFloor() {
+    ecu.tcmUdsOnly   = true;
+    ecu.tcmLatencyUs = 120000;
+    storedConfig(R"({"elm_on":true,"start_delay_s":0,"dtc_poll_s":0,"obd_p2can":150})");
+    boot();
+    elmSimConnect(true);
+    runUntil(2.0);
+    elmCmd("ATZ\r");
+    elmCmd("ATE0\r");
+    elmCmd("ATS0\r");
+    check(elmCmd("ATST0A\r").find("OK") != std::string::npos, "the app asks for a 40 ms wait (ATST 0A)");
+    elmCmd("ATSH7E1\r");
+    const double t0 = tNow();
+    const std::string r = elmCmd("221017\r");
+    check(r.find("621017") != std::string::npos, "the 120 ms answer is waited for (P2CAN 150 over ATST's 40)",
+          r.substr(0, r.find('\r')));
+    double tReq = -1;
+    for (const auto &x : sim::transmitted)
+        if (tOf(x.tUs) >= t0 && x.msg.identifier == 0x7E1 && x.msg.data[1] == 0x22) { tReq = tOf(x.tUs); break; }
+    check(tReq >= 0, "the request went out");
+    const uint64_t inside = txCount([](const twai_message_t &) { return true; }, tReq + 1e-6, tReq + 0.118);
+    check(inside == 0, "and nothing else of the master's before its answer",
+          fmt("%llu frames", (unsigned long long)inside));
+
+    portalPost(R"({"obd_p2can":0})");
+    runUntil(tNow() + 2.5);                    // the cached answer ages out
+    const std::string r0 = elmCmd("221017\r");
+    check(r0.find("NO DATA") != std::string::npos, "with obd_p2can 0, ATST's 40 ms alone: NO DATA",
+          r0.substr(0, r0.find('\r')));
     commonChecks();
 }
 
@@ -7165,6 +7342,9 @@ static const Scenario SCENARIOS[] = {
     {"elm_passthrough_coalesce", scElmPassthroughCoalesce, 0},
     {"elm_safety_gates", scElmSafetyGates, 0},
     {"elm_app_quirks_and_ssm", scElmAppQuirksAndSsm, 0},
+    {"elm_off_by_default", scElmOffByDefault, 0},
+    {"elm_service_gate", scElmServiceGate, 0},
+    {"elm_wait_floor", scElmWaitFloor, 0},
 };
 
 static const Scenario *s_sc = nullptr;

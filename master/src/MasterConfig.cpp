@@ -3,6 +3,7 @@
  * @brief LittleFS-backed runtime configuration.
  */
 #include "MasterConfig.h"
+#include "JsonFile.h"
 #include "Mem.h"
 #include "MasterTelemetry.h"
 
@@ -231,7 +232,7 @@ void MasterConfig::loadDefaults() {
     logOn = false; logHz = 10; logMaxKb = 8000;
     defaultLogIds(logIds);
     bbOn = true; bbEvents = 3;
-    elmOn = true;
+    elmOn = false;
     strlcpy(elmName, "OBDII", sizeof(elmName));
     elmFastMs = 100; elmSlowMs = 1000;
 
@@ -301,7 +302,8 @@ void MasterConfig::begin() {
     }
 
     JsonDocument doc(jsonAlloc ? jsonAlloc : memJson());   // PSRAM when there is some (Mem.h)
-    const DeserializationError err = deserializeJson(doc, f);
+    JsonFileReader rd(f);
+    const DeserializationError err = deserializeJson(doc, rd);
     f.close();
     if (err) {
         // Corrupt blob: keep the defaults rather than refusing to boot. A
@@ -469,7 +471,8 @@ bool MasterConfig::applyFile(const char *path, char *why, size_t whyLen) {
             return false;
         }
         JsonDocument doc(jsonAlloc ? jsonAlloc : memJson());
-        const DeserializationError e = deserializeJson(doc, f);
+        JsonFileReader rd(f);
+        const DeserializationError e = deserializeJson(doc, rd);
         f.close();
         if (e || !fromJson(doc.as<JsonVariantConst>(), true)) {
             if (e == DeserializationError::NoMemory)
@@ -527,7 +530,13 @@ bool MasterConfig::saveLocked() {
         return false;
     }
     const size_t expected = measureJson(doc);
-    const size_t written  = serializeJson(doc, f);
+    size_t written;
+    {
+        JsonFileWriter w(f);         // a block at a time, not a call a byte
+        serializeJson(doc, w);
+        w.flush();
+        written = w.written();
+    }
     f.close();
     if (!written || written != expected) {
         // A short write (flash full) must never replace a good file: the
@@ -847,9 +856,18 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
     bbEvents   = (uint8_t)jint(v["bb_events"], bbEvents, 0, 7);
     elmOn      = v["elm_on"] | elmOn;
     if (v["elm_name"].is<const char *>()) {
+        // 1-15 printable ASCII characters, or the name stays as it was: a longer
+        // one used to be cut to 15 - not the name typed - and a phone app
+        // looks for the name it was given.
         const char *nm = v["elm_name"].as<const char *>();
         while (*nm == ' ') nm++;
-        if (*nm) strlcpy(elmName, nm, sizeof(elmName));
+        const size_t n = strlen(nm);
+        bool printable = n > 0 && n < sizeof(elmName);
+        for (size_t i = 0; printable && i < n; i++)
+            printable = (unsigned char)nm[i] >= 0x20 && (unsigned char)nm[i] < 0x7F;
+        if (printable) strlcpy(elmName, nm, sizeof(elmName));
+        else if (n)    log_w("config: Bluetooth name not taken - it needs 1-%u plain characters",
+                             (unsigned)(sizeof(elmName) - 1));
     }
     elmFastMs  = (uint16_t)jint(v["elm_fast_ms"], elmFastMs, 20, 5000);
     elmSlowMs  = (uint16_t)jint(v["elm_slow_ms"], elmSlowMs, 100, 30000);
