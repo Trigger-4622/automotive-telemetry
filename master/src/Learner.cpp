@@ -263,6 +263,16 @@ bool     s_exDirty = false;  /**< Changed since last written to the settings. */
 constexpr size_t MAX_OFF = 16;
 Dead     s_off[MAX_OFF]; uint16_t s_offMetric[MAX_OFF]; size_t s_noff = 0;
 Claim    s_claims[MAX_RT_SIGNALS]; size_t s_nClaims = 0;
+/** One bit per identifier (hashed) that has a claim: most fields' frames have
+ *  none, and fieldClaimedByOther() answers those without scanning the claims
+ *  (603 million instructions of the simulator's drive, 2026-12-04). */
+uint64_t s_claimIds = 0;
+inline uint64_t claimBit(uint32_t id) { return 1ULL << ((id * 0x9E3779B1u) >> 26); }
+inline void claimAdd(uint32_t id, uint64_t mask, uint16_t metric) {
+    if (s_nClaims >= MAX_RT_SIGNALS) return;
+    s_claims[s_nClaims++] = { id, mask, metric };
+    s_claimIds |= claimBit(id);
+}
 Evicted  s_dead[MAX_DEAD];   size_t s_ndead = 0, s_deadHead = 0;
 Watch    s_watch[MAX_WATCH]; size_t s_nWatch = 0;
 uint16_t s_learned[MAX_LEARNED]; volatile size_t s_nLearned = 0;
@@ -476,6 +486,25 @@ const CensusView *lookup(Census &cen, uint32_t id, uint8_t &ci) {
     return nullptr;
 }
 
+/**
+ * @brief lookup() for a loop over fields: fields of one frame sit next to each
+ *        other, so the row found for the field before serves the next one -
+ *        17.8 million lookups in the simulator's drive (callgrind, 2026-12-04),
+ *        most of them for the row just found.
+ */
+struct RowRun {
+    uint32_t id = 0;
+    uint8_t  ci = 0xFF;
+    const CensusView *e = nullptr;
+    inline const CensusView *of(Census &cen, uint32_t fid, uint8_t &fci) {
+        if (e && fid == id && fci == ci) return e;
+        e  = lookup(cen, fid, fci);              // may move fci to the row's new place
+        id = fid;
+        ci = fci;
+        return e;
+    }
+};
+
 /** @return true when this field must not be proposed for this value with
  *          slope @p k: rejected twice, or once with this same slope (2 %). */
 /** @brief The payload bits a field covers (bit 8 x byte + bit, as the census
@@ -483,7 +512,9 @@ const CensusView *lookup(Census &cen, uint32_t id, uint8_t &ci) {
 uint64_t fieldMask(uint8_t start, uint8_t len, bool be) {
     uint64_t m = 0;
     if (!be) {
-        for (uint8_t i = 0; i < len && start + i < 64; i++) m |= 1ULL << (start + i);
+        if (start >= 64 || !len) return 0;
+        const uint64_t run = len >= 64 ? ~0ULL : (1ULL << len) - 1;
+        return run << start;                     // bits past 63 fall off, as before
     } else {
         const unsigned msb = (start / 8) * 8 + (7 - start % 8);   // offset from the word's MSB
         for (unsigned i = 0; i < len && msb + i < 64; i++) {
@@ -507,10 +538,16 @@ uint64_t signalMask(const RtSignal &s) {
 /** @return true when any active or confirming signal for a DIFFERENT metric
  *          already claims overlapping bits of @p id. */
 bool fieldClaimedByOther(uint32_t id, uint8_t start, uint8_t len, bool be, uint16_t metric) {
-    const uint64_t mine = fieldMask(start, len, be);
-    for (size_t i = 0; i < s_nClaims; i++)
-        if (s_claims[i].id == id && s_claims[i].metric != metric && (s_claims[i].mask & mine))
-            return true;
+    // The field's bits only when another value's signal is on its frame at all
+    // (most calls: none is).
+    if (!(s_claimIds & claimBit(id))) return false;
+    uint64_t mine = 0;
+    bool have = false;
+    for (size_t i = 0; i < s_nClaims; i++) {
+        if (s_claims[i].id != id || s_claims[i].metric == metric) continue;
+        if (!have) { mine = fieldMask(start, len, be); have = true; }
+        if (s_claims[i].mask & mine) return true;
+    }
     return false;
 }
 
@@ -777,9 +814,10 @@ void sampleAnalog(size_t ai, float y, Census &cen) {
     float liveRpm = 0; uint32_t rpmAge = 0; uint8_t rpmSrc = 0;
     const bool highRpm = metricLookup(METRIC_ID_RPM, liveRpm, rpmAge, rpmSrc) &&
                          rpmAge < 2000 && liveRpm > 1000.0f;
+    RowRun run;
     for (size_t i = 0; i < s_nc; i++) {
         Cand &c = s_c[i];
-        const CensusView *e = lookup(cen, c.id, c.ci);
+        const CensusView *e = run.of(cen, c.id, c.ci);
         if (!e || e->ageMs > 5000 || e->ageMs > settled) {
             s_px[i * s_slotsA + ai] = NAN;
             continue;
@@ -841,9 +879,10 @@ void sampleBit(size_t bi, float y, Census &cen) {
     p.settled = same;
     uint8_t *vx = &s_pbx[bi * s_bBytes], *vv = &s_pbv[bi * s_bBytes];
     const uint32_t sinceFlip = millis() - r.lastMoveMs;      // as for values: a frame from
+    RowRun run;
     for (size_t i = 0; i < s_nb; i++) {                      // after the switch last flipped
         BitCand &b = s_b[i];
-        const CensusView *e = lookup(cen, b.id, b.ci);
+        const CensusView *e = run.of(cen, b.id, b.ci);
         const bool ok = e && e->ageMs <= 5000 && e->ageMs <= sinceFlip && b.bit / 8 < e->dlc;
         putBit(vv, i, ok);
         putBit(vx, i, ok && ((e->data[b.bit / 8] >> (b.bit % 8)) & 1));
@@ -1047,7 +1086,7 @@ bool propose(uint16_t metric, uint32_t id, uint8_t start, uint8_t len, bool be,
         }
     }
     Cfg.unlock();
-    if (added && s_nClaims < MAX_RT_SIGNALS) s_claims[s_nClaims++] = { id, mine, metric };
+    if (added) claimAdd(id, mine, metric);
     if (full && !s_tableFullLogged) {
         s_tableFullLogged = true;
         log_w("learner: the signal table is full (%u) - remove signals to learn more",
@@ -1065,6 +1104,7 @@ void syncWithSignals(uint16_t *pending, size_t &nPending) {
     bool changed = false;
     s_noff = 0;
     s_nClaims = 0;
+    s_claimIds = 0;
     for (size_t i = 0; i < Cfg.signals.size();) {
         const RtSignal &s = Cfg.signals[i];
         /*
@@ -1077,8 +1117,8 @@ void syncWithSignals(uint16_t *pending, size_t &nPending) {
             s_off[s_noff] = { s.canId, s.startBit, s.bitLength, s.bigEndian };
             s_offMetric[s_noff++] = s.metricId;
         }
-        if (learnable(s.canId, s.extended) && (s.publishes() || s.mode == SIG_AUTO) && s_nClaims < MAX_RT_SIGNALS)
-            s_claims[s_nClaims++] = { s.canId, signalMask(s), s.metricId };
+        if (learnable(s.canId, s.extended) && (s.publishes() || s.mode == SIG_AUTO))
+            claimAdd(s.canId, signalMask(s), s.metricId);
         if (s.publishes()) { if (nl < MAX_LEARNED) s_learned[nl++] = s.metricId; }
         else if (s.mode == SIG_AUTO && s.learned) { if (nPending < MAX_RT_SIGNALS) pending[nPending++] = s.metricId; }
         else if (s.mode == SIG_REJECTED && s.learned) {
@@ -1157,9 +1197,12 @@ void evaluate() {
             const Cand &c = s_c[i];
             const Acc &a = s_acc[i * s_slotsA + ai];
             double r2, k, cc;
+            // Every test here only filters: the cheap ones first, the scans
+            // of the exclusions and the claims for a field that would win.
             if (!fit(a, r2, k, cc)) continue;
-            if (excluded(c.id, c.start, c.len, c.be, r.metric, k)) continue;
-            if (fieldClaimedByOther(c.id, c.start, c.len, c.be, r.metric)) continue;
+            // A wider field wins only if it halves the residual: the high byte
+            // of a 16-bit value also fits well, but coarsely.
+            if (!(best < 0 || (1.0 - r2) < (1.0 - br2) * 0.5)) continue;
             if (c.zeroHighRpmMask & nonZeroHighRpmBit(r.metric)) continue;
             if (!isDiscreteMetric(r.metric) && c.nSeenRaw < MIN_DISTINCT_RAW) continue;
             /*
@@ -1171,9 +1214,9 @@ void evaluate() {
              * the field must be about as fine as the value (tooCoarse).
              */
             if (__builtin_popcount(a.levels) < 3 || fabs(k) > need || tooCoarse(k, need, r)) continue;
-            // A wider field wins only if it halves the residual: the high byte
-            // of a 16-bit value also fits well, but coarsely.
-            if (best < 0 || (1.0 - r2) < (1.0 - br2) * 0.5) { best = (int)i; br2 = r2; }
+            if (excluded(c.id, c.start, c.len, c.be, r.metric, k)) continue;
+            if (fieldClaimedByOther(c.id, c.start, c.len, c.be, r.metric)) continue;
+            best = (int)i; br2 = r2;
         }
         if (best >= 0) { r.best = best; r.bestFit = (float)br2; r.bestN = (uint16_t)s_acc[best * s_slotsA + ai].n; }
         r.state = st;
@@ -1222,9 +1265,10 @@ void evaluate() {
             // match.
             if ((uint16_t)(r.toggles - a.tog0) < 3) continue;
             const float p = phi(a);
+            if (!(fabsf(p) > bq)) continue;              // would not win: skip the scans
             if (excluded(s_b[i].id, s_b[i].bit, 1, false, r.metric, p < 0 ? -1.0 : 1.0)) continue;
             if (fieldClaimedByOther(s_b[i].id, s_b[i].bit, 1, false, r.metric)) continue;
-            if (fabsf(p) > bq) { bq = fabsf(p); best = (int)i; binv = p < 0; }
+            bq = fabsf(p); best = (int)i; binv = p < 0;
         }
         if (best >= 0) { r.best = best; r.bestFit = bq; r.bestN = s_bacc[best * s_slotsB + bi].n; }
         if (st == LS_SEARCHING && best >= 0 && bq >= Cfg.learnPhi) {
