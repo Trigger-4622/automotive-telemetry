@@ -1004,6 +1004,37 @@ static void obdIsoHandle(IsoNode &n, const std::vector<uint8_t> &req, bool funct
         nodeSend(n, {0x41, 0x00, d[0], d[1], d[2], d[3]}, at);
         return;
     }
+    if (svc == 0x01 && !tcm && !functional && req.size() >= 3 && req.size() <= 7) {
+        obdRequests++;
+        if (!ecu.obdMultiPid) { refuse(0x12); return; }
+        static int dropMulti = 0;
+        if (ecu.dropReplyEveryN && ++dropMulti % ecu.dropReplyEveryN == 0) return;
+        std::vector<uint8_t> r = {0x41};
+        for (size_t i = 1; i < req.size(); i++) {
+            const uint8_t pid = req[i];
+            uint8_t d[4];
+            if ((pid & 0x1F) == 0 && pid <= 0xC0) {
+                if (pid == 0 || has(ECM_PIDS, pid)) {
+                    bitmap(ECM_PIDS, pid, d);
+                    r.push_back(pid);
+                    r.insert(r.end(), d, d + 4);
+                }
+            } else if (has(ECM_PIDS, pid)) {
+                const int k = obdData(pid, d);
+                if (k > 0) {
+                    if (pid == 0x01 && ecu.ecmMilOn) d[0] = 0x81;
+                    r.push_back(pid);
+                    r.insert(r.end(), d, d + k);
+                }
+            }
+        }
+        if (r.size() == 1) {
+            if (ecu.obdNrcUnsupported) refuse(0x31);
+            return;
+        }
+        nodeSend(n, r, at);
+        return;
+    }
     if (tcm && !functional && (sim::others.bmLegacy || ecu.tcmUdsOnly)) {
         if (svc == 0x22 && req.size() == 3) {
             if (req[1] == 0x10 && req[2] == 0x17) {

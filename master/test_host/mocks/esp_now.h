@@ -4,7 +4,10 @@
 #include <cstdint>
 #include "esp_err.h"
 
+#ifndef WIFI_INTERFACE_T_DEFINED
+#define WIFI_INTERFACE_T_DEFINED
 typedef enum { WIFI_IF_STA = 0, WIFI_IF_AP = 1 } wifi_interface_t;
+#endif
 typedef struct {
     uint8_t peer_addr[6];
     uint8_t lmk[16];

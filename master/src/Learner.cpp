@@ -307,7 +307,7 @@ uint32_t s_swapped = 0;       /**< Fields swapped in so far (the portal's log). 
  */
 struct Pend { bool valid; bool yb; float yc; uint32_t band; bool settled; };
 Pend    *s_apend = nullptr, *s_bpend = nullptr;   /**< One per slot, as s_ar / s_br. */
-float   *s_px  = nullptr;   /**< [cand * s_slotsA + slot]: field, NAN = frame missing. */
+float   *s_px  = nullptr;   /**< [slot * s_maxC + cand]: field, NAN = frame missing. */
 uint8_t *s_pbx = nullptr;   /**< [slot * s_bBytes + bit/8]: bit value held.       */
 uint8_t *s_pbv = nullptr;   /**< ...and whether it was there to hold.             */
 size_t   s_bBytes = 0;
@@ -330,8 +330,7 @@ int findSlot(Ref *arr, size_t n, uint16_t m) {
 /**
  * @brief Give a value a slot, recycling one that is learned, hopeless or
  *        quiet - or, for a value that is moving, one whose own value has
- *        not moved for STILL_MS. Its column of sums is cleared for the
- *        newcomer.
+ *        not moved for STILL_MS. Its row of sums is cleared for the newcomer.
  */
 int allocSlot(bool bit, uint16_t m, bool moving) {
     Ref *arr = bit ? s_br : s_ar;
@@ -357,8 +356,13 @@ int allocSlot(bool bit, uint16_t m, bool moving) {
     arr[victim].best = -1;
     arr[victim].allocMs = arr[victim].lastMoveMs = now;
     (bit ? s_bpend : s_apend)[victim].valid = false;      // the old value's sample
-    if (bit) for (size_t i = 0; i < s_nb; i++) memset(&s_bacc[i * s_slotsB + victim], 0, sizeof(BitAcc));
-    else     for (size_t i = 0; i < s_nc; i++) memset(&s_acc[i * s_slotsA + victim], 0, sizeof(Acc));
+    if (bit) {
+        memset(&s_bacc[(size_t)victim * s_maxB], 0, sizeof(BitAcc) * s_nb);
+    } else {
+        memset(&s_acc[(size_t)victim * s_maxC], 0, sizeof(Acc) * s_nc);
+        float *px = &s_px[(size_t)victim * s_maxC];
+        for (size_t i = 0; i < s_nc; i++) px[i] = NAN;
+    }
     return victim;
 }
 
@@ -673,8 +677,10 @@ void addCand(const CensusView &e, uint8_t ci, uint8_t start, uint8_t len, bool b
         return;
     }
     initCand(s_c[s_nc], e.id, start, len, be, ci, masterExtract(e.data, e.dlc, start, len, be), millis());
-    memset(&s_acc[s_nc * s_slotsA], 0, sizeof(Acc) * s_slotsA);
-    for (size_t ai = 0; ai < s_slotsA; ai++) s_px[s_nc * s_slotsA + ai] = NAN;  // nothing held yet
+    for (size_t ai = 0; ai < s_slotsA; ai++) {
+        s_acc[ai * s_maxC + s_nc] = Acc{};
+        s_px[ai * s_maxC + s_nc]  = NAN;  // nothing held yet
+    }
     s_nc++;
 }
 
@@ -684,8 +690,10 @@ void addBit(const CensusView &e, uint8_t ci, uint8_t bit) {
         if (s_b[i].id == e.id && s_b[i].bit == bit) return;
     if (s_nb >= s_maxB) return;
     s_b[s_nb] = { e.id, bit, ci };
-    memset(&s_bacc[s_nb * s_slotsB], 0, sizeof(BitAcc) * s_slotsB);
-    for (size_t bi = 0; bi < s_slotsB; bi++) putBit(&s_pbv[bi * s_bBytes], s_nb, false);
+    for (size_t bi = 0; bi < s_slotsB; bi++) {
+        s_bacc[bi * s_maxB + s_nb] = BitAcc{};
+        putBit(&s_pbv[bi * s_bBytes], s_nb, false);
+    }
     s_nb++;
 }
 
@@ -756,13 +764,17 @@ void trackSwing(Ref &r, float y) {
     if (r.swings != swings) r.lastMoveMs = millis();
 }
 
-/** @brief Count the held analog sample of slot @p ai into its sums. */
+/** @brief Count the held analog sample of slot @p ai into its sums.
+ *         Slot-major layout (`[ai * s_maxC + i]`) walks PSRAM sequentially
+ *         instead of jumping 4.8 KB per step across 32-byte cache lines. */
 void commitAnalog(size_t ai) {
     const Pend &p = s_apend[ai];
+    const float *px = &s_px[ai * s_maxC];
+    Acc *acc = &s_acc[ai * s_maxC];
     for (size_t i = 0; i < s_nc; i++) {
-        const float x = s_px[i * s_slotsA + ai];
+        const float x = px[i];
         if (isnan(x)) continue;                       // frame was not there
-        Acc &a = s_acc[i * s_slotsA + ai];
+        Acc &a = acc[i];
         a.n += 1;
         const float dx = x - a.mx, dy = p.yc - a.my;
         a.mx += dx / a.n;
@@ -817,12 +829,15 @@ void sampleAnalog(size_t ai, float y, Census &cen) {
     float liveRpm = 0; uint32_t rpmAge = 0; uint8_t rpmSrc = 0;
     const bool highRpm = metricLookup(METRIC_ID_RPM, liveRpm, rpmAge, rpmSrc) &&
                          rpmAge < 2000 && liveRpm > 1000.0f;
+    const uint8_t zbit = nonZeroHighRpmBit(r.metric);
+    const bool checkZeroRpm = zbit && highRpm && y > max(2.0f, need * Cfg.learnSteady * 2.0f);
+    float *px = &s_px[ai * s_maxC];
     RowRun run;
     for (size_t i = 0; i < s_nc; i++) {
         Cand &c = s_c[i];
         const CensusView *e = run.of(cen, c.id, c.ci);
         if (!e || e->ageMs > 5000 || e->ageMs > settled) {
-            s_px[i * s_slotsA + ai] = NAN;
+            px[i] = NAN;
             continue;
         }
         const uint64_t raw64 = masterExtract(e->data, e->dlc, c.start, c.len, c.be);
@@ -833,11 +848,9 @@ void sampleAnalog(size_t ai, float y, Census &cen) {
                 if (c.seenRaw[k] == raw16) { seen = true; break; }
             if (!seen) c.seenRaw[c.nSeenRaw++] = raw16;
         }
-        const uint8_t zbit = nonZeroHighRpmBit(r.metric);
-        if (zbit && raw64 == 0 && highRpm &&
-            y > max(2.0f, need * Cfg.learnSteady * 2.0f))
+        if (checkZeroRpm && raw64 == 0)
             c.zeroHighRpmMask |= zbit;
-        s_px[i * s_slotsA + ai] = (float)raw64 - c.x0;
+        px[i] = (float)raw64 - c.x0;
     }
 }
 
@@ -845,10 +858,11 @@ void sampleAnalog(size_t ai, float y, Census &cen) {
 void commitBits(size_t bi, bool yb) {
     const Ref &r = s_br[bi];
     const uint8_t *vx = &s_pbx[bi * s_bBytes], *vv = &s_pbv[bi * s_bBytes];
+    BitAcc *bacc = &s_bacc[bi * s_maxB];
     for (size_t i = 0; i < s_nb; i++) {
         if (!getBit(vv, i)) continue;
         const bool xb = getBit(vx, i);
-        BitAcc &a = s_bacc[i * s_slotsB + bi];
+        BitAcc &a = bacc[i];
         if (a.n == 0) a.tog0 = r.toggles;
         a.n++; if (xb == yb) a.agree++; if (yb) a.ones++; if (xb) a.xones++;
         if (a.n >= 60000) { a.n /= 2; a.agree /= 2; a.ones /= 2; a.xones /= 2; }
@@ -951,7 +965,7 @@ void evict() {
         bool tested = false, promising = false;
         for (size_t ai = 0; ai < s_slotsA; ai++) {
             if (!moved(s_ar[ai])) continue;
-            const Acc &a = s_acc[i * s_slotsA + ai];
+            const Acc &a = s_acc[ai * s_maxC + i];
             if (a.n < 150) { promising = true; continue; }
             tested = true;
             double r2, k, cc;
@@ -962,8 +976,10 @@ void evict() {
             const size_t last = --s_nc;
             if (i != last) {
                 s_c[i] = s_c[last];
-                memcpy(&s_acc[i * s_slotsA], &s_acc[last * s_slotsA], sizeof(Acc) * s_slotsA);
-                memcpy(&s_px[i * s_slotsA], &s_px[last * s_slotsA], sizeof(float) * s_slotsA);
+                for (size_t ai = 0; ai < s_slotsA; ai++) {
+                    s_acc[ai * s_maxC + i] = s_acc[ai * s_maxC + last];
+                    s_px[ai * s_maxC + i]  = s_px[ai * s_maxC + last];
+                }
             }
             continue;
         }
@@ -973,7 +989,7 @@ void evict() {
         bool tested = false, promising = false;
         for (size_t bi = 0; bi < s_slotsB; bi++) {
             if (!s_br[bi].metric || s_br[bi].toggles < 3) continue;
-            const BitAcc &a = s_bacc[i * s_slotsB + bi];
+            const BitAcc &a = s_bacc[bi * s_maxB + i];
             if (a.n < 150) { promising = true; continue; }
             tested = true;
             if (fabsf(phi(a)) >= 0.3f) promising = true;
@@ -983,8 +999,8 @@ void evict() {
             const size_t last = --s_nb;
             if (i != last) {
                 s_b[i] = s_b[last];
-                memcpy(&s_bacc[i * s_slotsB], &s_bacc[last * s_slotsB], sizeof(BitAcc) * s_slotsB);
                 for (size_t bi = 0; bi < s_slotsB; bi++) {
+                    s_bacc[bi * s_maxB + i] = s_bacc[bi * s_maxB + last];
                     uint8_t *vx = &s_pbx[bi * s_bBytes], *vv = &s_pbv[bi * s_bBytes];
                     putBit(vx, i, getBit(vx, last));
                     putBit(vv, i, getBit(vv, last));
@@ -1032,7 +1048,7 @@ void swapIn(Census &cen) {
                     now - r.lastMs > 15000) continue;
                 if (r.best == (int16_t)i) { keep = true; break; }   // a value's best field
                 if (!moved(r)) continue;
-                const Acc &a = s_acc[i * s_slotsA + ai];
+                const Acc &a = s_acc[ai * s_maxC + i];
                 if (a.n < SWAP_MIN_N) { keep = true; break; }        // not judged on it yet
                 judged = true;
                 double r2, k, cc;
@@ -1049,8 +1065,10 @@ void swapIn(Census &cen) {
             log_i("learner: fields that started moving late take turns with ones that match nothing");
         initCand(s_c[victim], f.id, f.start, f.len, f.be, s_want[w].ci,
                  masterExtract(e->data, e->dlc, f.start, f.len, f.be), now);
-        memset(&s_acc[victim * s_slotsA], 0, sizeof(Acc) * s_slotsA);
-        for (size_t ai = 0; ai < s_slotsA; ai++) s_px[victim * s_slotsA + ai] = NAN;
+        for (size_t ai = 0; ai < s_slotsA; ai++) {
+            s_acc[ai * s_maxC + (size_t)victim] = Acc{};
+            s_px[ai * s_maxC + (size_t)victim]  = NAN;
+        }
         s_swapped++;
     }
     s_nWant = 0;
@@ -1196,9 +1214,12 @@ void evaluate() {
 
         double br2 = 0; int best = -1;
         const float need = needFor(r.metric, r.ymin, r.ymax);
+        const uint8_t zbit = nonZeroHighRpmBit(r.metric);
+        const bool disc = isDiscreteMetric(r.metric);
+        const Acc *acc = &s_acc[ai * s_maxC];
         for (size_t i = 0; i < s_nc; i++) {
             const Cand &c = s_c[i];
-            const Acc &a = s_acc[i * s_slotsA + ai];
+            const Acc &a = acc[i];
             double r2, k, cc;
             // Every test here only filters: the cheap ones first, the scans
             // of the exclusions and the claims for a field that would win.
@@ -1206,8 +1227,8 @@ void evaluate() {
             // A wider field wins only if it halves the residual: the high byte
             // of a 16-bit value also fits well, but coarsely.
             if (!(best < 0 || (1.0 - r2) < (1.0 - br2) * 0.5)) continue;
-            if (c.zeroHighRpmMask & nonZeroHighRpmBit(r.metric)) continue;
-            if (!isDiscreteMetric(r.metric) && c.nSeenRaw < MIN_DISTINCT_RAW) continue;
+            if (c.zeroHighRpmMask & zbit) continue;
+            if (!disc && c.nSeenRaw < MIN_DISTINCT_RAW) continue;
             /*
              * Guards against a coincidence. The pair must have seen the
              * value at three levels at least - through two, any field that
@@ -1221,7 +1242,7 @@ void evaluate() {
             if (fieldClaimedByOther(c.id, c.start, c.len, c.be, r.metric)) continue;
             best = (int)i; br2 = r2;
         }
-        if (best >= 0) { r.best = best; r.bestFit = (float)br2; r.bestN = (uint16_t)s_acc[best * s_slotsA + ai].n; }
+        if (best >= 0) { r.best = best; r.bestFit = (float)br2; r.bestN = (uint16_t)acc[best].n; }
         r.state = st;
     }
 
@@ -1232,7 +1253,7 @@ void evaluate() {
             if (aliasDefers(ai, now)) continue;
             const Cand &c = s_c[r.best];
             double br2, bk, bcc;
-            fit(s_acc[r.best * s_slotsA + ai], br2, bk, bcc);
+            fit(s_acc[ai * s_maxC + (size_t)r.best], br2, bk, bcc);
             const float need = needFor(r.metric, r.ymin, r.ymax);
             const float range = r.ymax - r.ymin;
             if (propose(r.metric, c.id, c.start, c.len, c.be, (float)bk,
@@ -1260,8 +1281,9 @@ void evaluate() {
         else                                            st = LS_SEARCHING;
 
         int best = -1; float bq = 0; bool binv = false;
+        const BitAcc *bacc = &s_bacc[bi * s_maxB];
         for (size_t i = 0; i < s_nb; i++) {
-            const BitAcc &a = s_bacc[i * s_slotsB + bi];
+            const BitAcc &a = bacc[i];
             if (a.n < Cfg.learnMinN || a.ones < 8 || a.n - a.ones < 8) continue;
             // The switch must have flipped three times while this bit was
             // watched: one flip that a status bit happened to share is not a
@@ -1273,7 +1295,7 @@ void evaluate() {
             if (fieldClaimedByOther(s_b[i].id, s_b[i].bit, 1, false, r.metric)) continue;
             bq = fabsf(p); best = (int)i; binv = p < 0;
         }
-        if (best >= 0) { r.best = best; r.bestFit = bq; r.bestN = s_bacc[best * s_slotsB + bi].n; }
+        if (best >= 0) { r.best = best; r.bestFit = bq; r.bestN = bacc[best].n; }
         if (st == LS_SEARCHING && best >= 0 && bq >= Cfg.learnPhi) {
             const BitCand &b = s_b[best];
             if (propose(r.metric, b.id, b.bit, 1, false, binv ? -1.0f : 1.0f, binv ? 1.0f : 0.0f,
@@ -1320,8 +1342,9 @@ void doAccept(uint16_t m) {
     if (slot < 0) { log_w("learner: 0x%04X has no learning data to accept", m); return; }
     if (bit) {
         int best = -1; float bq = 0; bool inv = false;
+        const BitAcc *bacc = &s_bacc[(size_t)slot * s_maxB];
         for (size_t i = 0; i < s_nb; i++) {
-            const BitAcc &a = s_bacc[i * s_slotsB + slot];
+            const BitAcc &a = bacc[i];
             if (a.n < 10 || !a.ones || a.ones == a.n) continue;
             const float p = phi(a);
             // Not a bit the user or the verifier has turned down for this switch.
@@ -1339,10 +1362,11 @@ void doAccept(uint16_t m) {
     const Ref &r = s_ar[slot];
     const float range = r.ymax - r.ymin, need = needFor(m, r.ymin, r.ymax);
     double bk = 0, bcc = 0, br2 = 0; int best = -1;
+    const Acc *acc = &s_acc[(size_t)slot * s_maxC];
     for (size_t i = 0; i < s_nc; i++) {
         const Cand &c = s_c[i];
         double r2, k, cc;
-        if (!fit(s_acc[i * s_slotsA + slot], r2, k, cc, 10)) continue;   // the user decides: 10 is enough
+        if (!fit(acc[i], r2, k, cc, 10)) continue;   // the user decides: 10 is enough
         if (excluded(c.id, c.start, c.len, c.be, m, k)) continue;
         if (fieldClaimedByOther(c.id, c.start, c.len, c.be, m)) continue;
         if (c.zeroHighRpmMask & nonZeroHighRpmBit(m)) continue;

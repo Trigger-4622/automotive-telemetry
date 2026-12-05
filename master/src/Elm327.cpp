@@ -32,6 +32,7 @@
 #include <BLEUtils.h>
 #include <esp_bt.h>
 #include <esp_bt_main.h>
+#include <esp_coexist.h>
 #include <esp_wifi.h>
 #endif
 
@@ -90,10 +91,14 @@ static volatile uint16_t  s_peerMtu     = 23;
 static volatile uint8_t   s_lastProfile = 0;   // 1 = FFF0, 2 = FFE0
 
 class ElmServerCb : public BLEServerCallbacks {
-    void onConnect(BLEServer *, esp_ble_gatts_cb_param_t *param) override {
+    void onConnect(BLEServer *srv, esp_ble_gatts_cb_param_t *param) override {
         s_peerMtu = 23;
         s_bleConn = true;
-        (void)param;
+        if (srv && param) {
+            // Request fast 7.5-15 ms BLE connection interval (0x06..0x0C * 1.25 ms),
+            // 0 slave latency, 4.0 s supervision timeout for ~10 ms app round-trips.
+            srv->updateConnParams(param->connect.remote_bda, 0x06, 0x0C, 0, 400);
+        }
     }
     void onDisconnect(BLEServer *) override {
         s_bleConn = false;
@@ -124,8 +129,9 @@ static ElmWriteCb  s_wrFfe1(2);
 extern "C" bool elmBleStart(const char *name) {
     if (s_bleInited) return true;
     // ESP32-S3 shares one 2.4 GHz radio between Wi-Fi/ESP-NOW and BLE: software
-    // coexistence requires modem power-save on Wi-Fi.
+    // coexistence requires modem power-save on Wi-Fi, balanced so neither starves.
     esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+    esp_coex_preference_set(ESP_COEX_PREFER_BALANCE);
     esp_bt_controller_mem_release(ESP_BT_MODE_CLASSIC_BT);
 
     const uint32_t heapBefore = ESP.getFreeHeap();
@@ -176,7 +182,7 @@ extern "C" bool elmBleStart(const char *name) {
     adv->addServiceUUID(UUID_SVC_FFE0);
     adv->setScanResponse(true);
     adv->setMinPreferred(0x06);
-    adv->setMaxPreferred(0x12);
+    adv->setMaxPreferred(0x0C);
     BLEDevice::startAdvertising();
     s_bleInited = true;
     log_i("ELM327 BLE: advertising as '%s' (services FFF0 + FFE0; Bluetooth took %u KB, %u KB left)",
@@ -217,13 +223,14 @@ extern "C" void elmBleSend(const uint8_t *data, size_t len) {
     }
 }
 
-/* The HC-05's UART: UART1 (UART0 is the serial log). The receive buffer holds
- * an app's longest line many times over; the transmit side blocks until the
- * FIFO takes the bytes, which at 9600 baud is about 1 ms a byte. */
+/* The HC-05's UART: UART1 (UART0 is the serial log). Both RX and TX rings are
+ * sized for full multi-frame replies so elmTask never stalls waiting on the
+ * 128-byte hardware FIFO at 9600-38400 baud. */
 static HardwareSerial s_uart(1);
 
 extern "C" bool elmSerialStart(int rxPin, int txPin, uint32_t baud) {
     s_uart.setRxBufferSize(1024);
+    s_uart.setTxBufferSize(2048);
     s_uart.begin(baud, SERIAL_8N1, rxPin, txPin);
     log_i("ELM327 HC-05: UART1 at %u baud, RX GPIO %d (its TXD), TX GPIO %d (its RXD)",
           (unsigned)baud, rxPin, txPin);
@@ -1749,16 +1756,15 @@ void elmFeedBytes(const char *data, size_t len) {
     if (s_rxSem) xSemaphoreGive(s_rxSem);
 }
 
-static bool popRxChar(char &c) {
-    bool got = false;
+static size_t popRxBytes(char *dst, size_t maxLen) {
+    size_t n = 0;
     portENTER_CRITICAL(&s_rxMux);
-    if (s_rxTail != s_rxHead) {
-        c = s_m->rxRing[s_rxTail];
+    while (n < maxLen && s_rxTail != s_rxHead) {
+        dst[n++] = s_m->rxRing[s_rxTail];
         s_rxTail = (s_rxTail + 1) % RX_RING_CAP;
-        got = true;
     }
     portEXIT_CRITICAL(&s_rxMux);
-    return got;
+    return n;
 }
 
 /** One line of the app's input, as an ELM327 assembles it. */
@@ -1934,13 +1940,14 @@ static void elmTask(void *) {
             for (size_t i = 0; i < n; i++) in.byte((char)b[i]);
         }
     }
+    char chunk[64];
     for (;;) {
-        char c = 0;
-        if (!popRxChar(c)) {
+        const size_t n = popRxBytes(chunk, sizeof chunk);
+        if (!n) {
             xSemaphoreTake(s_rxSem, pdMS_TO_TICKS(200));
             continue;
         }
-        in.byte(c);
+        for (size_t i = 0; i < n; i++) in.byte(chunk[i]);
     }
 }
 

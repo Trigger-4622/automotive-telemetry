@@ -342,12 +342,17 @@ static bool metricRawPlausible(uint16_t id, float v) {
     }
 }
 
-void publishMetric(uint16_t id, float value, uint8_t source) {
+static SemaphoreHandle_t s_bcastWake = nullptr;
+static inline bool isStateMetric(uint16_t id) {
+    return (id & 0xFF00) == 0x1200 || (id & 0xFF00) == 0x2100 || id == METRIC_ID_GEAR_LEVER;
+}
+
+static void publishMetricAt(uint16_t id, float value, uint8_t source, uint32_t now) {
     // A NaN would also defeat the broadcaster's change test (NaN != NaN) and
     // go out every burst.
     if (!isfinite(value)) return;
     if (source == SRC_RAW && !metricRawPlausible(id, value)) return;
-    const uint32_t now = millis();
+    bool wakeBcast = false;
     portENTER_CRITICAL(&s_metricMux);
     MasterMetric *slot = findSlot(id);
     if (!slot)
@@ -369,12 +374,14 @@ void publishMetric(uint16_t id, float value, uint8_t source) {
         const bool blocked = slot->source > source &&
                              now - slot->lastUpdateMs < Cfg.sourceHoldMs;
         if (!blocked) {
+            wakeBcast          = isStateMetric(id) && (!slot->everSent || slot->value != value);
             slot->value        = value;
             slot->source       = source;
             slot->lastUpdateMs = now;
         }
     }
     portEXIT_CRITICAL(&s_metricMux);
+    if (wakeBcast && s_bcastWake) xSemaphoreGive(s_bcastWake);
     // Store full: say so once, rather than a value that silently never shows.
     static volatile bool s_storeFullTold = false;
     if (!slot && !s_storeFullTold) {
@@ -385,6 +392,10 @@ void publishMetric(uint16_t id, float value, uint8_t source) {
     // Every requested value is a reference the learner can match the bus
     // against - that is how requests teach the master to stop requesting.
     if (source == SRC_OBD || source == SRC_SSM) learnerOnRef(id, value);
+}
+
+void publishMetric(uint16_t id, float value, uint8_t source) {
+    publishMetricAt(id, value, source, millis());
 }
 
 bool metricLookup(uint16_t id, float &value, uint32_t &ageMs, uint8_t &source) {
@@ -912,12 +923,38 @@ static void missAccount(CanIdCount &c, uint32_t nowUs, bool silent) {
     if (++c.irregular * 4 > c.regular) relearn();
 }
 
+/** Open-addressed index: CAN ID -> census row + 1 (0 = empty, <= 128 in 256). */
+static uint8_t s_censusIndex[256] = {};
+static inline uint8_t censusHash(uint32_t id, bool extd) {
+    const uint32_t k = id ^ (extd ? 0x80000000u : 0u);
+    return (uint8_t)(((k ^ (k >> 11)) * 0x9E3779B1u) >> 24);
+}
+static inline int censusFind(uint32_t id, bool extd) {
+    uint8_t h = censusHash(id, extd);
+    for (size_t n = 0; n < sizeof(s_censusIndex); n++, h++) {
+        const uint8_t e = s_censusIndex[h];
+        if (!e) return -1;
+        const uint8_t row = (uint8_t)(e - 1);
+        if (row < s_censusUsed) {
+            const CanIdCount &c = censusAt(row);
+            if (c.id == id && c.extd == extd) return row;
+        }
+    }
+    return -1;
+}
+static inline void censusIndexRow(uint32_t id, bool extd, uint8_t row) {
+    uint8_t h = censusHash(id, extd);
+    for (size_t n = 0; n < sizeof(s_censusIndex); n++, h++)
+        if (!s_censusIndex[h]) { s_censusIndex[h] = (uint8_t)(row + 1); return; }
+}
+
 /** @brief Carry out a census reset asked for by the portal (RX task only). */
 static void censusServiceReset() {
     if (!s_censusResetReq) return;
     s_censusResetReq = false;
     s_censusUsed = 0;
     s_censusFull = false;
+    memset(s_censusIndex, 0, sizeof(s_censusIndex));
     memset(s_census, 0, sizeof(s_census));
     for (CanIdCount *blk : s_censusMore)
         if (blk) memset(blk, 0, CENSUS_BLOCK * sizeof(CanIdCount));
@@ -925,28 +962,37 @@ static void censusServiceReset() {
 
 /**
  * @brief Record one frame in the census.
- * @param msg Frame just received.
+ * @param msg  Frame just received.
+ * @param rxMs millis() already captured for this frame.
  */
-static void censusAdd(const twai_message_t &msg) {
+static void censusAdd(const twai_message_t &msg, uint32_t rxMs) {
     const uint8_t dlc = msg.data_length_code > 8 ? 8 : msg.data_length_code;
     const uint32_t nowUs = micros();
-    for (uint8_t i = 0; i < s_censusUsed; i++) {
-        CanIdCount &c = censusAt(i);
-        if (c.id == msg.identifier && c.extd == (bool)msg.extd) {
-            c.count++;
-            c.dlc = dlc;
-            for (uint8_t b = 0; b < dlc; b++) {
-                uint8_t x = c.data[b] ^ msg.data[b];
-                c.changed[b] |= x;
-                c.data[b] = msg.data[b];
-                for (uint8_t *e = &c.edges[8 * b]; x; x >>= 1, e++)
-                    if (x & 1) (*e)++;
+    const int hit = censusFind(msg.identifier, (bool)msg.extd);
+    if (hit >= 0) {
+        CanIdCount &c = censusAt((size_t)hit);
+        c.count++;
+        c.dlc = dlc;
+        if (dlc > 0) {
+            const uint64_t dlcMask = dlc >= 8 ? ~0ULL : ((1ULL << (8 * dlc)) - 1ULL);
+            uint64_t oldW = 0, newW = 0, chgW = 0;
+            memcpy(&oldW, c.data, 8);
+            memcpy(&newW, msg.data, 8);
+            const uint64_t diff = (oldW ^ newW) & dlcMask;
+            if (diff) {
+                memcpy(&chgW, c.changed, 8);
+                chgW |= diff;
+                memcpy(c.changed, &chgW, 8);
+                oldW = (oldW & ~dlcMask) | (newW & dlcMask);
+                memcpy(c.data, &oldW, 8);
+                for (uint64_t d = diff; d; d &= d - 1)
+                    c.edges[__builtin_ctzll(d)]++;
             }
-            c.lastMs = millis();
-            if (!idOnRequest(c)) missAccount(c, nowUs, s_twaiSilentNow);
-            c.lastUs = nowUs;
-            return;
         }
+        c.lastMs = rxMs;
+        if (!idOnRequest(c)) missAccount(c, nowUs, s_twaiSilentNow);
+        c.lastUs = nowUs;
+        return;
     }
     if (s_censusUsed >= MAX_CENSUS) { s_censusFull = true; return; }
     if (s_censusUsed >= CENSUS_FIXED) {
@@ -959,7 +1005,8 @@ static void censusAdd(const twai_message_t &msg) {
                   (unsigned)(CENSUS_BLOCK * sizeof(CanIdCount)));
         }
     }
-    CanIdCount &c = censusAt(s_censusUsed);
+    const uint8_t row = s_censusUsed;
+    CanIdCount &c = censusAt(row);
     c.id     = msg.identifier;
     c.count  = 1;
     c.dlc    = dlc;
@@ -968,7 +1015,7 @@ static void censusAdd(const twai_message_t &msg) {
     memcpy(c.data, msg.data, dlc);
     memset(c.changed, 0, 8);
     memset(c.edges, 0, sizeof(c.edges));
-    c.lastMs = millis();
+    c.lastMs = rxMs;
     c.lastUs = nowUs;
     c.periodUs = 0;
     c.regular = c.irregular = 0;
@@ -977,7 +1024,8 @@ static void censusAdd(const twai_message_t &msg) {
     c.skipNext  = false;
     memset(c.missed, 0, sizeof(c.missed));
     memset(c.expected, 0, sizeof(c.expected));
-    s_censusUsed++;
+    s_censusUsed = (uint8_t)(row + 1);
+    censusIndexRow(c.id, c.extd, row);
 }
 
 /** @brief Print the census, busiest identifiers first. */
@@ -1194,6 +1242,40 @@ static uint64_t s_sigIds = 0;
 static inline uint64_t sigIdBit(uint32_t id, bool ext) {
     return 1ULL << (((id ^ (ext ? 0x80000000u : 0)) * 0x9E3779B1u) >> 26);
 }
+/** O(1) per-CAN-ID chain over s_sigs without reordering s_sigs (preserving
+ *  s_verify[i] and setSignalMode(i) indices): s_sigHead[h] holds head+1 for
+ *  distinct (canId, extended), and s_sigNext[i] chains ascending indices. */
+static uint8_t s_sigHead[128] = {};
+static int8_t  s_sigNext[MAX_SIGNALS] = {};
+static inline uint8_t sigIdHash(uint32_t id, bool ext) {
+    return (uint8_t)((((id ^ (ext ? 0x80000000u : 0u)) * 0x9E3779B1u) >> 25) & 127u);
+}
+static void rebuildSigIndex() {
+    memset(s_sigHead, 0, sizeof(s_sigHead));
+    for (size_t i = 0; i < MAX_SIGNALS; i++) s_sigNext[i] = -1;
+    uint64_t ids = 0;
+    for (size_t k = s_sigs.size(); k > 0; k--) {
+        const size_t i = k - 1;
+        const RtSignal &sg = s_sigs[i];
+        ids |= sigIdBit(sg.canId, sg.extended);
+        uint8_t h = sigIdHash(sg.canId, sg.extended);
+        for (size_t p = 0; p < sizeof(s_sigHead); p++, h = (uint8_t)((h + 1) & 127u)) {
+            const uint8_t e = s_sigHead[h];
+            if (!e) {
+                s_sigHead[h] = (uint8_t)(i + 1);
+                s_sigNext[i] = -1;
+                break;
+            }
+            const RtSignal &cur = s_sigs[e - 1];
+            if (cur.canId == sg.canId && cur.extended == sg.extended) {
+                s_sigNext[i] = (int8_t)(e - 1);
+                s_sigHead[h] = (uint8_t)(i + 1);
+                break;
+            }
+        }
+    }
+    s_sigIds = ids;
+}
 static uint32_t s_sigGen = 0xFFFFFFFF;
 static volatile bool s_verifyClearReq = false;  /**< Portal: start over.      */
 /** @name The lever against a separate "reverse" bit (receive task only)
@@ -1336,9 +1418,7 @@ static void refreshSignals() {
     }
     s_sigs.assign(Cfg.signals.begin(), Cfg.signals.begin() + n);
     Cfg.unlock();
-    uint64_t ids = 0;
-    for (const auto &sg : s_sigs) ids |= sigIdBit(sg.canId, sg.extended);
-    s_sigIds = ids;
+    rebuildSigIndex();
     verifyCarry(s_verify, from, n, MAX_SIGNALS);
     // Any metric whose raw signal was switched off or rejected immediately
     // yields to live OBD-II / SSM2 readings instead of holding SRC_RAW priority.
@@ -1570,13 +1650,43 @@ static void verifySample(size_t i, float val) {
 static constexpr uint32_t RECHECK_STEADY_MS = 300;
 static constexpr uint8_t  RECHECK_BAD       = 4;
 
+static portMUX_TYPE      s_recheckMux   = portMUX_INITIALIZER_UNLOCKED;
+static volatile uint32_t s_recheckGen   = 0xFFFFFFFFu;
+static volatile uint64_t s_recheckBloom = 0;
+static uint16_t          s_recheckIds[MAX_SIGNALS] = {};
+static uint8_t           s_recheckN     = 0;
+
+static inline uint64_t recheckBit(uint16_t m) {
+    return 1ULL << (((uint32_t)m * 0x9E3779B1u) >> 26);
+}
+
 bool masterRecheckWanted(uint16_t metric) {
     if (!Cfg.learnRecheckS) return false;
+    if (s_recheckGen != Cfg.generation && Cfg.tryLock()) {
+        uint64_t bloom = 0;
+        uint16_t tmp[MAX_SIGNALS];
+        uint8_t  cnt = 0;
+        const uint32_t gen = Cfg.generation;
+        for (const auto &s : Cfg.signals) {
+            if (s.learned && s.publishes() && s.refMetric && !s.nMap && cnt < MAX_SIGNALS) {
+                bloom |= recheckBit(s.refMetric);
+                tmp[cnt++] = s.refMetric;
+            }
+        }
+        Cfg.unlock();
+        portENTER_CRITICAL(&s_recheckMux);
+        memcpy(s_recheckIds, tmp, cnt * sizeof(uint16_t));
+        s_recheckN     = cnt;
+        s_recheckBloom = bloom;
+        s_recheckGen   = gen;
+        portEXIT_CRITICAL(&s_recheckMux);
+    }
+    if (!(s_recheckBloom & recheckBit(metric))) return false;
     bool want = false;
-    Cfg.lock();
-    for (const auto &s : Cfg.signals)
-        if (s.learned && s.publishes() && s.refMetric == metric && !s.nMap) { want = true; break; }
-    Cfg.unlock();
+    portENTER_CRITICAL(&s_recheckMux);
+    for (uint8_t i = 0; i < s_recheckN; i++)
+        if (s_recheckIds[i] == metric) { want = true; break; }
+    portEXIT_CRITICAL(&s_recheckMux);
     return want;
 }
 
@@ -1780,6 +1890,39 @@ static void handleObdResponse(const twai_message_t &msg) {
     }
 }
 
+/** @brief SAE J1979 wire byte width of a Mode 01 PID's data payload (0 = unknown). */
+static uint8_t obdPidDataBytes(uint8_t pid) {
+    if ((pid & 0x1F) == 0 && pid <= 0xC0) return 4;
+    if (pid == 0x01) return 4;   // SAE J1979 PID 01 is A..D (4 B); table reads byte A
+    if (pid == 0x03) return 2;   // SAE J1979 PID 03 is A, B (2 B); table reads byte A
+    uint8_t w = 0;
+    for (const auto &def : OBD_POLL_TABLE)
+        if (def.pid == pid && def.off + def.bytes > w)
+            w = (uint8_t)(def.off + def.bytes);
+    return w;
+}
+
+/** @brief Decode one Mode 01 PID's payload bytes against @ref OBD_POLL_TABLE. */
+static bool decodeObdPidData(uint8_t pid, const uint8_t *d, uint8_t avail) {
+    bool any = false;
+    for (const auto &def : OBD_POLL_TABLE) {
+        if (def.pid != pid || def.off + def.bytes > avail) continue;
+        uint32_t raw = 0;
+        for (uint8_t b = 0; b < def.bytes; b++) raw = (raw << 8) | d[def.off + b];
+        raw >>= def.shift;
+        if (def.mask) raw &= def.mask;
+        int64_t v = raw;
+        if (def.is_signed && !def.mask) {
+            const uint8_t nb = def.bytes * 8 - def.shift;
+            if (raw & (1UL << (nb - 1))) v -= (int64_t)1 << nb;
+        }
+        publishMetric(def.metric_id, (float)v * def.scale + def.offset, SRC_OBD);
+        any = true;
+    }
+    if (any) s_obdResponses++;
+    return any;
+}
+
 /** @brief How one request went. */
 enum AskResult : uint8_t {
     ASK_OK,        /**< The ECU answered.                                  */
@@ -1853,6 +1996,59 @@ static AskResult obdAsk(uint8_t pid, uint32_t waitMs, bool functional) {
 }
 static AskResult obdAsk(uint8_t pid, uint32_t waitMs) {
     return obdAsk(pid, waitMs, !s_obdPhysical);
+}
+
+/**
+ * @brief Packed multi-PID Service-01 query on physical 0x7E0 (SAE J1979 allows
+ *        up to 6 PIDs in one single-frame request: 01 <p1>..<p6>, answered by
+ *        a single or multi-frame ISO-TP 0x41 <p1><data1><p2><data2>... reply).
+ */
+static AskResult obdAskMulti(const uint8_t *batch, uint8_t count, uint32_t waitMs, uint8_t &gotMask) {
+    gotMask = 0;
+    if (count < 2 || count > 6) return ASK_BUSY;
+    uint8_t req[7];
+    req[0] = 0x01;
+    memcpy(&req[1], batch, count);
+    uint8_t rsp[48];
+    size_t got = 0;
+    const uint32_t t0Us = micros();
+    const uint32_t window = max(waitMs, (uint32_t)Cfg.obdP2CanMs);
+    const IsoResult ir = isoExchange(OBD_PHYSICAL_ID, OBD_RESPONSE_MIN, OBD_PHYSICAL_ID,
+                                     req, (size_t)(1 + count), rsp, sizeof(rsp), got,
+                                     window, nullptr, 0);
+    if (ir == ISO_BUSY) return ASK_BUSY;
+    s_obdSentAtMs = millis();
+    if (ir == ISO_NRC) return ASK_NRC;
+    if (ir != ISO_OK || got < 2 || rsp[0] != 0x41) return ASK_NO_REPLY;
+
+    const uint32_t us = micros() - t0Us;
+    if (!diagSsmWanted() && us < 500000u) {
+        s_obdLatAvgUs = s_obdLatAvgUs ? s_obdLatAvgUs - s_obdLatAvgUs / 8 + us / 8 : us;
+        if (got <= 7 && us > s_obdLatMaxUs) s_obdLatMaxUs = us;
+        else if (!s_obdLatMaxUs) s_obdLatMaxUs = us;
+    }
+
+    size_t pos = 1;
+    while (pos < got) {
+        const uint8_t rpid = rsp[pos];
+        int kFound = -1;
+        for (uint8_t k = 0; k < count; k++)
+            if (batch[k] == rpid) { kFound = k; break; }
+        if (kFound < 0) break;   // trailing ISO-TP padding or unexpected byte
+        const uint8_t dlen = obdPidDataBytes(rpid);
+        if (!dlen || pos + 1 + dlen > got) break;
+        const uint8_t *d = &rsp[pos + 1];
+        decodeObdPidData(rpid, d, dlen);
+        s_pidResponders[rpid] = s_pidResponders[rpid] | 0x01;
+        if (dlen <= 4) {
+            uint8_t sf[8] = { (uint8_t)(2 + dlen), 0x41, rpid, 0, 0, 0, 0, 0 };
+            memcpy(&sf[3], d, dlen);
+            elmSniffObdFrame(OBD_RESPONSE_MIN, sf, 8);
+        }
+        gotMask |= (uint8_t)(1u << kFound);
+        pos += 1 + dlen;
+    }
+    return gotMask ? ASK_OK : ASK_NO_REPLY;
 }
 
 uint32_t masterObdSupportMask(uint8_t basePid, bool &probed) {
@@ -1940,6 +2136,8 @@ static void autoDisableUnsupportedPids() {
  *  never reverts to functional 0x7DF, which would reach the transmission ECU. */
 static bool    s_physicalConfirmed = false;
 static uint8_t s_physMisses = 0;   /**< Consecutive physical probe misses (auto). */
+static bool    s_multiPidConfirmed   = false;
+static bool    s_multiPidUnsupported = false;
 
 static AskResult obdProbe(bool &rangesComplete) {
     // Addressing: 1 = engine ECU only, 2 = all ECUs, 0 = try the first.
@@ -2066,16 +2264,20 @@ static void pollSchedule(uint8_t pid, uint32_t waitMs) {
 static void pollRestart() {
     memset(s_poll.misses, 0, sizeof(s_poll.misses));
     memset(s_poll.seen, 0, sizeof(s_poll.seen));
+    s_multiPidConfirmed   = false;
+    s_multiPidUnsupported = false;
 }
 
 /**
  * @brief The PID to ask now.
  * @param last     Index of the one chosen before ("each in turn" goes on from it).
+ * @param skip     Optional 256-bit mask of PIDs already chosen for this batch.
  * @param allSeen  Out: every enabled, supported PID has had its first turn.
  * @param idleMs   Out: with nothing due, how long until something is (1-10 ms).
  * @return Index into @p pids, or -1 with nothing due.
  */
-static int obdPickNext(const std::vector<RtPid> &pids, int last, bool &allSeen, uint32_t &idleMs) {
+static int obdPickNext(const std::vector<RtPid> &pids, int last, const uint8_t *skip,
+                       bool &allSeen, uint32_t &idleMs) {
     const bool     inTurn  = Cfg.obdOrder == 1;
     const uint32_t now     = millis();
     const uint32_t ttl     = Cfg.metricTtlMs;
@@ -2093,6 +2295,7 @@ static int obdPickNext(const std::vector<RtPid> &pids, int last, bool &allSeen, 
         if (!p.enabled || !obdPidSupported(p.pid)) continue;
         const bool first = !pollSeen(p.pid);
         if (first) allSeen = false;
+        if (skip && ((skip[p.pid >> 3] >> (p.pid & 7)) & 1)) continue;
         if (bestFirst || (inTurn && best >= 0)) continue;     // chosen; only counting now
         if (first) { best = i; bestFirst = true; continue; }  // its first turn, in table order
         const uint32_t wait  = s_poll.wait[p.pid] ? s_poll.wait[p.pid] : 1;
@@ -2114,6 +2317,17 @@ static int obdPickNext(const std::vector<RtPid> &pids, int last, bool &allSeen, 
     return best;
 }
 /** @} */
+
+static uint32_t pollMissPeriod(uint8_t pid, uint16_t baseMs) {
+    uint32_t period = baseMs ? baseMs : 100;
+    if (s_poll.misses[pid] < 255) s_poll.misses[pid]++;
+    if (s_poll.misses[pid] >= 3) {
+        const uint32_t back = min((uint32_t)10000,
+                                  (uint32_t)500 << min(s_poll.misses[pid] - 3, 5));
+        period = max(period, back);
+    }
+    return period;
+}
 
 /**
  * @brief PID scheduler with per-PID periods, one request in flight at a time.
@@ -2207,7 +2421,7 @@ static void obdPollTask(void *) {
         int idx; bool allSeen; uint32_t idleMs;
         bool recheck = false;
         for (;;) {
-            idx = obdPickNext(pids, last, allSeen, idleMs);
+            idx = obdPickNext(pids, last, nullptr, allSeen, idleMs);
             if (idx < 0) break;
             last = idx;
             if (!obdPidCovered(pids[idx].pid)) break;
@@ -2225,6 +2439,99 @@ static void obdPollTask(void *) {
             const uint32_t since  = millis() - s_reqLastSendMs;
             if (since < minGap) vTaskDelay(pdMS_TO_TICKS(minGap - since));
         }
+
+        // Packed multi-PID Mode 01 (up to 6 due data PIDs per physical 0x7E0
+        // request). Automatically falls back to single-PID if the ECU refuses
+        // or ignores multi-PID Mode 01.
+        int     batchIdx[6]  = { idx };
+        uint8_t batchPids[6] = { p.pid };
+        uint8_t batchCount   = 1;
+        if (!recheck && Cfg.obdMulti && s_obdPhysical && !s_multiPidUnsupported &&
+            Cfg.obdOrder == 0 && (p.pid & 0x1F) != 0 && obdPidDataBytes(p.pid) > 0) {
+            uint8_t picked[32] = {};
+            picked[p.pid >> 3] |= (uint8_t)(1u << (p.pid & 7));
+            while (batchCount < 6) {
+                bool dummySeen; uint32_t dummyIdle;
+                const int ni = obdPickNext(pids, last, picked, dummySeen, dummyIdle);
+                if (ni < 0) break;
+                const uint8_t npid = pids[ni].pid;
+                picked[npid >> 3] |= (uint8_t)(1u << (npid & 7));
+                if (obdPidCovered(npid)) {
+                    if (!obdRecheckDue(npid)) pollSchedule(npid, 1000);
+                    continue;
+                }
+                if ((npid & 0x1F) == 0 || obdPidDataBytes(npid) == 0) continue;
+                batchIdx[batchCount]  = ni;
+                batchPids[batchCount] = npid;
+                batchCount++;
+            }
+        }
+
+        if (batchCount >= 2) {
+            uint8_t gotMask = 0;
+            const AskResult mr = obdAskMulti(batchPids, batchCount, Cfg.obdTimeoutMs, gotMask);
+            if (mr != ASK_BUSY) s_reqLastSendMs = s_obdSentAtMs;
+            if (mr == ASK_OK) {
+                s_multiPidConfirmed = true;
+                unanswered = 0;
+                for (uint8_t k = 0; k < batchCount; k++) {
+                    const RtPid &bp = pids[batchIdx[k]];
+                    if ((gotMask >> k) & 1) {
+                        s_poll.misses[bp.pid] = 0;
+                        pollSchedule(bp.pid, bp.periodMs ? bp.periodMs : 100);
+                    } else {
+                        pollSchedule(bp.pid, pollMissPeriod(bp.pid, bp.periodMs));
+                    }
+                }
+                masterUpdateDerived();
+                vTaskDelay(pdMS_TO_TICKS(Cfg.obdGapMs ? Cfg.obdGapMs : 1));
+                continue;
+            }
+            if (mr == ASK_BUSY) {
+                pollSchedule(p.pid, 20);
+                vTaskDelay(pdMS_TO_TICKS(Cfg.obdGapMs ? Cfg.obdGapMs : 1));
+                continue;
+            }
+            if (!s_multiPidConfirmed) {
+                s_multiPidUnsupported = true;
+                unanswered = 0;
+                log_i("OBD-II: ECU does not answer multi-PID Mode 01 - using single-PID requests");
+                vTaskDelay(pdMS_TO_TICKS(Cfg.obdGapMs ? Cfg.obdGapMs : 1));
+                continue;
+            }
+            if (mr == ASK_NRC) {
+                // One PID in the batch caused an NRC: let the next pass ask p.pid
+                // on its own so only the unsupported PID backs off.
+                unanswered = 0;
+                if (Cfg.reqMaxHz) {
+                    const uint32_t minGap = max((uint32_t)1, (uint32_t)(1000u / Cfg.reqMaxHz));
+                    const uint32_t since  = millis() - s_reqLastSendMs;
+                    if (since < minGap) vTaskDelay(pdMS_TO_TICKS(minGap - since));
+                }
+            } else {
+                // ASK_NO_REPLY after multi-PID was already confirmed working.
+                if (++unanswered >= OBD_GONE_RUN) {
+                    unanswered = 0;
+                    wasGone = true;
+                    s_pidSupportKnown = false;
+                    s_obdActive = false;
+                    s_obdSettled = true;
+                    probeFails = 0;
+                    lastProbe = millis();
+                    diagReportObd(false);
+                    log_w("OBD-II: %u requests in a row unanswered - the ECU has stopped; probing "
+                          "it instead of polling every PID", (unsigned)OBD_GONE_RUN);
+                    continue;
+                }
+                for (uint8_t k = 0; k < batchCount; k++) {
+                    const RtPid &bp = pids[batchIdx[k]];
+                    pollSchedule(bp.pid, pollMissPeriod(bp.pid, bp.periodMs));
+                }
+                vTaskDelay(pdMS_TO_TICKS(Cfg.obdGapMs ? Cfg.obdGapMs : 1));
+                continue;
+            }
+        }
+
         const AskResult r = obdAsk(p.pid, Cfg.obdTimeoutMs);
         if (recheck && r != ASK_BUSY) s_poll.recheckAt[p.pid] = (uint16_t)(millis() / 1000);
         // The budget counts from when the request really went out (see
@@ -2258,12 +2565,7 @@ static void obdPollTask(void *) {
         } else if (r == ASK_BUSY) {
             period = 20;                 // not the ECU's fault: soon again
         } else {
-            if (s_poll.misses[p.pid] < 255) s_poll.misses[p.pid]++;
-            if (s_poll.misses[p.pid] >= 3) {
-                const uint32_t back = min((uint32_t)10000,
-                                          (uint32_t)500 << min(s_poll.misses[p.pid] - 3, 5));
-                period = max(period, back);
-            }
+            period = pollMissPeriod(p.pid, p.periodMs);
         }
         pollSchedule(p.pid, period);
         vTaskDelay(pdMS_TO_TICKS(Cfg.obdGapMs ? Cfg.obdGapMs : 1));
@@ -2282,34 +2584,59 @@ static void obdPollTask(void *) {
  * so the gauges work whichever engine is talking.
  */
 void masterUpdateDerived() {
-    float v, v2; uint32_t age, age2; uint8_t src, src2;
+    struct Snap { float v; uint32_t age; uint8_t src; bool ok; };
+    static const uint16_t IDS[] = {
+        METRIC_ID_SSM_MAP_REL, METRIC_ID_MAP, METRIC_ID_SSM_ATMOS, METRIC_ID_BARO,
+        METRIC_ID_SSM_LAMBDA, METRIC_ID_WB_B1S1_LAMBDA, METRIC_ID_WBC_B1S1_LAMBDA,
+        METRIC_ID_RPM, METRIC_ID_SSM_INJ_PW1, METRIC_ID_BATT_VOLTAGE,
+        METRIC_ID_GEAR_LEVER, METRIC_ID_REVERSE, METRIC_ID_PARK, METRIC_ID_NEUTRAL, METRIC_ID_DRIVE,
+        METRIC_ID_DOOR_OPEN, METRIC_ID_DOOR_FL, METRIC_ID_DOOR_FR, METRIC_ID_DOOR_RL,
+        METRIC_ID_DOOR_RR, METRIC_ID_TRUNK, METRIC_ID_HOOD,
+        METRIC_ID_SSM_ODOMETER, METRIC_ID_ODOMETER
+    };
+    enum {
+        K_SSM_MAP_REL, K_MAP, K_SSM_ATMOS, K_BARO,
+        K_SSM_LAM, K_WB_LAM, K_WBC_LAM,
+        K_RPM, K_INJ_PW1, K_BATT,
+        K_LEVER, K_REV, K_PARK, K_NEUT, K_DRV,
+        K_DOOR_OPEN, K_DFL, K_DFR, K_DRL, K_DRR, K_TRUNK, K_HOOD,
+        K_SSM_ODO, K_ODO, K_COUNT
+    };
+    Snap sn[K_COUNT];
+    const uint32_t now = millis();
+    portENTER_CRITICAL(&s_metricMux);
+    for (size_t i = 0; i < K_COUNT; i++) {
+        const MasterMetric *m = findSlot(IDS[i]);
+        if (m) sn[i] = { m->value, now - m->lastUpdateMs, m->source, true };
+        else   sn[i] = { 0.0f, 0xFFFFFFFFu, SRC_NONE, false };
+    }
+    portEXIT_CRITICAL(&s_metricMux);
+
     const uint32_t FRESH = 600;
+    if (sn[K_SSM_MAP_REL].ok && sn[K_SSM_MAP_REL].age < FRESH)
+        publishMetricAt(METRIC_ID_BOOST, sn[K_SSM_MAP_REL].v / 100.0f, SRC_DERIVED, now);
+    else if (sn[K_MAP].ok && sn[K_MAP].age < FRESH) {
+        if (sn[K_SSM_ATMOS].ok && sn[K_SSM_ATMOS].age < 5000)
+            publishMetricAt(METRIC_ID_BOOST, (sn[K_MAP].v - sn[K_SSM_ATMOS].v) / 100.0f, SRC_DERIVED, now);
+        else if (sn[K_BARO].ok && sn[K_BARO].age < 5000)
+            publishMetricAt(METRIC_ID_BOOST, (sn[K_MAP].v - sn[K_BARO].v) / 100.0f, SRC_DERIVED, now);
+    }
 
-    if (metricLookup(METRIC_ID_SSM_MAP_REL, v, age, src) && age < FRESH)
-        publishMetric(METRIC_ID_BOOST, v / 100.0f, SRC_DERIVED);
-    else if (metricLookup(METRIC_ID_MAP, v, age, src) && age < FRESH &&
-             ((metricLookup(METRIC_ID_SSM_ATMOS, v2, age2, src2) && age2 < 5000) ||
-              (metricLookup(METRIC_ID_BARO,      v2, age2, src2) && age2 < 5000)))
-        publishMetric(METRIC_ID_BOOST, (v - v2) / 100.0f, SRC_DERIVED);
-
-    static const uint16_t LAMBDAS[] = { METRIC_ID_SSM_LAMBDA, METRIC_ID_WB_B1S1_LAMBDA,
-                                        METRIC_ID_WBC_B1S1_LAMBDA };
-    for (uint16_t id : LAMBDAS)
-        if (metricLookup(id, v, age, src) && age < FRESH && v > 0.3f && v < 3.0f) {
-            publishMetric(METRIC_ID_AFR, v * 14.7f, SRC_DERIVED);
+    static const uint8_t LAM_K[] = { K_SSM_LAM, K_WB_LAM, K_WBC_LAM };
+    for (uint8_t k : LAM_K)
+        if (sn[k].ok && sn[k].age < FRESH && sn[k].v > 0.3f && sn[k].v < 3.0f) {
+            publishMetricAt(METRIC_ID_AFR, sn[k].v * 14.7f, SRC_DERIVED, now);
             break;
         }
 
-    float rpm = 0; bool haveRpm = false;
-    if (metricLookup(METRIC_ID_RPM, rpm, age, src) && age < FRESH) haveRpm = true;
+    const bool haveRpm = sn[K_RPM].ok && sn[K_RPM].age < FRESH;
+    if (haveRpm && sn[K_INJ_PW1].ok && sn[K_INJ_PW1].age < FRESH)
+        publishMetricAt(METRIC_ID_SSM_INJ_DUTY, sn[K_RPM].v * sn[K_INJ_PW1].v / 1200.0f, SRC_DERIVED, now);
 
-    if (haveRpm && metricLookup(METRIC_ID_SSM_INJ_PW1, v, age, src) && age < FRESH)
-        publishMetric(METRIC_ID_SSM_INJ_DUTY, rpm * v / 1200.0f, SRC_DERIVED);
-
-    if (metricLookup(METRIC_ID_BATT_VOLTAGE, v, age, src) && age < 1500) {
-        publishMetric(METRIC_ID_RAIL_12V, v, SRC_DERIVED);
-        if (haveRpm && rpm > 400.0f)
-            publishMetric(METRIC_ID_ALT_VOLTAGE, v, SRC_DERIVED);
+    if (sn[K_BATT].ok && sn[K_BATT].age < 1500) {
+        publishMetricAt(METRIC_ID_RAIL_12V, sn[K_BATT].v, SRC_DERIVED, now);
+        if (haveRpm && sn[K_RPM].v > 400.0f)
+            publishMetricAt(METRIC_ID_ALT_VOLTAGE, sn[K_BATT].v, SRC_DERIVED, now);
     }
 
     /*
@@ -2320,36 +2647,39 @@ void masterUpdateDerived() {
      * Body frames can be slow, hence the longer freshness.
      */
     const uint32_t BODY_FRESH = 2500;
-    auto rawFresh = [&](uint16_t id) {
-        return metricLookup(id, v, age, src) && src == SRC_RAW && age < BODY_FRESH;
-    };
-    if (!rawFresh(METRIC_ID_GEAR_LEVER)) {
-        static const struct { uint16_t id; char c; } POS[] = {
-            { METRIC_ID_REVERSE, 'R' }, { METRIC_ID_PARK, 'P' },
-            { METRIC_ID_NEUTRAL, 'N' }, { METRIC_ID_DRIVE, 'D' } };
+    if (!(sn[K_LEVER].ok && sn[K_LEVER].src == SRC_RAW && sn[K_LEVER].age < BODY_FRESH)) {
+        static const struct { uint8_t k; char c; } POS[] = {
+            { K_REV, 'R' }, { K_PARK, 'P' }, { K_NEUT, 'N' }, { K_DRV, 'D' } };
         for (const auto &p : POS)
-            if (metricLookup(p.id, v, age, src) && age < BODY_FRESH && v >= 0.5f) {
-                publishMetric(METRIC_ID_GEAR_LEVER, (float)p.c, SRC_DERIVED);
+            if (sn[p.k].ok && sn[p.k].age < BODY_FRESH && sn[p.k].v >= 0.5f) {
+                publishMetricAt(METRIC_ID_GEAR_LEVER, (float)p.c, SRC_DERIVED, now);
                 break;
             }
     }
-    if (!rawFresh(METRIC_ID_DOOR_OPEN)) {
-        static const uint16_t DOORS[] = { METRIC_ID_DOOR_FL, METRIC_ID_DOOR_FR, METRIC_ID_DOOR_RL,
-                                          METRIC_ID_DOOR_RR, METRIC_ID_TRUNK, METRIC_ID_HOOD };
+    if (!(sn[K_DOOR_OPEN].ok && sn[K_DOOR_OPEN].src == SRC_RAW && sn[K_DOOR_OPEN].age < BODY_FRESH)) {
+        static const uint8_t DOORS[] = { K_DFL, K_DFR, K_DRL, K_DRR, K_TRUNK, K_HOOD };
         bool known = false, open = false;
-        for (uint16_t id : DOORS)
-            if (metricLookup(id, v, age, src) && age < BODY_FRESH) {
+        for (uint8_t k : DOORS)
+            if (sn[k].ok && sn[k].age < BODY_FRESH) {
                 known = true;
-                open |= v >= 0.5f;
+                open |= sn[k].v >= 0.5f;
             }
-        if (known) publishMetric(METRIC_ID_DOOR_OPEN, open ? 1.0f : 0.0f, SRC_DERIVED);
+        if (known) publishMetricAt(METRIC_ID_DOOR_OPEN, open ? 1.0f : 0.0f, SRC_DERIVED, now);
     }
 
     // Oil change due: the interval on from the odometer at the last change.
-    float odo;
-    if (Cfg.oilAtKm >= 0 && masterOdometer(odo))
-        publishMetric(METRIC_ID_SERVICE_KM,
-                      (float)((double)Cfg.oilAtKm + Cfg.oilEveryKm - odo), SRC_DERIVED);
+    if (Cfg.oilAtKm >= 0) {
+        float odo = 0.0f;
+        bool haveOdo = false;
+        if (sn[K_SSM_ODO].ok && sn[K_SSM_ODO].age < 20000 && sn[K_SSM_ODO].v > 0) {
+            odo = sn[K_SSM_ODO].v; haveOdo = true;
+        } else if (sn[K_ODO].ok && sn[K_ODO].age < 30000 && sn[K_ODO].v > 0) {
+            odo = sn[K_ODO].v; haveOdo = true;
+        }
+        if (haveOdo)
+            publishMetricAt(METRIC_ID_SERVICE_KM,
+                            (float)((double)Cfg.oilAtKm + Cfg.oilEveryKm - odo), SRC_DERIVED, now);
+    }
 }
 
 bool masterOdometer(float &km) {
@@ -2798,11 +3128,22 @@ static void decodeSignals(const twai_message_t &msg, uint32_t rxMs) {
      */
     refreshSignals();
     if (!(s_sigIds & sigIdBit(msg.identifier, msg.extd))) return;
-    for (size_t i = 0; i < s_sigs.size(); i++) {
+    int head = -1;
+    uint8_t h = sigIdHash(msg.identifier, (bool)msg.extd);
+    for (size_t p = 0; p < sizeof(s_sigHead); p++, h = (uint8_t)((h + 1) & 127u)) {
+        const uint8_t e = s_sigHead[h];
+        if (!e) return;
+        const RtSignal &cur = s_sigs[e - 1];
+        if (cur.canId == msg.identifier && cur.extended == (bool)msg.extd) {
+            head = (int)(e - 1);
+            break;
+        }
+    }
+    if (head < 0) return;
+    for (int s = head; s >= 0; s = s_sigNext[s]) {
+        const size_t i = (size_t)s;
         const RtSignal &rs = s_sigs[i];
         if (rs.mode == SIG_OFF || rs.mode == SIG_REJECTED) continue;
-        if (rs.canId != msg.identifier || rs.extended != (bool)msg.extd)
-            continue;
         bool exact = true;
         float val = decodeSignal(msg.data, msg.data_length_code, rs, &exact);
         if (isnan(val)) continue;          // a table signal between positions
@@ -2828,7 +3169,7 @@ static void decodeSignals(const twai_message_t &msg, uint32_t rxMs) {
                           "following the lever", rs.name, rs.canId, (unsigned)rs.startBit, s_leverRead);
                 }
             }
-            publishMetric(rs.metricId, val, SRC_RAW);
+            publishMetricAt(rs.metricId, val, SRC_RAW, rxMs);
             recheckSample(i, val);
         } else {
             verifySample(i, val);
@@ -2887,8 +3228,9 @@ static void twaiRxTask(void *) {
         // The computers' answers, read by the codes task: into the frame
         // table and through the signals like a frame (never the recording).
         for (twai_message_t pm; compTakeFrame(pm);) {
-            censusAdd(pm);
-            decodeSignals(pm, millis());
+            const uint32_t pmMs = millis();
+            censusAdd(pm, pmMs);
+            decodeSignals(pm, pmMs);
         }
         const esp_err_t rr = twai_receive(&msg, pdMS_TO_TICKS(200));
         if (rr == ESP_ERR_INVALID_STATE) {
@@ -2907,39 +3249,44 @@ static void twaiRxTask(void *) {
         }
         noDriver = 0;
         if (rr != ESP_OK) continue;
-        // As the driver hands it over: a DLC of 9-15 (legal on the wire, 8
-        // bytes follow) comes with data[8], and a remote frame keeps its DLC
-        // but carries no data (the driver zeroes it). Nothing below may read
-        // past data[8], and a remote frame is bus activity, not values.
-        rawRecRx(msg);                       // every frame as it came, before anything is made of it
-        if (msg.data_length_code > 8) msg.data_length_code = 8;
-        const bool remote = msg.rtr;
-        if (remote) msg.data_length_code = 0;
-        s_canFramesRx++;
-        s_rxByMode[s_twaiSilentNow ? 1 : 0]++;
-        const uint32_t rxMs = millis();
-        // The first frame since boot, or after the bus was quiet, is the bus
-        // coming up: the settle wait counts from it. Written before
-        // s_lastCanMs, since settleLeft() reads them in the other order.
-        if (!s_busSession || rxMs - s_lastCanMs >= BUS_QUIET_MS) {
-            s_busUpMs    = rxMs;
-            s_busSession = s_busSession + 1;
-            evLog(EV_BUS_UP, (uint16_t)s_busSession);
-        }
-        s_lastCanMs = rxMs;          // the sleep timer's only input
-        // SOF..EOF + IFS is 47 bits standard, 67 extended, plus ~10% stuffing.
-        s_busBitsRx += ((msg.extd ? 67 : 47) + 8 * msg.data_length_code) * 11 / 10;
-        if (remote) continue;                // nothing to decode, learn or count as a period
-        censusAdd(msg);
-        if (ssm2FeedFrame(msg)) continue;   // mid-exchange SSM2 reply
 
-        if (!msg.extd && msg.identifier >= OBD_RESPONSE_MIN &&
-            msg.identifier <= OBD_RESPONSE_MAX) {
-            handleObdResponse(msg);
-            continue;
-        }
-
-        decodeSignals(msg, rxMs);
+        uint8_t burst = 0;
+        do {
+            // As the driver hands it over: a DLC of 9-15 (legal on the wire, 8
+            // bytes follow) comes with data[8], and a remote frame keeps its DLC
+            // but carries no data (the driver zeroes it). Nothing below may read
+            // past data[8], and a remote frame is bus activity, not values.
+            rawRecRx(msg);                   // every frame as it came, before anything is made of it
+            if (msg.data_length_code > 8) msg.data_length_code = 8;
+            const bool remote = msg.rtr;
+            if (remote) msg.data_length_code = 0;
+            s_canFramesRx++;
+            s_rxByMode[s_twaiSilentNow ? 1 : 0]++;
+            const uint32_t rxMs = millis();
+            // The first frame since boot, or after the bus was quiet, is the bus
+            // coming up: the settle wait counts from it. Written before
+            // s_lastCanMs, since settleLeft() reads them in the other order.
+            if (!s_busSession || rxMs - s_lastCanMs >= BUS_QUIET_MS) {
+                s_busUpMs    = rxMs;
+                s_busSession = s_busSession + 1;
+                evLog(EV_BUS_UP, (uint16_t)s_busSession);
+            }
+            s_lastCanMs = rxMs;              // the sleep timer's only input
+            // SOF..EOF + IFS is 47 bits standard, 67 extended, plus ~10% stuffing.
+            s_busBitsRx += ((msg.extd ? 67 : 47) + 8 * msg.data_length_code) * 11 / 10;
+            if (!remote) {                   // nothing to decode, learn or count as a period
+                censusAdd(msg, rxMs);
+                if (!ssm2FeedFrame(msg)) {   // mid-exchange SSM2/ISO-TP reply
+                    if (!msg.extd && msg.identifier >= OBD_RESPONSE_MIN &&
+                        msg.identifier <= OBD_RESPONSE_MAX) {
+                        handleObdResponse(msg);
+                    } else {
+                        decodeSignals(msg, rxMs);
+                    }
+                }
+            }
+        } while (++burst < 16 && !s_twaiShutdown && !s_twaiReinstall &&
+                 !s_censusResetReq && twai_receive(&msg, 0) == ESP_OK);
     }
 }
 
@@ -3012,11 +3359,12 @@ static void radioObserve(bool alive) {
 }
 
 /**
- * @brief 25 Hz firehose. Broadcasts every metric whose value changed since
- *        its last frame, plus a keep-alive for the ones that did not, as a
- *        MULTI-FRAME BURST: as many ≤250-byte frames as needed, each one a
- *        complete valid packet with its own sequence_id. Slaves merge frames
- *        by metric_id, so the total channel count is unbounded.
+ * @brief 25 Hz firehose + sub-5 ms event-driven state wakeups. Broadcasts
+ *        every metric whose value changed since its last frame, plus a
+ *        keep-alive for the ones that did not, as a MULTI-FRAME BURST: as many
+ *        ≤250-byte frames as needed, each one a complete valid packet with its
+ *        own sequence_id. Slaves merge frames by metric_id, so the total
+ *        channel count is unbounded.
  *
  * Change-driven rather than everything-every-time: with a hundred channels
  * in the store and most of them temperatures, sending only what moved cuts
@@ -3028,12 +3376,10 @@ static void radioObserve(bool alive) {
  * on the old value until the keep-alive. For a needle that is a moment's lag;
  * for a lamp it is the wrong state, and a flashing indicator (lit 350 ms) loses
  * the flash. So a change to an on/off value or a position (@ref isStateMetric)
- * rides in the next STATE_REPEATS bursts too: a loss costs one burst period.
+ * wakes this task immediately (< 5 ms) and rides in the next STATE_REPEATS
+ * scheduled bursts too: a loss costs one burst period.
  */
-static constexpr uint8_t STATE_REPEATS = 2;
-static bool isStateMetric(uint16_t id) {
-    return (id & 0xFF00) == 0x1200 || (id & 0xFF00) == 0x2100 || id == METRIC_ID_GEAR_LEVER;
-}
+static constexpr uint8_t STATE_REPEATS = 3;
 
 static void broadcastTask(void *) {
     static const uint8_t BCAST[6] = TELEMETRY_BROADCAST_ADDR;
@@ -3043,13 +3389,17 @@ static void broadcastTask(void *) {
     uint8_t     slotOf[MAX_MASTER_METRICS];
     bool        changed[MAX_MASTER_METRICS];
     bool lastNight = false;
+    bool earlyWake = false;
+    uint32_t lastSendMs = 0;
+    uint32_t nextTickMs = millis() + Cfg.broadcastMs;
 
     for (;;) {
         // Derived channels from whatever is live now. The engines also do
         // this after each reply, but values read from the bus arrive with no
         // reply at all - listening only, boost and AFR would otherwise freeze.
         masterUpdateDerived();
-        gDerive();
+        if (!earlyWake) gDerive();
+        if (s_bcastWake) xSemaphoreTake(s_bcastWake, 0);
 
         const uint32_t now = millis();
         const bool night = s_night;
@@ -3063,8 +3413,9 @@ static void broadcastTask(void *) {
             MasterMetric &m = s_metrics[i];
             if (!m.used || now - m.lastUpdateMs > Cfg.metricTtlMs) continue;
             const bool moved = !m.everSent || m.value != m.sentValue;
-            const bool due = forceAll || moved || m.repeats ||
-                             now - m.sentMs >= Cfg.keepaliveMs;
+            const bool due = earlyWake
+                ? (forceAll || (moved && isStateMetric(m.id)))
+                : (forceAll || moved || m.repeats || now - m.sentMs >= Cfg.keepaliveMs);
             if (!due) continue;
             fresh[total].metric_id = m.id;
             fresh[total].value     = m.value;
@@ -3102,14 +3453,37 @@ static void broadcastTask(void *) {
                     m.sentMs    = now;
                     m.everSent  = true;
                     if (changed[off + k] && isStateMetric(m.id)) m.repeats = STATE_REPEATS;
-                    else if (m.repeats) m.repeats--;
+                    else if (!earlyWake && m.repeats) m.repeats--;
                 }
                 portEXIT_CRITICAL(&s_metricMux);
             }
             if (total > TELEMETRY_MAX_METRICS)
                 vTaskDelay(1);               // let the radio drain the burst
         }
-        vTaskDelay(pdMS_TO_TICKS(Cfg.broadcastMs));
+
+        lastSendMs = millis();
+        const uint32_t periodMs = Cfg.broadcastMs ? Cfg.broadcastMs : 1;
+        if (!earlyWake) nextTickMs = lastSendMs + periodMs;
+        const int32_t rem = (int32_t)(nextTickMs - lastSendMs);
+        if (rem <= 0) {
+            earlyWake = false;
+            continue;
+        }
+        const uint32_t waitMs = min((uint32_t)rem, periodMs);
+        if (s_bcastWake && xSemaphoreTake(s_bcastWake, pdMS_TO_TICKS(waitMs)) == pdTRUE) {
+            const uint32_t sinceLast = millis() - lastSendMs;
+            const uint32_t coalesceMs = sinceLast < 3 ? (3 - sinceLast) : 1;
+            const int32_t remAfter = (int32_t)(nextTickMs - millis());
+            if (remAfter > (int32_t)coalesceMs) {
+                vTaskDelay(pdMS_TO_TICKS(coalesceMs));
+                earlyWake = (int32_t)(nextTickMs - millis()) > 0;
+            } else {
+                if (remAfter > 0) vTaskDelay(pdMS_TO_TICKS((uint32_t)remAfter));
+                earlyWake = false;
+            }
+        } else {
+            earlyWake = false;
+        }
     }
 }
 
@@ -3727,11 +4101,17 @@ void errKindText(uint8_t code, char *buf, size_t len) {
     snprintf(buf, len, "%s %s in %s", TYPE[code >> 6], (code & 0x20) ? "receiving" : "sending", seg);
 }
 
-/** Radio transmit power, from the setting (esp_wifi: quarter-dBm units). */
-static uint8_t s_radioDbmApplied = 0;
+/** Radio transmit power and ESP-NOW PHY rate, from the settings. */
+static uint8_t s_radioDbmApplied   = 0;
+static uint8_t s_espnowRateApplied = 0;
 static void applyRadioPower() {
     s_radioDbmApplied = Cfg.radioDbm;
     esp_wifi_set_max_tx_power((int8_t)(Cfg.radioDbm * 4));
+    if (s_espnowRateApplied != Cfg.espnowRate) {
+        s_espnowRateApplied = Cfg.espnowRate;
+        const wifi_interface_t ifx = Portal.running() ? WIFI_IF_AP : WIFI_IF_STA;
+        esp_wifi_config_espnow_rate(ifx, Cfg.espnowRate == 1 ? WIFI_PHY_RATE_1M_L : WIFI_PHY_RATE_6M);
+    }
 }
 
 void masterGetStats(MasterStats &out) {
@@ -3869,13 +4249,10 @@ uint64_t masterExtract(const uint8_t *d, uint8_t dlc, uint8_t start, uint8_t len
 }
 
 bool masterCensusEdges(uint32_t id, bool extd, uint8_t out[64]) {
-    const uint8_t n = s_censusUsed;
-    for (uint8_t i = 0; i < n; i++)
-        if (censusAt(i).id == id && censusAt(i).extd == extd) {
-            memcpy(out, censusAt(i).edges, 64);   // bytes: a torn copy is off by one flip at most
-            return true;
-        }
-    return false;
+    const int row = censusFind(id, extd);
+    if (row < 0) return false;
+    memcpy(out, censusAt((size_t)row).edges, 64);   // bytes: a torn copy is off by one flip at most
+    return true;
 }
 
 size_t masterGetMetrics(MetricViewM *out, size_t max) {
@@ -4105,6 +4482,9 @@ static void setupEspNow() {
         WiFi.disconnect(false, true);
         esp_wifi_set_channel(Cfg.wifiChannel, WIFI_SECOND_CHAN_NONE);
     }
+    const wifi_interface_t ifx = viaAp ? WIFI_IF_AP : WIFI_IF_STA;
+    esp_wifi_config_espnow_rate(ifx, Cfg.espnowRate == 1 ? WIFI_PHY_RATE_1M_L : WIFI_PHY_RATE_6M);
+    s_espnowRateApplied = Cfg.espnowRate;
 
     if (esp_now_init() != ESP_OK) {
         log_e("esp_now_init failed");
@@ -4114,7 +4494,7 @@ static void setupEspNow() {
     const uint8_t bcast[6] = TELEMETRY_BROADCAST_ADDR;
     memcpy(peer.peer_addr, bcast, 6);
     peer.channel = Cfg.wifiChannel;
-    peer.ifidx   = viaAp ? WIFI_IF_AP : WIFI_IF_STA;
+    peer.ifidx   = ifx;
     peer.encrypt = false;        // broadcast frames cannot be encrypted
     esp_now_add_peer(&peer);
     esp_now_register_send_cb(onEspNowSent);   // when each packet has gone (radio timing)
@@ -4124,8 +4504,8 @@ static void setupEspNow() {
      * same channel, cannot inject frames into your gauges. Copying it by hand
      * is the only way to set that filter, so it has to be printed somewhere.
      */
-    log_i("ESP-NOW broadcasting on channel %u via %s, this master is %s",
-          Cfg.wifiChannel, viaAp ? "AP" : "STA",
+    log_i("ESP-NOW broadcasting on channel %u (%u Mbps) via %s, this master is %s",
+          Cfg.wifiChannel, (unsigned)(Cfg.espnowRate == 1 ? 1 : 6), viaAp ? "AP" : "STA",
           viaAp ? WiFi.softAPmacAddress().c_str()
                 : WiFi.macAddress().c_str());
 }
@@ -4147,6 +4527,7 @@ SET_LOOP_TASK_STACK_SIZE(12 * 1024);
 
 void setup() {
     s_tasks[5].h = xTaskGetCurrentTaskHandle();     // setup() runs on the loop task
+    Serial.setTxBufferSize(2048);
     Serial.begin(115200);
     log_i("CAN Telemetry Master v%s (proto v%d)", FIRMWARE_VERSION,
           TELEMETRY_PROTO_VERSION);
@@ -4159,6 +4540,7 @@ void setup() {
 
     s_busMutex = xSemaphoreCreateMutex();
     s_obdSem   = xSemaphoreCreateBinary();
+    s_bcastWake = xSemaphoreCreateBinary();
     s_twaiCtl  = xSemaphoreCreateMutex();
     s_twaiReg  = xSemaphoreCreateMutex();
     s_evSaveMutex = xSemaphoreCreateMutex();
@@ -4360,7 +4742,8 @@ void loop() {
     }
     Portal.loop();
     fwUpdateTick(!Cfg.portalOn || Portal.running());
-    if (Cfg.radioDbm != s_radioDbmApplied) applyRadioPower();
+    if (Cfg.radioDbm != s_radioDbmApplied || Cfg.espnowRate != s_espnowRateApplied)
+        applyRadioPower();
     // A save or the evidence log written now would hold the CAN interrupt off
     // for a block erase - frames a raw recording would lose. They wait for the
     // recording to end (a sleep or a restart writes them first). A save asked
@@ -4370,7 +4753,12 @@ void loop() {
         evService();
     }
     portalRescueCheck();
-    delay(10);
+    if (Portal.running() && WiFi.softAPgetStationNum() > 0) {
+        for (int k = 0; k < 3; k++) Portal.loop();
+        delay(1);
+    } else {
+        delay(20);
+    }
 }
 
 /** @} */  // end of master group

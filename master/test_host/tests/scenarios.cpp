@@ -33,6 +33,7 @@
 #include "hal/twai_ll.h"
 #include "sim.h"
 #include "WiFi.h"
+#include "esp_wifi.h"
 #include <map>
 
 /* ───────────────────────────── check plumbing ─────────────────────────── */
@@ -124,8 +125,14 @@ static uint64_t txCount(std::function<bool(const twai_message_t &)> f, double fr
     return n;
 }
 static bool isObd(const twai_message_t &m, int pid = -1) {
-    return (m.identifier == 0x7E0 || m.identifier == 0x7DF) && m.data[0] == 0x02 && m.data[1] == 0x01 &&
-           (pid < 0 || m.data[2] == pid);
+    if (m.identifier != 0x7E0 && m.identifier != 0x7DF) return false;
+    if ((m.data[0] & 0xF0) != 0x00 || m.data[1] != 0x01) return false;
+    const uint8_t n = m.data[0] & 0x0F;
+    if (n < 2 || n > 7) return false;
+    if (pid < 0) return true;
+    for (uint8_t k = 2; k <= n; k++)
+        if (m.data[k] == pid) return true;
+    return false;
 }
 static bool isObdReq(const twai_message_t &m) { return isObd(m); }   // any PID, for txCount
 /** A request of the OBD-II services carried by ISO-TP - trouble codes (03 07
@@ -7603,6 +7610,210 @@ static void scElmHc05State() {
     commonChecks();
 }
 
+static void stepFor(double s) { runUntil(tNow() + s); }
+
+/**
+ * Packed multi-PID Service 01 (obd_multi): up to 6 due PIDs in one 0x7E0
+ * single-frame request, reassembled via ISO-TP, feeding both the metric store
+ * and the ELM327 sniff cache with >2.5x higher PID refresh rate than 1-by-1.
+ */
+static void scObdMultiPidPack() {
+    sim::ecu.obdMultiPid = true;
+    storedConfig(R"({"diag_mode":2,"learn":false,"elm_on":true,"start_delay_s":0,"signals":[]})");
+    boot();
+    runUntil(4.0);
+
+    const uint64_t packed = txCount([](const twai_message_t &m) {
+        return m.identifier == 0x7E0 && (m.data[0] & 0xF0) == 0x00 &&
+               (m.data[0] & 0x0F) >= 3 && m.data[1] == 0x01;
+    }, 0.0, 4.0);
+    check(packed >= 15, "packed multi-PID Mode 01 requests transmitted on 0x7E0",
+          fmt("%llu packed requests", (unsigned long long)packed));
+
+    std::string info;
+    check(freshNear(METRIC_ID_RPM, sim::truth().rpm, 80, info), "RPM fresh from packed reply", info);
+    check(freshNear(METRIC_ID_SPEED, sim::truth().speed, 5, info), "Speed fresh from packed reply", info);
+    check(freshNear(METRIC_ID_COOLANT_TEMP, sim::truth().coolant, 2, info), "Coolant fresh from packed reply", info);
+    check(shown(METRIC_ID_MIL) != nullptr && shown(METRIC_ID_FUEL_SYS) != nullptr,
+          "4-byte PID 01 and 2-byte PID 03 unpacked with exact J1979 wire widths");
+
+    // ELM327 sniff cache populated from unpacked multi-PID replies (zero bus spam).
+    elmSimConnect(true);
+    elmCmd("ATZ\r");
+    elmCmd("ATE0\r");
+    elmCmd("ATS0\r");
+    const double tElm = tNow();
+    const std::string r0c = elmCmd("010C\r", 0.02);
+    const uint64_t singleSent = txCount([](const twai_message_t &m) {
+        return m.identifier == 0x7E0 && m.data[0] == 0x02 && m.data[1] == 0x01 && m.data[2] == 0x0C;
+    }, tElm);
+    check(r0c.find("410C") != std::string::npos && singleSent == 0,
+          "phone app 010C served from multi-PID sniff cache with zero extra CAN frames",
+          fmt("reply %s, %llu single-PID frames", r0c.substr(0, 12).c_str(), (unsigned long long)singleSent));
+
+    // Measure both unconstrained bus efficiency and realistic 15 req/s throughput.
+    portalPost(R"({"req_max_hz":15,"obd_multi":true})");
+    stepFor(0.2);
+    MasterStats s0, s1, s2;
+    masterGetStats(s0);
+    stepFor(2.0);
+    masterGetStats(s1);
+    const uint32_t multiDecoded = s1.obdRx - s0.obdRx;
+
+    portalPost(R"({"obd_multi":false})");
+    stepFor(0.2);
+    masterGetStats(s1);
+    stepFor(2.0);
+    masterGetStats(s2);
+    const uint32_t singleDecoded = s2.obdRx - s1.obdRx;
+    check(multiDecoded >= singleDecoded * 3 && singleDecoded > 0,
+          "at 15 req/s budget, packed multi-PID decodes >= 3x more PIDs/s than single-PID",
+          fmt("multi %u vs single %u in 2 s", multiDecoded, singleDecoded));
+    commonChecks();
+}
+
+/**
+ * Automatic 1-shot fallback when an ECU refuses multi-PID Service 01 (7F 01 12).
+ */
+static void scObdMultiPidFallback() {
+    sim::ecu.obdMultiPid = false;
+    storedConfig(R"({"diag_mode":2,"learn":false,"start_delay_s":0,"signals":[]})");
+    boot();
+    runUntil(3.0);
+
+    const uint64_t packed = txCount([](const twai_message_t &m) {
+        return m.identifier == 0x7E0 && (m.data[0] & 0xF0) == 0x00 &&
+               (m.data[0] & 0x0F) >= 3 && m.data[1] == 0x01;
+    }, 0.0, 3.0);
+    check(packed == 1, "tried multi-PID once, then switched cleanly to single-PID",
+          fmt("%llu multi-PID frames", (unsigned long long)packed));
+    check(logHas("does not answer multi-PID Mode 01"), "logged single-PID fallback once");
+    std::string info;
+    check(freshNear(METRIC_ID_RPM, sim::truth().rpm, 80, info), "RPM live via single-PID fallback", info);
+    commonChecks();
+}
+
+/**
+ * Event-driven < 5 ms ESP-NOW broadcast wakeup on discrete state transitions,
+ * coalescing simultaneous switch bits, plus configurable ESP-NOW PHY rate.
+ */
+static void scBroadcastInstantState() {
+    std::string cfg = sigFile({
+        bodySig(METRIC_ID_TURN_LEFT, 16, 1),
+        bodySig(METRIC_ID_REVERSE,   42, 1),
+    });
+    simfs::files["/config.json"] = cfg;
+    portalPostBeforeBoot(R"({"diag_mode":4,"broadcast_ms":200,"start_delay_s":0})");
+    sim::watchMetric = METRIC_ID_TURN_LEFT;
+    WiFi.stations = 1;   // active phone on SoftAP -> 1 ms adaptive loop pacing
+    boot();
+    check(sim::espnowPhyRate == (int)WIFI_PHY_RATE_6M,
+          "ESP-NOW defaults to 6 Mbps OFDM (~0.42 ms airtime)",
+          fmt("phy %d", sim::espnowPhyRate));
+
+    // Advance midway between 200 ms scheduled ticks so nextTickMs is >100 ms away.
+    runUntil(1.0);
+    const uint64_t pkt0 = sim::espPackets;
+    while (sim::espPackets == pkt0 && tNow() < 1.5) stepFor(0.001);
+    stepFor(0.060);
+
+    sim::watchLog.clear();
+    const uint64_t espBefore = sim::espPackets;
+    const uint64_t tInjectUs = simrtos::nowUs();
+
+    // Flip both TURN_LEFT (byte 2 bit 0 = bit 16) and REVERSE (byte 5 bit 2 = bit 42) in one frame.
+    twai_message_t m = {};
+    m.identifier = 0x3D1;
+    m.data_length_code = 8;
+    m.data[2] = 0x01;
+    m.data[5] = 0x04;
+    injectFrame(m);
+    stepFor(0.005);
+
+    const double latMs = sim::watchLog.empty() ? 999.0 : (sim::watchLog[0].tUs - tInjectUs) / 1e3;
+    check(!sim::watchLog.empty() && sim::watchLog[0].value == 1.0f && latMs < 5.0,
+          "turn-signal state transition broadcast to displays in < 5 ms",
+          fmt("latency %.2f ms (broadcast_ms = 200)", latMs));
+    const sim::Shown *rev = shown(METRIC_ID_REVERSE);
+    const sim::Shown *lev = shown(METRIC_ID_GEAR_LEVER);
+    check(rev && rev->value == 1.0f && lev && (char)lroundf(lev->value) == 'R',
+          "simultaneous reverse switch + derived gear lever 'R' rode in the same wake");
+    check(sim::espPackets - espBefore == 1,
+          "simultaneous state changes coalesced into one ESP-NOW packet",
+          fmt("%llu packets", (unsigned long long)(sim::espPackets - espBefore)));
+
+    portalPost(R"({"espnow_rate":1})");
+    stepFor(0.05);
+    check(sim::espnowPhyRate == (int)WIFI_PHY_RATE_1M_L,
+          "ESP-NOW 1 Mbps long-range applies live from portal",
+          fmt("phy %d", sim::espnowPhyRate));
+    commonChecks();
+}
+
+/**
+ * O(1) hash-indexed CAN census + 64-bit word XOR edge counting across 80+
+ * standard and extended IDs (past CENSUS_FIXED = 48) and across census resets.
+ */
+static void scCensusHashEdges() {
+    storedConfig(R"({"diag_mode":4,"learn":false,"start_delay_s":0,"signals":[]})");
+    boot();
+    stepFor(0.05);
+
+    // Inject 60 standard IDs and 20 extended IDs (including 0x410 in both 11-bit and 29-bit).
+    for (uint32_t i = 0; i < 60; i++) {
+        twai_message_t m = {};
+        m.identifier = 0x400 + i;
+        m.data_length_code = 8;
+        m.data[0] = (uint8_t)i;
+        injectFrame(m);
+    }
+    for (uint32_t i = 0; i < 20; i++) {
+        twai_message_t m = {};
+        m.identifier = (i == 0) ? 0x410 : (0x18FF0000u + i);
+        m.extd = 1;
+        m.data_length_code = 8;
+        m.data[0] = (uint8_t)(0x80u + i);
+        injectFrame(m);
+    }
+    stepFor(0.1);
+    check(masterCensusCount() >= 80, "80+ standard and extended IDs indexed past fixed 48",
+          fmt("%zu rows", masterCensusCount()));
+
+    // Toggle bit 0 four times on 11-bit 0x410, and bit 63 twice on 29-bit 0x410.
+    for (int k = 0; k < 4; k++) {
+        twai_message_t m = {};
+        m.identifier = 0x410;
+        m.data_length_code = 8;
+        m.data[0] = (uint8_t)((0x10u) ^ ((k & 1) ? 0 : 1));
+        injectFrame(m);
+    }
+    for (int k = 0; k < 2; k++) {
+        twai_message_t m = {};
+        m.identifier = 0x410;
+        m.extd = 1;
+        m.data_length_code = 8;
+        m.data[0] = 0x80u;
+        m.data[7] = (k & 1) ? 0x00u : 0x80u;
+        injectFrame(m);
+    }
+    stepFor(0.05);
+
+    uint8_t edStd[64] = {}, edExt[64] = {};
+    check(masterCensusEdges(0x410, false, edStd) && edStd[0] == 4 && edStd[63] == 0,
+          "11-bit 0x410 edge counts exact and isolated from 29-bit 0x410",
+          fmt("bit0=%u bit63=%u", edStd[0], edStd[63]));
+    check(masterCensusEdges(0x410, true, edExt) && edExt[63] == 2 && edExt[0] == 0,
+          "29-bit 0x410 edge counts exact via O(1) hash lookup",
+          fmt("bit0=%u bit63=%u", edExt[0], edExt[63]));
+
+    masterResetCensus();
+    stepFor(0.05);
+    uint8_t edAfter[64] = {};
+    check(!masterCensusEdges(0x410, true, edAfter),
+          "census reset clears hash index cleanly");
+    commonChecks();
+}
+
 static const Scenario SCENARIOS[] = {
     {"auto", scAuto, 0}, {"silent", scSilent, 0}, {"mode_switch", scModeSwitch, 0},
     {"guard", scGuard, 0}, {"guard_off", scGuardOff, 0}, {"idle_errors", scIdleErrors, 0},
@@ -7732,6 +7943,10 @@ static const Scenario SCENARIOS[] = {
     {"elm_hc05_setup_key", scElmHc05SetupKey, 0},
     {"elm_hc05_setup_button", scElmHc05SetupButton, 0},
     {"elm_hc05_state", scElmHc05State, 0},
+    {"obd_multi_pid_pack", scObdMultiPidPack, 0},
+    {"obd_multi_pid_fallback", scObdMultiPidFallback, 0},
+    {"broadcast_instant_state", scBroadcastInstantState, 0},
+    {"census_hash_edges", scCensusHashEdges, 0},
 };
 
 static const Scenario *s_sc = nullptr;

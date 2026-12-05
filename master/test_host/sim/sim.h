@@ -19,6 +19,7 @@ namespace sim {
 struct EcuConfig {
     bool     obdEnabled      = true;   ///< Engine ECU answers Service 01.
     bool     obdPhysical     = true;   ///< ...on 0x7E0 (else only 0x7DF).
+    bool     obdMultiPid     = false;  ///< Engine ECU answers packed multi-PID Mode 01 on 0x7E0 (else NRC 0x12).
     bool     obdNrcUnsupported = true; ///< Physical request for an unsupported PID: NRC 0x31.
     bool     tcmEnabled      = true;   ///< Transmission ECU answers functional requests.
     bool     ssmEnabled      = true;   ///< Engine ECU speaks SSM2.
@@ -304,6 +305,7 @@ extern int installsUnheld;
  *  or dropping its answer - what a tester must not leave behind. */
 extern int isoAbandoned;
 extern int  radioQdbm;         ///< Last esp_wifi_set_max_tx_power() value (quarter dBm).
+extern int  espnowPhyRate;     ///< Last esp_wifi_config_espnow_rate() value (-1 if unset).
 extern std::string serialOut;  ///< Everything written with Serial.printf.
 /** The bit timing the last twai_driver_install() was given. */
 struct TimingView { double samplePct; int sjw; bool triple; };
