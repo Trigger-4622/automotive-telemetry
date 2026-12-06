@@ -89,6 +89,7 @@ static DNSServer s_dns;
  * `uploadfs` step — see the note in MasterConfig.h about why that matters.
  */
 static const char PORTAL_HTML[] PROGMEM = R"HTML(@@PAGE@@)HTML";
+static const uint8_t PORTAL_HTML_GZ[] PROGMEM = {@@PAGE_GZ@@};
 
 void WebPortal::begin() {
     if (!Cfg.portalOn) {
@@ -326,23 +327,31 @@ static void __attribute__((noinline)) addCensusRows(JsonArray ca, bool edges) {
 }
 
 void WebPortal::setupRoutes() {
-    static const char *HEADERS[] = {"Content-Type", "If-None-Match"};
-    s_server.collectHeaders(HEADERS, 2);
+    static const char *HEADERS[] = {"Content-Type", "If-None-Match", "Accept-Encoding"};
+    s_server.collectHeaders(HEADERS, 3);
 
     s_server.on("/", HTTP_GET, []() {
         FwStatus fs;
         fwStatus(fs);
-        char etag[32];
-        snprintf(etag, sizeof etag, "\"p-%s-%u\"", fs.build[0] ? fs.build : "0",
-                 (unsigned)sizeof(PORTAL_HTML));
+        const bool gz = s_server.header("Accept-Encoding").indexOf("gzip") >= 0;
+        char etag[44];
+        snprintf(etag, sizeof etag, "\"p-%s-%u%s\"", fs.build[0] ? fs.build : "0",
+                 (unsigned)sizeof(PORTAL_HTML_GZ), gz ? "-gz" : "");
         s_server.client().setNoDelay(true);
         s_server.sendHeader("ETag", etag);
         s_server.sendHeader("Cache-Control", "no-cache");
+        s_server.sendHeader("Vary", "Accept-Encoding");
         if (s_server.header("If-None-Match") == etag) {
             s_server.send(304, "text/plain", "");
             return;
         }
-        s_server.send_P(200, "text/html", PORTAL_HTML);
+        if (gz) {
+            s_server.sendHeader("Content-Encoding", "gzip");
+            s_server.send_P(200, "text/html; charset=utf-8",
+                            (const char *)PORTAL_HTML_GZ, sizeof(PORTAL_HTML_GZ));
+            return;
+        }
+        s_server.send_P(200, "text/html; charset=utf-8", PORTAL_HTML);
     });
 
     s_server.on("/api/config", HTTP_GET, []() {
