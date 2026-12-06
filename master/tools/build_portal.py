@@ -2,7 +2,7 @@
 
 Fold the portal page into WebPortal.cpp, generating the metric catalogue
 (name, unit, group, decimals) from MasterPacket.h plus curated short names."""
-import io, os, re, sys, json
+import io, os, re, sys, json, gzip
 
 SP = os.path.dirname(os.path.abspath(__file__))
 MASTER = os.path.dirname(SP)                  # master/
@@ -54,7 +54,12 @@ for i, full in NAMES.items():
 js = "{" + ",".join(f"{i}:{json.dumps(v, ensure_ascii=False)}" for i, v in sorted(meta.items())) + "}"
 page = io.open(os.path.join(SP, "portal_page.html"), encoding="utf-8").read().replace("/*META*/", js)
 assert ")HTML\"" not in page
-cpp = io.open(os.path.join(SP, "WebPortal.cpp.in"), encoding="utf-8").read().replace("@@PAGE@@", page)
+gz = gzip.compress(page.encode("utf-8"), compresslevel=9, mtime=0)
+gz_lines = [",".join(f"0x{b:02x}" for b in gz[i:i+24]) for i in range(0, len(gz), 24)]
+gz_hex = "\n" + ",\n".join(gz_lines) + "\n"
+cpp = (io.open(os.path.join(SP, "WebPortal.cpp.in"), encoding="utf-8").read()
+       .replace("@@PAGE@@", page)
+       .replace("@@PAGE_GZ@@", gz_hex))
 out = os.path.join(MASTER, "src", "WebPortal.cpp")
 io.open(out, "w", encoding="utf-8", newline="\n").write(cpp)
 import tempfile
@@ -62,4 +67,4 @@ TMP = tempfile.gettempdir()
 io.open(os.path.join(TMP, "portal_built.html"), "w", encoding="utf-8").write(page)
 io.open(os.path.join(TMP, "portal_built.js"), "w", encoding="utf-8").write(
     page[page.index("<script>") + 8: page.index("</script>")])
-print(f"WebPortal.cpp written: page {len(page)} bytes, {len(meta)} metrics")
+print(f"WebPortal.cpp written: page {len(page)} bytes ({len(gz)} bytes gzip), {len(meta)} metrics")
