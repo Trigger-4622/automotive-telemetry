@@ -792,6 +792,7 @@ esp_err_t __wrap_esp_now_send(const uint8_t *peer, const uint8_t *, size_t) {
 }
 esp_err_t __wrap_esp_wifi_set_max_tx_power(int8_t) { return ESP_OK; }
 esp_err_t __wrap_esp_wifi_set_channel(uint8_t, wifi_second_chan_t) { return ESP_OK; }
+esp_err_t __wrap_esp_wifi_config_espnow_rate(wifi_interface_t, wifi_phy_rate_t) { return ESP_OK; }
 
 /* WebPortal::begin() / loop(), WiFi.mode(), WiFi.disconnect(): never started. */
 #ifdef QEMU_FLASHPROBE

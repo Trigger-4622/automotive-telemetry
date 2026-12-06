@@ -330,6 +330,10 @@ public:
      *  every dB less is less current drawn in bursts from the supply the CAN
      *  transceiver shares (the master has browned out in the car). */
     uint8_t  radioDbm    = 13;
+    /** ESP-NOW PHY data rate: 6 = 6 Mbps OFDM (~0.42 ms airtime, 4x shorter RF
+     *  & 3.3 V rail load for cabin displays + BLE coexistence), 1 = 1 Mbps
+     *  long-range (~100 m). */
+    uint8_t  espnowRate  = 6;
 
     /** @name Tunables - every one editable from the portal's Advanced tab
      *  @{ */
@@ -376,6 +380,9 @@ public:
                                         50 ms PID keeps its share when there is
                                         more to ask than time), 1 each in turn
                                         (the order before this setting).       */
+    bool     obdMulti     = true;  /**< Pack up to 6 due Mode 01 PIDs into one
+                                        physical 0x7E0 query (auto-falls back to
+                                        single-PID if an ECU refuses).         */
     uint16_t ssmTimeoutMs = 1000;  /**< SSM2 reply wait.                       */
     uint16_t coverMs      = 2500;  /**< A value this fresh from a better
                                         source is not requested again.         */

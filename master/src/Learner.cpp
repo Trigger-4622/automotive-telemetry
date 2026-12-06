@@ -155,18 +155,29 @@ uint8_t nonZeroHighRpmBit(uint16_t m) {
 
 static constexpr uint8_t MIN_DISTINCT_RAW = 12;
 
+enum : uint8_t {
+    SF_SAW_SMALL_POS = 1u << 0, /**< Saw signed value in [1 .. 2^(len-2)-1].   */
+    SF_SAW_SMALL_NEG = 1u << 1, /**< Saw signed value in [-2^(len-2) .. -1].   */
+    SF_SEAM_WRAPPED  = 1u << 2, /**< Jumped > half full-scale (+127 <-> -128). */
+    SF_SPAWNED_SIGN  = 1u << 3, /**< Signed twin already added to s_c.         */
+    SF_HAS_PREV      = 1u << 4, /**< prevSigned is valid.                      */
+};
+
 /** @brief A field of a frame being tried, and its value when first seen
  *         (sums are centred on it for float precision). */
 struct Cand {
     uint32_t id;
     uint8_t  start, len;
     bool     be;
+    bool     isSigned;                  /**< Two's-complement signed integer. */
     float    x0;
-    uint8_t  ci;
     uint32_t bornMs;
     uint16_t seenRaw[MIN_DISTINCT_RAW]; /**< Distinct raw values observed (up to 12). */
+    int16_t  prevSigned;                /**< Last signed interpretation for seam check. */
+    uint8_t  ci;
     uint8_t  nSeenRaw;
     uint8_t  zeroHighRpmMask;           /**< Bits of nonZeroHighRpmBit() that saw raw 0 at >1000 RPM. */
+    uint8_t  signFlags;                 /**< SF_* zero-crossing / wrap tracking. */
 };
 struct BitCand { uint32_t id; uint8_t bit; uint8_t ci; };
 
@@ -238,8 +249,11 @@ static inline uint16_t id16(uint32_t id) {
  *  of them at eight bytes were 4 KB. */
 struct Evicted {
     uint16_t id; uint8_t start, lenBe;
-    bool is(uint32_t i, uint8_t s, uint8_t l, bool b) const {
-        return id == id16(i) && start == s && lenBe == (uint8_t)(l | (b ? 0x80 : 0));
+    static inline uint8_t packFlags(uint8_t l, bool b, bool sg) {
+        return (uint8_t)((l & 0x3Fu) | (b ? 0x80u : 0u) | (sg ? 0x40u : 0u));
+    }
+    bool is(uint32_t i, uint8_t s, uint8_t l, bool b, bool sg) const {
+        return id == id16(i) && start == s && lenBe == packFlags(l, b, sg);
     }
 };
 struct Sample { uint16_t metric; float value; };
@@ -282,7 +296,7 @@ uint16_t s_learned[MAX_LEARNED]; volatile size_t s_nLearned = 0;
 volatile bool s_resetReq = false;
 bool s_fullLogged = false, s_tableFullLogged = false;
 /** Fields that found the table full on this discovery pass (see swapIn()). */
-struct Want { uint32_t id; uint8_t start, len; bool be; uint8_t ci; };
+struct Want { uint32_t id; uint8_t start, len; bool be, isSigned; uint8_t ci; };
 Want     s_want[SWAP_MAX]; size_t s_nWant = 0;
 size_t   s_discStart = 0;     /**< Census row the next discovery pass starts at. */
 uint32_t s_swapped = 0;       /**< Fields swapped in so far (the portal's log). */
@@ -307,14 +321,37 @@ uint32_t s_swapped = 0;       /**< Fields swapped in so far (the portal's log). 
  */
 struct Pend { bool valid; bool yb; float yc; uint32_t band; bool settled; };
 Pend    *s_apend = nullptr, *s_bpend = nullptr;   /**< One per slot, as s_ar / s_br. */
-float   *s_px  = nullptr;   /**< [cand * s_slotsA + slot]: field, NAN = frame missing. */
+float   *s_px  = nullptr;   /**< [slot * s_maxC + cand]: field, NAN = frame missing. */
 uint8_t *s_pbx = nullptr;   /**< [slot * s_bBytes + bit/8]: bit value held.       */
 uint8_t *s_pbv = nullptr;   /**< ...and whether it was there to hold.             */
 size_t   s_bBytes = 0;
 
+/* Once-per-pass pre-extracted candidate state in fast internal SRAM. */
+enum : uint8_t { CF_FAST = 1u << 0, CF_ZERO = 1u << 1 };
+constexpr uint16_t AGE_INVALID = 0xFFFFu;
+float    s_curDx[MAX_C];
+uint16_t s_curAge[MAX_C];
+uint8_t  s_curFlags[MAX_C];
+uint16_t s_curBitAge[MAX_B];
+uint8_t  s_curBitVal[(MAX_B + 7) / 8];
+uint32_t s_passSeq = 0;
+uint32_t s_slotPassA[NA_PS] = {};
+uint32_t s_slotPassB[NB_PS] = {};
+
 inline bool getBit(const uint8_t *m, size_t i) { return (m[i >> 3] >> (i & 7)) & 1; }
 inline void putBit(uint8_t *m, size_t i, bool v) {
     if (v) m[i >> 3] |= (uint8_t)(1 << (i & 7)); else m[i >> 3] &= (uint8_t)~(1 << (i & 7));
+}
+
+inline float extractValue(const uint8_t *d, uint8_t dlc, uint8_t start, uint8_t len, bool be, bool isSigned,
+                          uint64_t *rawOut = nullptr) {
+    const uint64_t raw = masterExtract(d, dlc, start, len, be);
+    if (rawOut) *rawOut = raw;
+    if (isSigned && len >= 2 && len <= 16) {
+        const uint64_t signBit = 1ULL << (len - 1);
+        if (raw & signBit) return (float)((int64_t)raw - (int64_t)(signBit << 1));
+    }
+    return (float)raw;
 }
 
 bool alreadyLearned(uint16_t m) {
@@ -330,8 +367,7 @@ int findSlot(Ref *arr, size_t n, uint16_t m) {
 /**
  * @brief Give a value a slot, recycling one that is learned, hopeless or
  *        quiet - or, for a value that is moving, one whose own value has
- *        not moved for STILL_MS. Its column of sums is cleared for the
- *        newcomer.
+ *        not moved for STILL_MS. Its row of sums is cleared for the newcomer.
  */
 int allocSlot(bool bit, uint16_t m, bool moving) {
     Ref *arr = bit ? s_br : s_ar;
@@ -357,8 +393,15 @@ int allocSlot(bool bit, uint16_t m, bool moving) {
     arr[victim].best = -1;
     arr[victim].allocMs = arr[victim].lastMoveMs = now;
     (bit ? s_bpend : s_apend)[victim].valid = false;      // the old value's sample
-    if (bit) for (size_t i = 0; i < s_nb; i++) memset(&s_bacc[i * s_slotsB + victim], 0, sizeof(BitAcc));
-    else     for (size_t i = 0; i < s_nc; i++) memset(&s_acc[i * s_slotsA + victim], 0, sizeof(Acc));
+    if (bit) {
+        if ((size_t)victim < NB_PS) s_slotPassB[victim] = 0;
+        memset(&s_bacc[(size_t)victim * s_maxB], 0, sizeof(BitAcc) * s_nb);
+    } else {
+        if ((size_t)victim < NA_PS) s_slotPassA[victim] = 0;
+        memset(&s_acc[(size_t)victim * s_maxC], 0, sizeof(Acc) * s_nc);
+        float *px = &s_px[(size_t)victim * s_maxC];
+        for (size_t i = 0; i < s_nc; i++) px[i] = NAN;
+    }
     return victim;
 }
 
@@ -449,35 +492,31 @@ void loadExclusions() {
 }
 
 /**
- * @brief The census, a row at a time.
- *
- * The learner used to copy all of it for every batch of readings - 4 KB kept
- * for the purpose - and only ever looks at one frame at once. One row is held,
- * the one last asked for: candidates of one frame sit together, so it is
- * fetched once for all of them.
+ * @brief Lazy per-row census reader with a once-per-pass row cache so each
+ *        census row is copied from main.cpp at most once per work() pass,
+ *        regardless of candidate ordering after evict()/swapIn().
  */
 class Census {
 public:
-    Census() : _n(masterCensusCount()) { s_at = -1; }
+    Census() : _n(min<size_t>(masterCensusCount(), 128)) {
+        memset(s_state, 0, _n);
+    }
     size_t size() const { return _n; }
-    /** Row @p i, or nullptr. Good until the next call. */
+    /** Row @p i, or nullptr. Cached for the lifetime of this Census pass. */
     const CensusView *row(size_t i) {
         if (i >= _n) return nullptr;
-        if (s_at != (int)i) {
-            s_at = -1;
-            if (!masterCensusRow(i, s_row)) return nullptr;   // reset under us
-            s_at = (int)i;
+        if (s_state[i] == 0) {
+            s_state[i] = masterCensusRow(i, s_rows[i]) ? 1 : 2;
         }
-        return &s_row;
+        return s_state[i] == 1 ? &s_rows[i] : nullptr;
     }
 private:
     size_t _n;
-    // The row held: the learner task's alone, and not on its stack.
-    static CensusView s_row;
-    static int        s_at;
+    static CensusView s_rows[128];
+    static uint8_t    s_state[128];
 };
-CensusView Census::s_row;
-int        Census::s_at = -1;
+CensusView Census::s_rows[128];
+uint8_t    Census::s_state[128];
 
 const CensusView *lookup(Census &cen, uint32_t id, uint8_t &ci) {
     const CensusView *e = cen.row(ci);
@@ -489,24 +528,57 @@ const CensusView *lookup(Census &cen, uint32_t id, uint8_t &ci) {
     return nullptr;
 }
 
-/**
- * @brief lookup() for a loop over fields: fields of one frame sit next to each
- *        other, so the row found for the field before serves the next one -
- *        17.8 million lookups in the simulator's drive (callgrind, 2026-12-04),
- *        most of them for the row just found.
- */
-struct RowRun {
-    uint32_t id = 0;
-    uint8_t  ci = 0xFF;
-    const CensusView *e = nullptr;
-    inline const CensusView *of(Census &cen, uint32_t fid, uint8_t &fci) {
-        if (e && fid == id && fci == ci) return e;
-        e  = lookup(cen, fid, fci);              // may move fci to the row's new place
-        id = fid;
-        ci = fci;
-        return e;
+/** @brief Pre-extract every active analog and bit candidate once per work() pass. */
+void prepareBatch(Census &cen) {
+    for (size_t i = 0; i < s_nc; i++) {
+        Cand &c = s_c[i];
+        const CensusView *e = lookup(cen, c.id, c.ci);
+        if (!e || e->ageMs > 5000) {
+            s_curAge[i]   = AGE_INVALID;
+            s_curFlags[i] = 0;
+            s_curDx[i]    = NAN;
+            continue;
+        }
+        uint64_t raw64 = 0;
+        const float val = extractValue(e->data, e->dlc, c.start, c.len, c.be, c.isSigned, &raw64);
+        const uint16_t raw16 = (uint16_t)raw64;
+        if (c.nSeenRaw < MIN_DISTINCT_RAW) {
+            bool seen = false;
+            for (uint8_t k = 0; k < c.nSeenRaw; k++)
+                if (c.seenRaw[k] == raw16) { seen = true; break; }
+            if (!seen) c.seenRaw[c.nSeenRaw++] = raw16;
+        }
+        if (c.len == 8 || c.len == 16) {
+            const int32_t sv   = (c.len == 8) ? (int32_t)(int8_t)raw64 : (int32_t)(int16_t)raw64;
+            const int32_t half = 1 << (c.len - 1);
+            const int32_t qtr  = 1 << (c.len - 2);
+            if ((c.signFlags & SF_HAS_PREV) && abs(sv - (int32_t)c.prevSigned) > half)
+                c.signFlags |= SF_SEAM_WRAPPED;
+            c.prevSigned = (int16_t)sv;
+            c.signFlags |= SF_HAS_PREV;
+            if (sv > 0 && sv < qtr)   c.signFlags |= SF_SAW_SMALL_POS;
+            if (sv < 0 && sv >= -qtr) c.signFlags |= SF_SAW_SMALL_NEG;
+        }
+        uint8_t fl = 0;
+        if (e->periodMs > 0 && e->periodMs <= 60 && e->ageMs <= 60) fl |= CF_FAST;
+        if (raw64 == 0) fl |= CF_ZERO;
+        s_curAge[i]   = (uint16_t)e->ageMs;
+        s_curFlags[i] = fl;
+        s_curDx[i]    = val - c.x0;
     }
-};
+    memset(s_curBitVal, 0, (s_nb + 7) / 8);
+    for (size_t i = 0; i < s_nb; i++) {
+        BitCand &b = s_b[i];
+        const CensusView *e = lookup(cen, b.id, b.ci);
+        if (!e || e->ageMs > 5000 || b.bit / 8 >= e->dlc) {
+            s_curBitAge[i] = AGE_INVALID;
+            continue;
+        }
+        s_curBitAge[i] = (uint16_t)e->ageMs;
+        if ((e->data[b.bit / 8] >> (b.bit % 8)) & 1)
+            s_curBitVal[i >> 3] |= (uint8_t)(1u << (i & 7));
+    }
+}
 
 /** @return true when this field must not be proposed for this value with
  *          slope @p k: rejected twice, or once with this same slope (2 %). */
@@ -625,14 +697,14 @@ bool tooCoarse(double k, float need, const Ref &r) {
     return step > need * 0.25 && step > 3.0 * r.quantum;
 }
 
-bool isDead(uint32_t id, uint8_t start, uint8_t len, bool be) {
+bool isDead(uint32_t id, uint8_t start, uint8_t len, bool be, bool isSigned) {
     for (size_t i = 0; i < s_ndead; i++)
-        if (s_dead[i].is(id, start, len, be)) return true;
+        if (s_dead[i].is(id, start, len, be, isSigned)) return true;
     return false;
 }
 
-void markDead(uint32_t id, uint8_t start, uint8_t len, bool be) {
-    s_dead[s_deadHead] = { id16(id), start, (uint8_t)(len | (be ? 0x80 : 0)) };
+void markDead(uint32_t id, uint8_t start, uint8_t len, bool be, bool isSigned) {
+    s_dead[s_deadHead] = { id16(id), start, Evicted::packFlags(len, be, isSigned) };
     s_deadHead = (s_deadHead + 1) % MAX_DEAD;
     if (s_ndead < MAX_DEAD) s_ndead++;
 }
@@ -643,6 +715,8 @@ void resetAll() {
     memset(s_br, 0, sizeof(Ref) * s_slotsB);
     memset(s_apend, 0, sizeof(Pend) * s_slotsA);
     memset(s_bpend, 0, sizeof(Pend) * s_slotsB);
+    memset(s_slotPassA, 0, sizeof(s_slotPassA));
+    memset(s_slotPassB, 0, sizeof(s_slotPassB));
     s_nex = s_exHead = s_ndead = s_deadHead = s_nWatch = 0;
     s_fullLogged = s_tableFullLogged = false;
     loadExclusions();       // rejections are not progress: they outlast a restart of learning
@@ -650,42 +724,58 @@ void resetAll() {
 
 /* ─────────────────────────── candidate discovery ───────────────────────── */
 
-void initCand(Cand &dst, uint32_t id, uint8_t start, uint8_t len, bool be, uint8_t ci,
-              uint64_t raw0, uint32_t now) {
+void initCand(Cand &dst, uint32_t id, uint8_t start, uint8_t len, bool be, bool isSigned,
+              uint8_t ci, const CensusView &e, uint32_t now) {
     memset(&dst, 0, sizeof(dst));
-    dst.id = id; dst.start = start; dst.len = len; dst.be = be;
-    dst.x0 = (float)raw0; dst.ci = ci; dst.bornMs = now;
+    uint64_t raw0 = 0;
+    const float v0 = extractValue(e.data, e.dlc, start, len, be, isSigned, &raw0);
+    dst.id = id; dst.start = start; dst.len = len; dst.be = be; dst.isSigned = isSigned;
+    dst.x0 = v0; dst.ci = ci; dst.bornMs = now;
     dst.seenRaw[0] = (uint16_t)raw0;
     dst.nSeenRaw = 1;
+    if (len == 8 || len == 16) {
+        const int32_t sv  = (len == 8) ? (int32_t)(int8_t)raw0 : (int32_t)(int16_t)raw0;
+        const int32_t qtr = 1 << (len - 2);
+        dst.prevSigned = (int16_t)sv;
+        dst.signFlags  = SF_HAS_PREV;
+        if (sv > 0 && sv < qtr)   dst.signFlags |= SF_SAW_SMALL_POS;
+        if (sv < 0 && sv >= -qtr) dst.signFlags |= SF_SAW_SMALL_NEG;
+    }
 }
 
-void addCand(const CensusView &e, uint8_t ci, uint8_t start, uint8_t len, bool be) {
-    if (isDead(e.id, start, len, be)) return;
+void addCand(const CensusView &e, uint8_t ci, uint8_t start, uint8_t len, bool be, bool isSigned = false) {
+    if (isDead(e.id, start, len, be, isSigned)) return;
     for (size_t i = 0; i < s_nc; i++)
-        if (s_c[i].id == e.id && s_c[i].start == start && s_c[i].len == len && s_c[i].be == be)
+        if (s_c[i].id == e.id && s_c[i].start == start && s_c[i].len == len &&
+            s_c[i].be == be && s_c[i].isSigned == isSigned)
             return;
     if (s_nc >= s_maxC) {
         if (!s_fullLogged) { s_fullLogged = true; log_i("learner: field table full, evicting as it goes"); }
         bool wanted = false;
         for (size_t i = 0; i < s_nWant; i++)
-            wanted |= s_want[i].id == e.id && s_want[i].start == start && s_want[i].len == len && s_want[i].be == be;
-        if (!wanted && s_nWant < SWAP_MAX) s_want[s_nWant++] = { e.id, start, len, be, ci };
+            wanted |= s_want[i].id == e.id && s_want[i].start == start && s_want[i].len == len &&
+                      s_want[i].be == be && s_want[i].isSigned == isSigned;
+        if (!wanted && s_nWant < SWAP_MAX) s_want[s_nWant++] = { e.id, start, len, be, isSigned, ci };
         return;
     }
-    initCand(s_c[s_nc], e.id, start, len, be, ci, masterExtract(e.data, e.dlc, start, len, be), millis());
-    memset(&s_acc[s_nc * s_slotsA], 0, sizeof(Acc) * s_slotsA);
-    for (size_t ai = 0; ai < s_slotsA; ai++) s_px[s_nc * s_slotsA + ai] = NAN;  // nothing held yet
+    initCand(s_c[s_nc], e.id, start, len, be, isSigned, ci, e, millis());
+    for (size_t ai = 0; ai < s_slotsA; ai++) {
+        s_acc[ai * s_maxC + s_nc] = Acc{};
+        s_px[ai * s_maxC + s_nc]  = NAN;  // nothing held yet
+    }
     s_nc++;
 }
 
 void addBit(const CensusView &e, uint8_t ci, uint8_t bit) {
-    if (isDead(e.id, bit, 1, false)) return;
+    if (isDead(e.id, bit, 1, false, false)) return;
     for (size_t i = 0; i < s_nb; i++)
         if (s_b[i].id == e.id && s_b[i].bit == bit) return;
     if (s_nb >= s_maxB) return;
     s_b[s_nb] = { e.id, bit, ci };
-    memset(&s_bacc[s_nb * s_slotsB], 0, sizeof(BitAcc) * s_slotsB);
-    for (size_t bi = 0; bi < s_slotsB; bi++) putBit(&s_pbv[bi * s_bBytes], s_nb, false);
+    for (size_t bi = 0; bi < s_slotsB; bi++) {
+        s_bacc[bi * s_maxB + s_nb] = BitAcc{};
+        putBit(&s_pbv[bi * s_bBytes], s_nb, false);
+    }
     s_nb++;
 }
 
@@ -693,16 +783,35 @@ void addBit(const CensusView &e, uint8_t ci, uint8_t bit) {
  * @brief Turn every byte that has ever changed into candidate fields.
  *
  * Runs every two seconds, so a byte that only starts moving once the car
- * does joins the moment it first changes. 8-bit fields at every byte, 16-bit
- * Intel and Motorola pairs, and 12/14-bit variants where status flags share
- * the top of a byte.
+ * does joins the moment it first changes:
+ *  - 8-bit fields at every byte.
+ *  - 16-bit Intel/Motorola pairs across adjacent changing bytes plus 12/14-bit
+ *    variants where upper bits toggle alongside lower value bits (and 10-bit
+ *    masked variants where a zero-bit gap separates flags from value bits).
+ *  - Two's-complement signed 8/16-bit twins promoted automatically as soon as
+ *    an unsigned candidate smoothly crosses zero without wrapping at +-half-scale.
  */
 void discover(Census &cen) {
-    // Each pass starts one row further on: when places are scarce, the frames
-    // at the end of the census would otherwise always be last in line.
     const size_t rows = cen.size();
     if (rows) s_discStart = (s_discStart + 1) % rows;
     s_nWant = 0;
+
+    // First promote any unsigned 8/16-bit candidate that smoothly crossed zero
+    // (saw [-qtr..-1] and [+1..+qtr-1] without jumping across the +-half seam).
+    const size_t nExisting = s_nc;
+    for (size_t i = 0; i < nExisting; i++) {
+        if (s_c[i].isSigned || (s_c[i].len != 8 && s_c[i].len != 16)) continue;
+        constexpr uint8_t NEED_MASK = SF_SAW_SMALL_POS | SF_SAW_SMALL_NEG | SF_SEAM_WRAPPED | SF_SPAWNED_SIGN;
+        if ((s_c[i].signFlags & NEED_MASK) != (SF_SAW_SMALL_POS | SF_SAW_SMALL_NEG)) continue;
+        uint8_t ci = s_c[i].ci;
+        const CensusView *e = lookup(cen, s_c[i].id, ci);
+        if (!e) continue;
+        s_c[i].ci = ci;
+        const size_t before = s_nc;
+        addCand(*e, ci, s_c[i].start, s_c[i].len, s_c[i].be, true);
+        if (s_nc > before) s_c[i].signFlags |= SF_SPAWNED_SIGN;
+    }
+
     for (size_t j = 0; j < rows; j++) {
         const size_t i = (s_discStart + j) % rows;
         const CensusView *row = cen.row(i);
@@ -718,15 +827,17 @@ void discover(Census &cen) {
                 if (ch & (1 << b)) addBit(e, ci, 8 * k + b);
             // A single changing bit is a flag, not a value.
             if ((ch & (ch - 1)) == 0 && !(k + 1 < e.dlc && e.changed[k + 1])) continue;
-            addCand(e, ci, 8 * k, 8, false);
+            addCand(e, ci, 8 * k, 8, false, false);
             if (k + 1 < e.dlc && e.changed[k + 1]) {
                 const uint8_t hi = e.changed[k + 1];
-                addCand(e, ci, 8 * k, 16, false);
-                if ((hi & 0xC0) && (hi & 0x3F)) addCand(e, ci, 8 * k, 14, false);
-                if ((hi & 0xF0) && (hi & 0x0F)) addCand(e, ci, 8 * k, 12, false);
-                addCand(e, ci, 8 * k + 7, 16, true);
-                if ((ch & 0xC0) && (ch & 0x3F)) addCand(e, ci, 8 * k + 5, 14, true);
-                if ((ch & 0xF0) && (ch & 0x0F)) addCand(e, ci, 8 * k + 3, 12, true);
+                addCand(e, ci, 8 * k, 16, false, false);
+                if ((hi & 0xC0) && (hi & 0x3F)) addCand(e, ci, 8 * k, 14, false, false);
+                if ((hi & 0xF0) && (hi & 0x0F)) addCand(e, ci, 8 * k, 12, false, false);
+                if ((hi & 0xF0) && !(hi & 0x0C) && (hi & 0x03)) addCand(e, ci, 8 * k, 10, false, false);
+                addCand(e, ci, 8 * k + 7, 16, true, false);
+                if ((ch & 0xC0) && (ch & 0x3F)) addCand(e, ci, 8 * k + 5, 14, true, false);
+                if ((ch & 0xF0) && (ch & 0x0F)) addCand(e, ci, 8 * k + 3, 12, true, false);
+                if ((ch & 0xF0) && !(ch & 0x0C) && (ch & 0x03)) addCand(e, ci, 8 * k + 1, 10, true, false);
             }
         }
     }
@@ -756,88 +867,103 @@ void trackSwing(Ref &r, float y) {
     if (r.swings != swings) r.lastMoveMs = millis();
 }
 
-/** @brief Count the held analog sample of slot @p ai into its sums. */
+inline void welfordAdd(Acc &a, float x, float yc, uint32_t band) {
+    a.n += 1;
+    const float dx = x - a.mx, dy = yc - a.my;
+    a.mx += dx / a.n;
+    a.my += dy / a.n;
+    a.m2x += dx * (x - a.mx);
+    a.m2y += dy * (yc - a.my);
+    a.cxy += dx * (yc - a.my);
+    a.levels |= band;
+    if (a.n >= 2048) { a.n *= 0.5f; a.m2x *= 0.5f; a.m2y *= 0.5f; a.cxy *= 0.5f; }
+}
+
+/** @brief Count the held analog sample of slot @p ai into its sums.
+ *         Slot-major layout (`[ai * s_maxC + i]`) walks PSRAM sequentially
+ *         instead of jumping 4.8 KB per step across 32-byte cache lines. */
 void commitAnalog(size_t ai) {
     const Pend &p = s_apend[ai];
+    const float *px = &s_px[ai * s_maxC];
+    Acc *acc = &s_acc[ai * s_maxC];
     for (size_t i = 0; i < s_nc; i++) {
-        const float x = s_px[i * s_slotsA + ai];
+        const float x = px[i];
         if (isnan(x)) continue;                       // frame was not there
-        Acc &a = s_acc[i * s_slotsA + ai];
-        a.n += 1;
-        const float dx = x - a.mx, dy = p.yc - a.my;
-        a.mx += dx / a.n;
-        a.my += dy / a.n;
-        a.m2x += dx * (x - a.mx);
-        a.m2y += dy * (p.yc - a.my);
-        a.cxy += dx * (p.yc - a.my);
-        a.levels |= p.band;
-        if (a.n >= 2048) { a.n *= 0.5f; a.m2x *= 0.5f; a.m2y *= 0.5f; a.cxy *= 0.5f; }
+        welfordAdd(acc[i], x, p.yc, p.band);
     }
 }
 
-void sampleAnalog(size_t ai, float y, Census &cen) {
+void sampleAnalog(size_t ai, float y, bool highRpm) {
     Ref &r = s_ar[ai];
+    const uint32_t now = millis();
     const bool first = !r.init;
+    const uint32_t dtMs = first ? 0 : (now - r.lastMs);
+    if (!first && dtMs == 0 && y == r.prevY && ai < NA_PS && s_slotPassA[ai] == s_passSeq) {
+        r.samples++;
+        return;
+    }
+    if (ai < NA_PS) s_slotPassA[ai] = s_passSeq;
     trackSwing(r, y);
     r.samples++;
-    r.lastMs = millis();
-    /*
-     * Fit on steady samples only. A requested value is tens of milliseconds
-     * older than the broadcast frame beside it; while it moves fast that lag
-     * alone scatters the fit. Holding still at a few levels gives clean
-     * samples, and the movement still counts toward the swing test. Steady
-     * on both sides: the held sample counts only if this one did not move
-     * away from it (see Pend).
-     */
+    r.lastMs = now;
+    if (r.state == LS_LEARNED) return;
+
     const float need = needFor(r.metric, r.ymin, r.ymax);
     const float step = first ? 0 : fabsf(y - r.prevY);
     const bool steady = first || step <= need * Cfg.learnSteady;
     if (step > 1e-6f && (r.quantum == 0 || step < r.quantum)) r.quantum = step;
     r.prevY = y;
-    const uint32_t now = millis();
     if (first || fabsf(y - r.levelY) > need * Cfg.learnSteady) { r.levelY = y; r.levelSince = now; }
     Pend &p = s_apend[ai];
     if (p.valid && steady) commitAnalog(ai);
     p.valid = false;
-    if (!steady) return;
+
+    const uint8_t zbit = nonZeroHighRpmBit(r.metric);
+    const bool checkZeroRpm = zbit && highRpm && y > max(2.0f, need * Cfg.learnSteady * 2.0f);
+    const float yc = y - r.y0;
+    const uint32_t band = 1u << ((uint32_t)(int32_t)floorf(yc / (need * 0.5f)) & 31);
+
+    if (!steady) {
+        /*
+         * Rate-scaled fast-frame sampling for slow-polled references (dtMs >= 1 s,
+         * e.g. single-address SSM2 rounds taking 3-9 s): requiring two readings
+         * within 0.1 * need across 6-18 s starved non-idle bands. Over ~35 ms of
+         * ECU turnaround + half frame period, lag error is step * (35 / dtMs);
+         * keeping that <= 0.14 * need (step <= 4.0 * need * dtS, capped at 12 * need)
+         * pairs >= 16.7 Hz broadcast frames (CF_FAST) cleanly across smooth sweeps
+         * while 1 Hz frames (0x705) keep the strict two-sided settled gate.
+         */
+        if (!first && dtMs >= 1000 && !isDiscreteMetric(r.metric)) {
+            const float maxStep = need * min(12.0f, 4.0f * (float)dtMs * 0.001f);
+            if (step <= maxStep) {
+                Acc *acc = &s_acc[ai * s_maxC];
+                for (size_t i = 0; i < s_nc; i++) {
+                    const uint8_t fl = s_curFlags[i];
+                    if (checkZeroRpm && (fl & CF_ZERO) && s_curAge[i] != AGE_INVALID)
+                        s_c[i].zeroHighRpmMask |= zbit;
+                    if (!(fl & CF_FAST)) continue;
+                    welfordAdd(acc[i], s_curDx[i], yc, band);
+                }
+            }
+        }
+        return;
+    }
 
     // Hold this one until the next reading vouches for it.
     p.valid = true;
-    p.yc    = y - r.y0;
-    p.band  = 1u << ((uint32_t)(int32_t)floorf(p.yc / (need * 0.5f)) & 31);
-    /*
-     * Only a frame that arrived after the value settled at this level: one
-     * from before may show the level it left. A frame sent ten times a second
-     * always is; one sent once a second (the car's 0x705: MAF, fuel level)
-     * was paired with readings up to a second newer, every change of the
-     * value scattered the fit, and the MAF was never found there
-     * (learn_slow_frame).
-     */
+    p.yc    = yc;
+    p.band  = band;
     const uint32_t settled = now - r.levelSince;
-    float liveRpm = 0; uint32_t rpmAge = 0; uint8_t rpmSrc = 0;
-    const bool highRpm = metricLookup(METRIC_ID_RPM, liveRpm, rpmAge, rpmSrc) &&
-                         rpmAge < 2000 && liveRpm > 1000.0f;
-    RowRun run;
+    float *px = &s_px[ai * s_maxC];
     for (size_t i = 0; i < s_nc; i++) {
-        Cand &c = s_c[i];
-        const CensusView *e = run.of(cen, c.id, c.ci);
-        if (!e || e->ageMs > 5000 || e->ageMs > settled) {
-            s_px[i * s_slotsA + ai] = NAN;
+        const uint16_t age = s_curAge[i];
+        if (age == AGE_INVALID || age > settled) {
+            px[i] = NAN;
             continue;
         }
-        const uint64_t raw64 = masterExtract(e->data, e->dlc, c.start, c.len, c.be);
-        const uint16_t raw16 = (uint16_t)raw64;
-        if (c.nSeenRaw < MIN_DISTINCT_RAW) {
-            bool seen = false;
-            for (uint8_t k = 0; k < c.nSeenRaw; k++)
-                if (c.seenRaw[k] == raw16) { seen = true; break; }
-            if (!seen) c.seenRaw[c.nSeenRaw++] = raw16;
-        }
-        const uint8_t zbit = nonZeroHighRpmBit(r.metric);
-        if (zbit && raw64 == 0 && highRpm &&
-            y > max(2.0f, need * Cfg.learnSteady * 2.0f))
-            c.zeroHighRpmMask |= zbit;
-        s_px[i * s_slotsA + ai] = (float)raw64 - c.x0;
+        if (checkZeroRpm && (s_curFlags[i] & CF_ZERO))
+            s_c[i].zeroHighRpmMask |= zbit;
+        px[i] = s_curDx[i];
     }
 }
 
@@ -845,50 +971,53 @@ void sampleAnalog(size_t ai, float y, Census &cen) {
 void commitBits(size_t bi, bool yb) {
     const Ref &r = s_br[bi];
     const uint8_t *vx = &s_pbx[bi * s_bBytes], *vv = &s_pbv[bi * s_bBytes];
+    BitAcc *bacc = &s_bacc[bi * s_maxB];
     for (size_t i = 0; i < s_nb; i++) {
         if (!getBit(vv, i)) continue;
         const bool xb = getBit(vx, i);
-        BitAcc &a = s_bacc[i * s_slotsB + bi];
+        BitAcc &a = bacc[i];
         if (a.n == 0) a.tog0 = r.toggles;
         a.n++; if (xb == yb) a.agree++; if (yb) a.ones++; if (xb) a.xones++;
         if (a.n >= 60000) { a.n /= 2; a.agree /= 2; a.ones /= 2; a.xones /= 2; }
     }
 }
 
-void sampleBit(size_t bi, float y, Census &cen) {
+void sampleBit(size_t bi, float y) {
     Ref &r = s_br[bi];
+    const uint32_t now = millis();
     const bool yb = y > 0.5f;
     const bool same = r.init && yb == r.lastBit;
+    if (r.init && now == r.lastMs && same && bi < NB_PS && s_slotPassB[bi] == s_passSeq) {
+        r.samples++;
+        if (yb && r.ones < 65535) r.ones++;
+        return;
+    }
+    if (bi < NB_PS) s_slotPassB[bi] = s_passSeq;
     if (r.init && !same) {
         if (r.toggles < 65535) r.toggles++;
-        r.lastMoveMs = millis();
+        r.lastMoveMs = now;
     }
     r.init = true; r.lastBit = yb;
     r.samples++;
     if (yb && r.ones < 65535) r.ones++;
-    r.lastMs = millis();
+    r.lastMs = now;
+    if (r.state == LS_LEARNED) return;
 
-    // The held sample counts only if the switch held its state on both sides
-    // of it: the one right before a flip may pair the old state with a frame
-    // that already shows the new one, and the one right after it the new
-    // state with a frame that still shows the old - the frame and the ECU's
-    // reading are never taken at the same moment (see Pend). Which of the two
-    // a flip costs depends on how they happen to line up, so both are left
-    // out rather than one.
     Pend &p = s_bpend[bi];
     if (p.valid && p.settled && same) commitBits(bi, p.yb);
     p.valid   = true;
     p.yb      = yb;
     p.settled = same;
     uint8_t *vx = &s_pbx[bi * s_bBytes], *vv = &s_pbv[bi * s_bBytes];
-    const uint32_t sinceFlip = millis() - r.lastMoveMs;      // as for values: a frame from
-    RowRun run;
-    for (size_t i = 0; i < s_nb; i++) {                      // after the switch last flipped
-        BitCand &b = s_b[i];
-        const CensusView *e = run.of(cen, b.id, b.ci);
-        const bool ok = e && e->ageMs <= 5000 && e->ageMs <= sinceFlip && b.bit / 8 < e->dlc;
-        putBit(vv, i, ok);
-        putBit(vx, i, ok && ((e->data[b.bit / 8] >> (b.bit % 8)) & 1));
+    const uint32_t sinceFlip = now - r.lastMoveMs;
+    memset(vv, 0, s_bBytes);
+    memset(vx, 0, s_bBytes);
+    for (size_t i = 0; i < s_nb; i++) {
+        const uint16_t age = s_curBitAge[i];
+        if (age == AGE_INVALID || age > sinceFlip) continue;
+        vv[i >> 3] |= (uint8_t)(1u << (i & 7));
+        if (s_curBitVal[i >> 3] & (1u << (i & 7)))
+            vx[i >> 3] |= (uint8_t)(1u << (i & 7));
     }
 }
 
@@ -905,7 +1034,6 @@ bool fit(const Acc &a, double &r2, double &k, double &cc, float minN) {
     cc = a.my - k * a.mx;
     return true;
 }
-bool fit(const Acc &a, double &r2, double &k, double &cc) { return fit(a, r2, k, cc, Cfg.learnMinN); }
 
 /** @brief Phi coefficient: +1 the bit follows the switch, -1 is its inverse,
  *         0 unrelated. Not fooled by a mostly-off switch and a stuck bit. */
@@ -946,24 +1074,32 @@ bool moved(const Ref &r) {
 void evict() {
     // Decided once a pass: a full table sheds every field that has failed,
     // as it always did, not just enough to dip under the line.
+    const uint32_t now = millis();
     const bool fieldsFull = s_nc * 10 >= s_maxC * 9, bitsFull = s_nb * 10 >= s_maxB * 9;
-    for (size_t i = 0; fieldsFull && i < s_nc;) {
-        bool tested = false, promising = false;
-        for (size_t ai = 0; ai < s_slotsA; ai++) {
-            if (!moved(s_ar[ai])) continue;
-            const Acc &a = s_acc[i * s_slotsA + ai];
-            if (a.n < 150) { promising = true; continue; }
+    for (size_t i = 0; i < s_nc;) {
+        const bool badSigned = s_c[i].isSigned && (s_c[i].signFlags & SF_SEAM_WRAPPED);
+        if (!fieldsFull && !badSigned) { i++; continue; }
+        bool tested = badSigned, promising = false;
+        for (size_t ai = 0; !badSigned && ai < s_slotsA; ai++) {
+            const Ref &r = s_ar[ai];
+            if (!moved(r)) continue;
+            const Acc &a = s_acc[ai * s_maxC + i];
+            const float spanS = max(1.0f, (float)(now - r.allocMs) * 0.001f);
+            const float reqN  = min(150.0f, max(20.0f, 45.0f * (float)r.samples / spanS));
+            if (a.n < reqN) { promising = true; continue; }
             tested = true;
             double r2, k, cc;
-            if (fit(a, r2, k, cc) && r2 >= 0.25) promising = true;
+            if (fit(a, r2, k, cc, min((float)Cfg.learnMinN, reqN)) && r2 >= 0.25) promising = true;
         }
         if (tested && !promising) {
-            markDead(s_c[i].id, s_c[i].start, s_c[i].len, s_c[i].be);
+            markDead(s_c[i].id, s_c[i].start, s_c[i].len, s_c[i].be, s_c[i].isSigned);
             const size_t last = --s_nc;
             if (i != last) {
                 s_c[i] = s_c[last];
-                memcpy(&s_acc[i * s_slotsA], &s_acc[last * s_slotsA], sizeof(Acc) * s_slotsA);
-                memcpy(&s_px[i * s_slotsA], &s_px[last * s_slotsA], sizeof(float) * s_slotsA);
+                for (size_t ai = 0; ai < s_slotsA; ai++) {
+                    s_acc[ai * s_maxC + i] = s_acc[ai * s_maxC + last];
+                    s_px[ai * s_maxC + i]  = s_px[ai * s_maxC + last];
+                }
             }
             continue;
         }
@@ -973,18 +1109,18 @@ void evict() {
         bool tested = false, promising = false;
         for (size_t bi = 0; bi < s_slotsB; bi++) {
             if (!s_br[bi].metric || s_br[bi].toggles < 3) continue;
-            const BitAcc &a = s_bacc[i * s_slotsB + bi];
+            const BitAcc &a = s_bacc[bi * s_maxB + i];
             if (a.n < 150) { promising = true; continue; }
             tested = true;
             if (fabsf(phi(a)) >= 0.3f) promising = true;
         }
         if (tested && !promising) {
-            markDead(s_b[i].id, s_b[i].bit, 1, false);
+            markDead(s_b[i].id, s_b[i].bit, 1, false, false);
             const size_t last = --s_nb;
             if (i != last) {
                 s_b[i] = s_b[last];
-                memcpy(&s_bacc[i * s_slotsB], &s_bacc[last * s_slotsB], sizeof(BitAcc) * s_slotsB);
                 for (size_t bi = 0; bi < s_slotsB; bi++) {
+                    s_bacc[bi * s_maxB + i] = s_bacc[bi * s_maxB + last];
                     uint8_t *vx = &s_pbx[bi * s_bBytes], *vv = &s_pbv[bi * s_bBytes];
                     putBit(vx, i, getBit(vx, last));
                     putBit(vv, i, getBit(vv, last));
@@ -1006,10 +1142,12 @@ void evict() {
  * was full at 10.2 s, and evict() frees a place only for a field that follows
  * no value at all - so speed's fields never got one in a 40-minute drive
  * (learn_late_field). A candidate gives its place to a waiting field when it
- * has been in the table SWAP_MIN_MS, has SWAP_MIN_N samples against every value
+ * has been in the table SWAP_MIN_MS, has SWAP_MIN_N samples (scaled down for
+ * < 3 Hz slow-polled SSM2 channels so swaps never freeze) against every value
  * that has moved and is still being sampled (not learned, heard within 15 s),
- * matches none of them, and is no value's best field; the weakest goes first. It is not marked dead: it comes back on a later pass,
- * so a field judged before its own value moved gets its chance after all.
+ * matches none of them, and is no value's best field; the weakest goes first.
+ * It is not marked dead: it comes back on a later pass, so a field judged
+ * before its own value moved gets its chance after all.
  */
 void swapIn(Census &cen) {
     if (!s_nWant) return;
@@ -1032,11 +1170,13 @@ void swapIn(Census &cen) {
                     now - r.lastMs > 15000) continue;
                 if (r.best == (int16_t)i) { keep = true; break; }   // a value's best field
                 if (!moved(r)) continue;
-                const Acc &a = s_acc[i * s_slotsA + ai];
-                if (a.n < SWAP_MIN_N) { keep = true; break; }        // not judged on it yet
+                const Acc &a = s_acc[ai * s_maxC + i];
+                const float spanS = max(1.0f, (float)(now - r.allocMs) * 0.001f);
+                const float reqN  = min(SWAP_MIN_N, max(20.0f, 45.0f * (float)r.samples / spanS));
+                if (a.n < reqN) { keep = true; break; }             // not judged on it yet
                 judged = true;
                 double r2, k, cc;
-                if (fit(a, r2, k, cc)) best = max(best, r2);
+                if (fit(a, r2, k, cc, min((float)Cfg.learnMinN, reqN))) best = max(best, r2);
             }
             if (keep || !judged || best >= Cfg.learnR2) continue;
             if (best < weakest) { weakest = best; victim = (int)i; }
@@ -1047,10 +1187,11 @@ void swapIn(Census &cen) {
         if (!e) continue;
         if (!s_swapped)
             log_i("learner: fields that started moving late take turns with ones that match nothing");
-        initCand(s_c[victim], f.id, f.start, f.len, f.be, s_want[w].ci,
-                 masterExtract(e->data, e->dlc, f.start, f.len, f.be), now);
-        memset(&s_acc[victim * s_slotsA], 0, sizeof(Acc) * s_slotsA);
-        for (size_t ai = 0; ai < s_slotsA; ai++) s_px[victim * s_slotsA + ai] = NAN;
+        initCand(s_c[victim], f.id, f.start, f.len, f.be, f.isSigned, s_want[w].ci, *e, now);
+        for (size_t ai = 0; ai < s_slotsA; ai++) {
+            s_acc[ai * s_maxC + (size_t)victim] = Acc{};
+            s_px[ai * s_maxC + (size_t)victim]  = NAN;
+        }
         s_swapped++;
     }
     s_nWant = 0;
@@ -1058,7 +1199,7 @@ void swapIn(Census &cen) {
 
 /** @return false when the signal table is full or another metric already claims
  *          these bits (said once in the log when full). */
-bool propose(uint16_t metric, uint32_t id, uint8_t start, uint8_t len, bool be,
+bool propose(uint16_t metric, uint32_t id, uint8_t start, uint8_t len, bool be, bool isSigned,
              float scale, float offset, float vtol, float vspread,
              uint8_t mode = SIG_AUTO) {
     bool added = false, full = false;
@@ -1076,7 +1217,7 @@ bool propose(uint16_t metric, uint32_t id, uint8_t start, uint8_t len, bool be,
         if (Cfg.signals.size() < MAX_RT_SIGNALS) {
             RtSignal s;
             s.canId = id; s.extended = id > 0x7FF; s.startBit = start; s.bitLength = len;
-            s.bigEndian = be; s.isSigned = false; s.scale = scale; s.offset = offset;
+            s.bigEndian = be; s.isSigned = isSigned; s.scale = scale; s.offset = offset;
             s.metricId = metric; s.mode = mode; s.refMetric = metric; s.learned = true;
             s.vtol = vtol; s.vspread = vspread;
             snprintf(s.name, sizeof(s.name), "learned %04X", metric);
@@ -1175,6 +1316,15 @@ bool aliasDefers(size_t ai, uint32_t now) {
     return false;
 }
 
+/** Minimum sample count for a value slot: full Cfg.learnMinN for >= 0.75 Hz
+ *  channels; down to half (floor 20) for slow single-address SSM2 rounds. */
+float effectiveMinN(const Ref &r, uint32_t now) {
+    const uint32_t spanMs = now - r.allocMs;
+    if (spanMs >= 45000 && r.samples * 1000ULL < 750ULL * spanMs)
+        return min((float)Cfg.learnMinN, max(20.0f, (float)Cfg.learnMinN * 0.5f));
+    return (float)Cfg.learnMinN;
+}
+
 void evaluate() {
     static uint16_t pending[MAX_RT_SIGNALS]; size_t nPending;
     syncWithSignals(pending, nPending);
@@ -1194,20 +1344,32 @@ void evaluate() {
         else if (!moved(r))                             st = LS_NEED_MOVE;
         else                                            st = LS_SEARCHING;
 
+        if (st == LS_LEARNED) {
+            r.state = st;
+            continue;
+        }
+
         double br2 = 0; int best = -1;
         const float need = needFor(r.metric, r.ymin, r.ymax);
+        const float minN = effectiveMinN(r, now);
+        const uint8_t zbit = nonZeroHighRpmBit(r.metric);
+        const bool disc = isDiscreteMetric(r.metric);
+        const Acc *acc = &s_acc[ai * s_maxC];
         for (size_t i = 0; i < s_nc; i++) {
             const Cand &c = s_c[i];
-            const Acc &a = s_acc[i * s_slotsA + ai];
+            if (c.isSigned && (c.signFlags & SF_SEAM_WRAPPED)) continue;
+            const Acc &a = acc[i];
             double r2, k, cc;
             // Every test here only filters: the cheap ones first, the scans
             // of the exclusions and the claims for a field that would win.
-            if (!fit(a, r2, k, cc)) continue;
+            if (!fit(a, r2, k, cc, minN)) continue;
+            if (a.n < Cfg.learnMinN && (r2 < max(0.992, (double)Cfg.learnR2) || __builtin_popcount(a.levels) < 4))
+                continue;
             // A wider field wins only if it halves the residual: the high byte
             // of a 16-bit value also fits well, but coarsely.
             if (!(best < 0 || (1.0 - r2) < (1.0 - br2) * 0.5)) continue;
-            if (c.zeroHighRpmMask & nonZeroHighRpmBit(r.metric)) continue;
-            if (!isDiscreteMetric(r.metric) && c.nSeenRaw < MIN_DISTINCT_RAW) continue;
+            if (c.zeroHighRpmMask & zbit) continue;
+            if (!disc && c.nSeenRaw < MIN_DISTINCT_RAW) continue;
             /*
              * Guards against a coincidence. The pair must have seen the
              * value at three levels at least - through two, any field that
@@ -1221,7 +1383,7 @@ void evaluate() {
             if (fieldClaimedByOther(c.id, c.start, c.len, c.be, r.metric)) continue;
             best = (int)i; br2 = r2;
         }
-        if (best >= 0) { r.best = best; r.bestFit = (float)br2; r.bestN = (uint16_t)s_acc[best * s_slotsA + ai].n; }
+        if (best >= 0) { r.best = best; r.bestFit = (float)br2; r.bestN = (uint16_t)acc[best].n; }
         r.state = st;
     }
 
@@ -1232,14 +1394,15 @@ void evaluate() {
             if (aliasDefers(ai, now)) continue;
             const Cand &c = s_c[r.best];
             double br2, bk, bcc;
-            fit(s_acc[r.best * s_slotsA + ai], br2, bk, bcc);
+            fit(s_acc[ai * s_maxC + (size_t)r.best], br2, bk, bcc, effectiveMinN(r, now));
             const float need = needFor(r.metric, r.ymin, r.ymax);
             const float range = r.ymax - r.ymin;
-            if (propose(r.metric, c.id, c.start, c.len, c.be, (float)bk,
+            if (propose(r.metric, c.id, c.start, c.len, c.be, c.isSigned, (float)bk,
                         (float)(r.y0 + bcc - bk * c.x0),
                         max(need * 0.2f, 0.03f * range), need)) {
-                log_i("learner: 0x%04X found in 0x%03X start %u len %u %s (r2 %.4f, n %u) - confirming",
-                      r.metric, c.id, c.start, c.len, c.be ? "BE" : "LE", br2, r.bestN);
+                log_i("learner: 0x%04X found in 0x%03X start %u len %u %s%s (r2 %.4f, n %u) - confirming",
+                      r.metric, c.id, c.start, c.len, c.be ? "BE" : "LE",
+                      c.isSigned ? " signed" : "", br2, r.bestN);
                 r.state = LS_CONFIRM;
             }
         } else if (r.samples > 1500 && r.swings >= 6) {
@@ -1259,9 +1422,15 @@ void evaluate() {
         else if (!mv)                                   st = LS_NEED_MOVE;
         else                                            st = LS_SEARCHING;
 
+        if (st == LS_LEARNED) {
+            r.state = st;
+            continue;
+        }
+
         int best = -1; float bq = 0; bool binv = false;
+        const BitAcc *bacc = &s_bacc[bi * s_maxB];
         for (size_t i = 0; i < s_nb; i++) {
-            const BitAcc &a = s_bacc[i * s_slotsB + bi];
+            const BitAcc &a = bacc[i];
             if (a.n < Cfg.learnMinN || a.ones < 8 || a.n - a.ones < 8) continue;
             // The switch must have flipped three times while this bit was
             // watched: one flip that a status bit happened to share is not a
@@ -1273,10 +1442,10 @@ void evaluate() {
             if (fieldClaimedByOther(s_b[i].id, s_b[i].bit, 1, false, r.metric)) continue;
             bq = fabsf(p); best = (int)i; binv = p < 0;
         }
-        if (best >= 0) { r.best = best; r.bestFit = bq; r.bestN = s_bacc[best * s_slotsB + bi].n; }
+        if (best >= 0) { r.best = best; r.bestFit = bq; r.bestN = bacc[best].n; }
         if (st == LS_SEARCHING && best >= 0 && bq >= Cfg.learnPhi) {
             const BitCand &b = s_b[best];
-            if (propose(r.metric, b.id, b.bit, 1, false, binv ? -1.0f : 1.0f, binv ? 1.0f : 0.0f,
+            if (propose(r.metric, b.id, b.bit, 1, false, false, binv ? -1.0f : 1.0f, binv ? 1.0f : 0.0f,
                         0.5f, 1.0f)) {
                 log_i("learner: 0x%04X found at 0x%03X bit %u%s (phi %.3f) - confirming",
                       r.metric, b.id, b.bit, binv ? " inverted" : "", bq);
@@ -1320,8 +1489,9 @@ void doAccept(uint16_t m) {
     if (slot < 0) { log_w("learner: 0x%04X has no learning data to accept", m); return; }
     if (bit) {
         int best = -1; float bq = 0; bool inv = false;
+        const BitAcc *bacc = &s_bacc[(size_t)slot * s_maxB];
         for (size_t i = 0; i < s_nb; i++) {
-            const BitAcc &a = s_bacc[i * s_slotsB + slot];
+            const BitAcc &a = bacc[i];
             if (a.n < 10 || !a.ones || a.ones == a.n) continue;
             const float p = phi(a);
             // Not a bit the user or the verifier has turned down for this switch.
@@ -1330,7 +1500,7 @@ void doAccept(uint16_t m) {
             if (fabsf(p) > bq) { bq = fabsf(p); best = (int)i; inv = p < 0; }
         }
         if (best < 0) { log_w("learner: 0x%04X - no candidate bit yet", m); return; }
-        if (propose(m, s_b[best].id, s_b[best].bit, 1, false, inv ? -1.0f : 1.0f,
+        if (propose(m, s_b[best].id, s_b[best].bit, 1, false, false, inv ? -1.0f : 1.0f,
                     inv ? 1.0f : 0.0f, 0.5f, 1.0f, SIG_ON))
             log_i("learner: 0x%04X accepted by the user: 0x%03X bit %u (phi %.2f)",
                   m, s_b[best].id, s_b[best].bit, bq);
@@ -1339,10 +1509,12 @@ void doAccept(uint16_t m) {
     const Ref &r = s_ar[slot];
     const float range = r.ymax - r.ymin, need = needFor(m, r.ymin, r.ymax);
     double bk = 0, bcc = 0, br2 = 0; int best = -1;
+    const Acc *acc = &s_acc[(size_t)slot * s_maxC];
     for (size_t i = 0; i < s_nc; i++) {
         const Cand &c = s_c[i];
+        if (c.isSigned && (c.signFlags & SF_SEAM_WRAPPED)) continue;
         double r2, k, cc;
-        if (!fit(s_acc[i * s_slotsA + slot], r2, k, cc, 10)) continue;   // the user decides: 10 is enough
+        if (!fit(acc[i], r2, k, cc, 10)) continue;   // the user decides: 10 is enough
         if (excluded(c.id, c.start, c.len, c.be, m, k)) continue;
         if (fieldClaimedByOther(c.id, c.start, c.len, c.be, m)) continue;
         if (c.zeroHighRpmMask & nonZeroHighRpmBit(m)) continue;
@@ -1355,7 +1527,7 @@ void doAccept(uint16_t m) {
     }
     if (best < 0) { log_w("learner: 0x%04X - no candidate field yet", m); return; }
     const Cand &c = s_c[best];
-    if (propose(m, c.id, c.start, c.len, c.be, (float)bk, (float)(r.y0 + bcc - bk * c.x0),
+    if (propose(m, c.id, c.start, c.len, c.be, c.isSigned, (float)bk, (float)(r.y0 + bcc - bk * c.x0),
                 max(need * 0.2f, 0.03f * range), need, SIG_ON))
         log_i("learner: 0x%04X accepted by the user: 0x%03X start %u len %u (r2 %.3f)",
               m, c.id, c.start, c.len, br2);
@@ -1448,19 +1620,32 @@ void work(const Sample *buf, size_t n, uint32_t &lastDisc, uint32_t &lastEval) {
     if (!Cfg.learnEnabled) return;
 
     const uint32_t now = millis();
-    Census cen;
-    if (now - lastDisc >= 2000) { lastDisc = now; discover(cen); swapIn(cen); }
+    const bool dueDisc = (now - lastDisc >= 2000);
+    const bool dueEval = (now - lastEval >= 2000);
+    if (!n && !dueDisc && !dueEval) return;
 
-    for (size_t i = 0; i < n; i++) {
-        const uint16_t m = buf[i].metric;
-        const bool bit = isBitMetric(m);
-        int slot = findSlot(bit ? s_br : s_ar, bit ? s_slotsB : s_slotsA, m);
-        if (slot < 0) slot = allocSlot(bit, m, watchMoving(m, bit, buf[i].value));
-        if (slot < 0) continue;                 // all slots busy; next time
-        if (bit) sampleBit(slot, buf[i].value, cen);
-        else     sampleAnalog(slot, buf[i].value, cen);
+    if (n || dueDisc) {
+        Census cen;
+        if (dueDisc) { lastDisc = now; discover(cen); swapIn(cen); }
+        if (n) {
+            s_passSeq++;
+            if (!s_passSeq) s_passSeq = 1;
+            prepareBatch(cen);
+            float rpmVal = 0; uint32_t rpmAge = 0; uint8_t rpmSrc = 0;
+            const bool highRpm = metricLookup(METRIC_ID_RPM, rpmVal, rpmAge, rpmSrc) &&
+                                 rpmAge <= 2000 && rpmVal > 1000.0f;
+            for (size_t i = 0; i < n; i++) {
+                const uint16_t m = buf[i].metric;
+                const bool bit = isBitMetric(m);
+                int slot = findSlot(bit ? s_br : s_ar, bit ? s_slotsB : s_slotsA, m);
+                if (slot < 0) slot = allocSlot(bit, m, watchMoving(m, bit, buf[i].value));
+                if (slot < 0) continue;                 // all slots busy; next time
+                if (bit) sampleBit((size_t)slot, buf[i].value);
+                else     sampleAnalog((size_t)slot, buf[i].value, highRpm);
+            }
+        }
     }
-    if (now - lastEval >= 2000) { lastEval = now; evaluate(); }
+    if (dueEval) { lastEval = now; evaluate(); }
     if (s_exDirty) saveExclusions();
 }
 

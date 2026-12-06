@@ -396,6 +396,7 @@ bool txDrivenHigh = false;
 bool txConfiguredOut = false;
 int  txGlitches = 0;
 int  radioQdbm = 0;
+int  espnowPhyRate = -1;
 bool bootButtonDown = false;
 bool restartReturns = false;
 int  restarts = 0;
@@ -417,6 +418,10 @@ void pinMode(uint8_t, uint8_t mode) {
 }
 esp_err_t gpio_set_level(gpio_num_t, uint32_t level) { sim::txDrivenHigh = level != 0; return ESP_OK; }
 esp_err_t esp_wifi_set_max_tx_power(int8_t power) { sim::radioQdbm = power; return ESP_OK; }
+esp_err_t esp_wifi_config_espnow_rate(wifi_interface_t, wifi_phy_rate_t rate) {
+    sim::espnowPhyRate = (int)rate;
+    return ESP_OK;
+}
 esp_err_t gpio_set_direction(gpio_num_t, gpio_mode_t mode) {
     if (mode & GPIO_MODE_OUTPUT) { sim::txConfiguredOut = true; sim::txPadFromGpio(); }
     return ESP_OK;

@@ -66,6 +66,8 @@ static uint8_t  s_hz = 10;
 static uint32_t s_t0 = 0, s_rows = 0, s_lastFlush = 0, s_flushes = 0, s_next = 1;
 static char     s_note[64] = "";
 static bool     s_full = false;             /**< Out of room: wait for the next drive. */
+static uint32_t s_cachedUsedKb = 0, s_cachedFreeKb = 0, s_cacheAtMs = 0;
+static bool     s_spaceValid = false;
 
 static void put32(uint8_t *p, uint32_t v) { for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i)); }
 static void put16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
@@ -104,6 +106,15 @@ static uint32_t logBytes(const std::vector<Entry> &v) {
     return n;
 }
 
+static void refreshSpaceLocked() {
+    if (s_off) { s_spaceValid = false; return; }
+    s_cachedUsedKb = (logBytes(scan()) + 1023) / 1024;
+    const size_t used = s_fs->usedBytes(), total = s_fs->totalBytes();
+    s_cachedFreeKb = total > used ? (uint32_t)((total - used) / 1024) : 0;
+    s_cacheAtMs    = millis();
+    s_spaceValid   = true;
+}
+
 /**
  * @brief Make room for @p more bytes: delete the oldest drives until the logs
  *        fit log_max_kb and the partition keeps its reserve.
@@ -117,8 +128,13 @@ static bool makeRoom(size_t more, bool aux = false) {
     std::vector<std::string> stuck;
     for (;;) {
         std::vector<Entry> v = scan();
-        const bool capOk  = aux || logBytes(v) + more <= cap;   // a file beside them is not a drive
+        const uint32_t lb = logBytes(v);
+        const bool capOk  = aux || lb + more <= cap;   // a file beside them is not a drive
         const size_t used = s_fs->usedBytes(), total = s_fs->totalBytes();
+        s_cachedUsedKb = (lb + 1023) / 1024;
+        s_cachedFreeKb = total > used ? (uint32_t)((total - used) / 1024) : 0;
+        s_cacheAtMs    = millis();
+        s_spaceValid   = true;
         const bool diskOk = used + more + reserve() + (aux ? 0 : s_auxOwed) <= total;
         if (capOk && diskOk) return true;
         // The oldest that is not the drive being written.
@@ -138,6 +154,7 @@ static bool makeRoom(size_t more, bool aux = false) {
             stuck.push_back(victim->name);
             continue;
         }
+        s_spaceValid = false;
         log_i("log: deleted %s to make room", victim->name);
     }
 }
@@ -164,6 +181,7 @@ static void flushLocked() {
     s_len = 0;
     s_lastFlush = millis();
     s_flushes++;
+    refreshSpaceLocked();
 }
 
 static void closeLocked(const char *why) {
@@ -202,6 +220,7 @@ static void startLocked(uint32_t session) {
     s_full = false;
     s_note[0] = '\0';
     s_lastFlush = millis();
+    refreshSpaceLocked();
     log_i("log: recording %u values at %u Hz into %s", (unsigned)s_cols.size(), s_hz, s_name);
 }
 
@@ -260,16 +279,19 @@ static void moveOldLogsLocked() {
         LittleFS.remove(p);
         moved++;
     }
+    s_spaceValid = false;
     log_i("log: %u drive(s) moved off the settings partition to the logs partition", moved);
 }
 
 static void logTask(void *) {
     masterWatchStack("drivelog");
     xSemaphoreTake(s_mx, portMAX_DELAY);
-    if (!s_off) moveOldLogsLocked();
+    if (!s_off) { moveOldLogsLocked(); refreshSpaceLocked(); }
     xSemaphoreGive(s_mx);
     uint32_t session = 0;
     bool wasAlive = false;
+    float vals[MAX_COLS];
+    uint32_t ages[MAX_COLS];
     for (;;) {
         const uint8_t hz = s_rec ? s_hz : Cfg.logHz;
         vTaskDelay(pdMS_TO_TICKS(1000 / (hz ? hz : 10)));
@@ -287,7 +309,8 @@ static void logTask(void *) {
         } else {
             if (s_rec && colsChanged()) closeLocked("new choice of values");
             if (!s_rec) startLocked(session);
-            const size_t row = 4 + 4 * s_cols.size();
+            const size_t ncol = s_cols.size();
+            const size_t row = 4 + 4 * ncol;
             // The car going off: the last values are still "fresh" for a
             // moment, but nothing new is on the bus - no rows of stale data.
             if (s_rec && !s_full && masterHeardWithin(500)) {
@@ -295,9 +318,10 @@ static void logTask(void *) {
                 uint8_t *p = s_buf + s_len;
                 const uint32_t now = millis();
                 put32(p, now - s_t0);
-                for (size_t i = 0; i < s_cols.size(); i++) {
-                    float v = NAN; uint32_t age; uint8_t src;
-                    if (!metricLookup(s_cols[i], v, age, src) || age > FRESH_MS) v = NAN;
+                metricLookupBatch(s_cols.data(), vals, ages, ncol);
+                const uint32_t maxAge = max((uint32_t)FRESH_MS, (uint32_t)Cfg.metricTtlMs);
+                for (size_t i = 0; i < ncol; i++) {
+                    const float v = ages[i] <= maxAge ? vals[i] : NAN;
                     memcpy(p + 4 + 4 * i, &v, 4);
                 }
                 s_len += row;
@@ -405,6 +429,7 @@ bool driveLogDelete(const char *name) {
     if (s_rec && !strcmp(name, s_name)) { closeLocked("deleted"); }
     masterBusStall();
     const bool ok = s_fs->remove(p);
+    refreshSpaceLocked();
     xSemaphoreGive(s_mx);
     return ok;
 }
@@ -420,6 +445,7 @@ void driveLogDeleteAll() {
         masterBusStall();
         s_fs->remove(p);
     }
+    refreshSpaceLocked();
     xSemaphoreGive(s_mx);
 }
 
@@ -439,9 +465,9 @@ void driveLogStatus(DriveLogStatus &out) {
     out.recording = s_rec && !s_full;
     strlcpy(out.file, s_name, sizeof out.file);
     out.rows = s_rows;
-    out.usedKb = (logBytes(scan()) + 1023) / 1024;
-    const size_t used = s_fs->usedBytes(), total = s_fs->totalBytes();
-    out.freeKb = total > used ? (uint32_t)((total - used) / 1024) : 0;
+    if (!s_spaceValid || (!s_own && millis() - s_cacheAtMs >= 5000)) refreshSpaceLocked();
+    out.usedKb = s_cachedUsedKb;
+    out.freeKb = s_cachedFreeKb;
     out.flushes = s_flushes;
     strlcpy(out.note, s_note, sizeof out.note);
     xSemaphoreGive(s_mx);
@@ -454,6 +480,7 @@ void driveLogRelease() {
         closeLocked("a raw recording takes the log space");
         if (s_fs == &s_logFs) s_logFs.end();
         s_off = true;
+        s_spaceValid = false;
         log_i("log: drive logs off - the logs partition goes to a raw bus recording");
     }
     xSemaphoreGive(s_mx);
@@ -470,6 +497,7 @@ void driveLogReclaim() {
             s_off = false;
             s_full = false;
             s_note[0] = '\0';
+            refreshSpaceLocked();
             log_i("log: the logs partition is the drive logs' again (%u KB)",
                   (unsigned)(s_logFs.totalBytes() / 1024));
         } else {
@@ -492,6 +520,7 @@ File driveLogAuxCreate(const char *path, size_t bytes) {
     char *slash = strrchr(dir, '/');
     if (slash && slash != dir) { *slash = '\0'; s_fs->mkdir(dir); }
     if (!s_off && makeRoom(bytes, true)) f = s_fs->open(path, "w");
+    s_spaceValid = false;
     xSemaphoreGive(s_mx);
     return f;
 }
@@ -501,12 +530,14 @@ void driveLogAuxOwe(size_t bytes) { s_auxOwed = bytes; }
 bool driveLogAuxRemove(const char *path) {
     if (!driveLogAuxReady() || !s_fs->exists(path)) return false;
     masterBusStall();
+    s_spaceValid = false;
     return s_fs->remove(path);
 }
 
 bool driveLogAuxRename(const char *from, const char *to) {
     if (!driveLogAuxReady() || !s_fs->exists(from)) return false;
     masterBusStall();
+    s_spaceValid = false;
     return s_fs->rename(from, to);
 }
 

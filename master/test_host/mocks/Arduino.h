@@ -72,6 +72,7 @@ private:
 
 class HardwareSerialMock {
 public:
+    void setTxBufferSize(size_t) {}
     void begin(unsigned long) {}
     void flush() {}
     size_t printf(const char *fmt, ...) __attribute__((format(gnu_printf, 2, 3)));

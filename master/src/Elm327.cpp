@@ -32,6 +32,7 @@
 #include <BLEUtils.h>
 #include <esp_bt.h>
 #include <esp_bt_main.h>
+#include <esp_coexist.h>
 #include <esp_wifi.h>
 #endif
 
@@ -90,10 +91,14 @@ static volatile uint16_t  s_peerMtu     = 23;
 static volatile uint8_t   s_lastProfile = 0;   // 1 = FFF0, 2 = FFE0
 
 class ElmServerCb : public BLEServerCallbacks {
-    void onConnect(BLEServer *, esp_ble_gatts_cb_param_t *param) override {
+    void onConnect(BLEServer *srv, esp_ble_gatts_cb_param_t *param) override {
         s_peerMtu = 23;
         s_bleConn = true;
-        (void)param;
+        if (srv && param) {
+            // Request fast 7.5-15 ms BLE connection interval (0x06..0x0C * 1.25 ms),
+            // 0 slave latency, 4.0 s supervision timeout for ~10 ms app round-trips.
+            srv->updateConnParams(param->connect.remote_bda, 0x06, 0x0C, 0, 400);
+        }
     }
     void onDisconnect(BLEServer *) override {
         s_bleConn = false;
@@ -124,8 +129,9 @@ static ElmWriteCb  s_wrFfe1(2);
 extern "C" bool elmBleStart(const char *name) {
     if (s_bleInited) return true;
     // ESP32-S3 shares one 2.4 GHz radio between Wi-Fi/ESP-NOW and BLE: software
-    // coexistence requires modem power-save on Wi-Fi.
+    // coexistence requires modem power-save on Wi-Fi, balanced so neither starves.
     esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+    esp_coex_preference_set(ESP_COEX_PREFER_BALANCE);
     esp_bt_controller_mem_release(ESP_BT_MODE_CLASSIC_BT);
 
     const uint32_t heapBefore = ESP.getFreeHeap();
@@ -176,7 +182,7 @@ extern "C" bool elmBleStart(const char *name) {
     adv->addServiceUUID(UUID_SVC_FFE0);
     adv->setScanResponse(true);
     adv->setMinPreferred(0x06);
-    adv->setMaxPreferred(0x12);
+    adv->setMaxPreferred(0x0C);
     BLEDevice::startAdvertising();
     s_bleInited = true;
     log_i("ELM327 BLE: advertising as '%s' (services FFF0 + FFE0; Bluetooth took %u KB, %u KB left)",
@@ -217,13 +223,14 @@ extern "C" void elmBleSend(const uint8_t *data, size_t len) {
     }
 }
 
-/* The HC-05's UART: UART1 (UART0 is the serial log). The receive buffer holds
- * an app's longest line many times over; the transmit side blocks until the
- * FIFO takes the bytes, which at 9600 baud is about 1 ms a byte. */
+/* The HC-05's UART: UART1 (UART0 is the serial log). Both RX and TX rings are
+ * sized for full multi-frame replies so elmTask never stalls waiting on the
+ * 128-byte hardware FIFO at 9600-38400 baud. */
 static HardwareSerial s_uart(1);
 
 extern "C" bool elmSerialStart(int rxPin, int txPin, uint32_t baud) {
     s_uart.setRxBufferSize(1024);
+    s_uart.setTxBufferSize(2048);
     s_uart.begin(baud, SERIAL_8N1, rxPin, txPin);
     log_i("ELM327 HC-05: UART1 at %u baud, RX GPIO %d (its TXD), TX GPIO %d (its RXD)",
           (unsigned)baud, rxPin, txPin);
@@ -693,17 +700,48 @@ static bool pidIsFast(uint8_t pid) {
     return false;
 }
 
+static uint32_t pidConfiguredPeriodMs(uint8_t pid, bool &enabled) {
+    enabled = false;
+    uint32_t period = 0;
+    if (Cfg.tryLock()) {
+        for (const auto &p : Cfg.pids) {
+            if (p.pid == pid) {
+                enabled = p.enabled;
+                period  = p.periodMs ? p.periodMs : 100;
+                break;
+            }
+        }
+        Cfg.unlock();
+    }
+    return period;
+}
+
 static uint32_t pidFreshLimitMs(uint8_t pid) {
-    return pidIsFast(pid) ? (uint32_t)Cfg.elmFastMs : (uint32_t)Cfg.elmSlowMs;
+    const uint32_t base = pidIsFast(pid) ? (uint32_t)Cfg.elmFastMs : (uint32_t)Cfg.elmSlowMs;
+    if (!diagObdWanted()) return base;
+    bool enabled = false;
+    const uint32_t cfgMs = pidConfiguredPeriodMs(pid, enabled);
+    if (!enabled) return base;
+    // obdPollTask already owns polling this PID at cfgMs; never fire a second
+    // redundant Mode-01 query from ELM327 inside the poller's own cycle.
+    const uint32_t pollerHorizon = cfgMs + 500u;
+    return pollerHorizon > base ? pollerHorizon : base;
 }
 
 static bool metricFreshEnough(uint32_t ageMs, uint8_t src, uint32_t limitMs) {
     // Passive broadcast CAN frames (SRC_RAW) cost zero bus load; accept them up
-    // to 250 ms even when elm_fast_ms is set tighter (e.g. 100 ms) so 10 Hz
-    // body/chassis broadcast frames never trigger unnecessary OBD-II polls.
+    // to 1.5 s so 1 Hz frames (e.g. 0x705 fuel level / MAF) never trigger TX.
     if (src == SRC_RAW && diagBusAlive()) {
-        const uint32_t rawLim = limitMs < 250 ? 250 : limitMs;
+        const uint32_t rawLim = limitMs < 1500u ? 1500u : limitMs;
         return ageMs <= rawLim;
+    }
+    // Metrics actively polled by SSM2 (including 5-6 s single-address rounds on
+    // batch=1 ECUs) are already refreshed by ssm2Task; never double-poll them
+    // over OBD-II while SSM2 is active.
+    if ((src == SRC_SSM || src == SRC_DERIVED) && diagSsmWanted() && diagBusAlive()) {
+        uint32_t ssmLim = Cfg.coverMs > 6000u ? Cfg.coverMs : 6000u;
+        if (limitMs > ssmLim) ssmLim = limitMs;
+        return ageMs <= ssmLim;
     }
     return ageMs <= limitMs;
 }
@@ -901,15 +939,8 @@ static void invalidateDtcRawCache() {
 
 /** True if another module on the car broadcasts periodic frames on 11-bit @p id. */
 static bool idHeardOnBus(uint32_t id) {
-    if (id > 0x7FF) return false;
-    uint8_t order[128];
-    const size_t n = masterCensusOrder(order, sizeof order);
-    for (size_t i = 0; i < n; i++) {
-        CensusView c;
-        if (!masterCensusRow(order[i], c)) continue;
-        if (!c.extd && c.id == id && (id < 0x7DF || id > 0x7EF)) return true;
-    }
-    return false;
+    if (id > 0x7FF || (id >= 0x7DF && id <= 0x7EF)) return false;
+    return masterIdHeardOnBus(id, false);
 }
 
 static uint32_t resolveRxId(uint32_t txId) {
@@ -989,6 +1020,10 @@ static void handleMode01(OutBuf &out, const uint8_t *req, size_t reqLen) {
         } else if (lookupSniffedPid(pid, d, dLen, replyRxId, limitMs)) {
             // Tier 2: Passively sniffed 0x7E8-0x7EF single-frame Mode-01 reply
             hitCache = true;
+        } else if (masterObdSupportKnown() && !masterPidSupported(pid)) {
+            // ECU's 01 00/20/40... bitmap already proved this PID is unsupported:
+            // never transmit doomed requests for it onto the CAN bus.
+            hitCoalesce = true;
         } else {
             // Tier 3: Coalesced on-demand bus poll
             const bool missedRecently = s_m->pidMissed[pid] && (millis() - s_m->pidMissAt[pid] <= MISS_HOLD_MS);
@@ -1749,16 +1784,15 @@ void elmFeedBytes(const char *data, size_t len) {
     if (s_rxSem) xSemaphoreGive(s_rxSem);
 }
 
-static bool popRxChar(char &c) {
-    bool got = false;
+static size_t popRxBytes(char *dst, size_t maxLen) {
+    size_t n = 0;
     portENTER_CRITICAL(&s_rxMux);
-    if (s_rxTail != s_rxHead) {
-        c = s_m->rxRing[s_rxTail];
+    while (n < maxLen && s_rxTail != s_rxHead) {
+        dst[n++] = s_m->rxRing[s_rxTail];
         s_rxTail = (s_rxTail + 1) % RX_RING_CAP;
-        got = true;
     }
     portEXIT_CRITICAL(&s_rxMux);
-    return got;
+    return n;
 }
 
 /** One line of the app's input, as an ELM327 assembles it. */
@@ -1934,13 +1968,14 @@ static void elmTask(void *) {
             for (size_t i = 0; i < n; i++) in.byte((char)b[i]);
         }
     }
+    char chunk[64];
     for (;;) {
-        char c = 0;
-        if (!popRxChar(c)) {
+        const size_t n = popRxBytes(chunk, sizeof chunk);
+        if (!n) {
             xSemaphoreTake(s_rxSem, pdMS_TO_TICKS(200));
             continue;
         }
-        in.byte(c);
+        for (size_t i = 0; i < n; i++) in.byte(chunk[i]);
     }
 }
 
