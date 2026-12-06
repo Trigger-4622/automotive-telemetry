@@ -181,7 +181,9 @@ static EvRecord s_ev[EV_MAX] = {};
 static volatile uint8_t s_evHead = 0;    /**< Next write slot.        */
 static volatile uint8_t s_evCount = 0;   /**< Records held (<= EV_MAX).*/
 static portMUX_TYPE s_evMux = portMUX_INITIALIZER_UNLOCKED;
-static volatile bool s_evDirty = false;
+static volatile bool    s_evDirty     = false;
+static volatile bool    s_evUrgent    = false;
+static volatile uint8_t s_evBusOffRun = 0;
 /** One writer of the file at a time: loop() flushes it, and the sleep path
  *  flushes it from the housekeeping task. */
 static SemaphoreHandle_t s_evSaveMutex = nullptr;
@@ -197,6 +199,13 @@ static void evLog(uint8_t type, uint16_t a = 0, uint16_t b = 0) {
     r.ms = now; r.type = type; r.act = act; r.a = a; r.b = b;
     s_evHead = (uint8_t)((s_evHead + 1) % EV_MAX);
     if (s_evCount < EV_MAX) s_evCount++;
+    if (type == EV_BUS_OFF) {
+        if (s_evBusOffRun < 255) s_evBusOffRun = s_evBusOffRun + 1;
+        if (s_evBusOffRun <= 3 || b != 0) s_evUrgent = true;
+    } else {
+        s_evBusOffRun = 0;
+        s_evUrgent = true;
+    }
     s_evDirty = true;
     portEXIT_CRITICAL(&s_evMux);
     rawRecEvent(type, a, b);         // in a raw recording too, where it happened
@@ -276,12 +285,18 @@ static void evSaveNow() {
 }
 
 /** Called from loop(): write the ring to flash when it changed, at most every
- *  few seconds so a run of events is not a run of flash writes. */
+ *  few seconds - and during an unguarded bus-off storm (hundreds of consecutive
+ *  EV_BUS_OFF events), at most once a minute so repeated LittleFS sector erases
+ *  do not stall the TWAI RX interrupt and overflow the 64-byte hardware FIFO. */
 static void evService() {
     static uint32_t lastSave = 0;
     if (!s_evDirty) return;
-    if (lastSave && millis() - lastSave < 3000) return;
-    s_evDirty = false;
+    const uint32_t minGap = s_evUrgent ? 3000u : 60000u;
+    if (lastSave && millis() - lastSave < minGap) return;
+    portENTER_CRITICAL(&s_evMux);
+    s_evDirty  = false;
+    s_evUrgent = false;
+    portEXIT_CRITICAL(&s_evMux);
     lastSave = millis();
     evSaveNow();
 }
@@ -410,6 +425,22 @@ bool metricLookup(uint16_t id, float &value, uint32_t &ageMs, uint8_t &source) {
     }
     portEXIT_CRITICAL(&s_metricMux);
     return ok;
+}
+
+void metricLookupBatch(const uint16_t *ids, float *values, uint32_t *ages, size_t n) {
+    const uint32_t now = millis();
+    portENTER_CRITICAL(&s_metricMux);
+    for (size_t i = 0; i < n; i++) {
+        const MasterMetric *m = findSlot(ids[i]);
+        if (m) {
+            values[i] = m->value;
+            ages[i]   = now - m->lastUpdateMs;
+        } else {
+            values[i] = NAN;
+            ages[i]   = 0xFFFFFFFFu;
+        }
+    }
+    portEXIT_CRITICAL(&s_metricMux);
 }
 
 bool metricCoveredAbove(uint16_t id, uint8_t below, uint32_t maxAgeMs) {
@@ -1509,11 +1540,12 @@ static bool metricRequested(uint16_t id, float &value, uint32_t &stampMs) {
  * fuel level, barometer: 2 s). Their readings never met, not one comparison
  * was made, and a correct candidate for any of them stayed "confirming" for
  * ever: the only way to such a value was "Listen now", which takes the best
- * match unchecked (verify_slow_value). Four seconds covers a 2 s value that
- * the poller asks a second late. Nothing else depends on it: a pair is only
- * compared if the value did not move between its two readings.
+ * match unchecked (verify_slow_value). Twelve seconds covers both slow OBD-II
+ * PIDs and single-address SSM2 rounds (25+ addresses at 200 ms = 5-9 s).
+ * Nothing else depends on it: a pair is only compared if the value did not
+ * move between its two readings.
  */
-static constexpr uint32_t REF_CHAIN_MS = 4000;
+static constexpr uint32_t REF_CHAIN_MS = 12000;
 
 /**
  * How long a candidate's agreements must span before it is verified. Thirty
@@ -1568,13 +1600,30 @@ static void verifySample(size_t i, float val) {
      * only if the NEXT reading shows the value did not move in between: then
      * the frame and the reading describe the same state.
      */
+    const uint32_t now = millis();
     const bool held = st.held;
     const float heldRef = st.heldRef, heldVal = st.heldVal;
+    const uint32_t dtRef = held ? (stamp - st.refStamp) : 0;
+    const uint32_t refAge = now - stamp;
     st.held = true;
     st.heldRef = ref;
     st.heldVal = val;
     st.refStamp = stamp;
-    if (!held || fabsf(ref - heldRef) > absTol * 0.5f) return;   // it moved: not comparable
+
+    float cmpVal = heldVal, cmpRef = heldRef;
+    if (!held) return;
+    if (fabsf(ref - heldRef) > absTol * 0.5f) {
+        // Slow-polled channel (e.g. 1.2-9 s single-address SSM2 round) paired
+        // with a fast broadcast frame arriving right after the ECU reply: if
+        // average slew over 50 ms turnaround is <= 0.35 * absTol, compare now.
+        if (dtRef >= 1000 && refAge <= 80 && s.bitLength > 1 &&
+            fabsf(ref - heldRef) * 50.0f <= absTol * 0.35f * (float)dtRef) {
+            cmpVal = val;
+            cmpRef = ref;
+        } else {
+            return;   // it moved: not comparable
+        }
+    }
 
     /*
      * 3 % of the value's size as well, for the built-in figures: 75 rpm is
@@ -1584,10 +1633,10 @@ static void verifySample(size_t i, float val) {
      * that sat near 14 V could be told from it, or rejected
      * (candidate_judged).
      */
-    const float tol = s.vtol > 0 ? absTol : max(absTol, 0.03f * fabsf(heldRef));
-    const bool agree = fabsf(heldVal - heldRef) <= tol;
-    val = heldVal;                       // the value that was compared
-    ref = heldRef;
+    const float tol = s.vtol > 0 ? absTol : max(absTol, 0.03f * fabsf(cmpRef));
+    const bool agree = fabsf(cmpVal - cmpRef) <= tol;
+    val = cmpVal;                        // the value that was compared
+    ref = cmpRef;
 
     /*
      * The range is the range it AGREED over. Counted over every comparison,
@@ -1615,7 +1664,8 @@ static void verifySample(size_t i, float val) {
               (unsigned)((millis() - st.firstMs) / 1000));
         setSignalMode(i, SIG_VERIFIED, true);
     } else if ((st.disagree >= Cfg.verifyN && st.disagree > st.agree * 2) ||
-               ((uint32_t)st.agree + st.disagree >= 6u * Cfg.verifyN && st.disagree * 10 > st.agree)) {
+               ((uint32_t)st.agree + st.disagree >= 6u * Cfg.verifyN && st.disagree * 10 > st.agree) ||
+               (st.disagree >= 2u * Cfg.verifyN)) {
         /*
          * Mostly wrong, or - given six times the comparisons a good signal
          * needs - wrong too often ever to be verified (more than one in
@@ -1775,6 +1825,10 @@ static bool obdPidSupported(uint8_t pid) {
 
 bool masterPidSupported(uint8_t pid) {
     return s_pidSupportKnown && obdPidSupported(pid);
+}
+
+bool masterObdSupportKnown() {
+    return s_pidSupportKnown;
 }
 
 /**
@@ -2062,9 +2116,24 @@ uint32_t masterObdSupportMask(uint8_t basePid, bool &probed) {
     return mask;
 }
 
+/** @name OBD-II request pacing
+ *  The overall request budget (req_max_hz), shared by obdPollTask and Tier-3
+ *  on-demand ELM327 queries so total OBD-II TX rate never exceeds req_max_hz.
+ *  @{ */
+static volatile uint32_t s_reqLastSendMs = 0;
+/** @} */
+
 uint8_t masterObdQueryPid(uint8_t pid, uint32_t waitMs) {
     if (!diagGuardOk() || !masterHeardWithin(250)) return (uint8_t)ASK_BUSY;
-    return (uint8_t)obdAsk(pid, waitMs);
+    if (Cfg.reqMaxHz) {
+        const uint32_t minGap = max((uint32_t)1, (uint32_t)(1000u / Cfg.reqMaxHz));
+        const uint32_t since  = millis() - s_reqLastSendMs;
+        if (since < minGap) vTaskDelay(pdMS_TO_TICKS(minGap - since));
+        if (!diagGuardOk() || !masterHeardWithin(250)) return (uint8_t)ASK_BUSY;
+    }
+    const AskResult r = obdAsk(pid, waitMs);
+    if (r != ASK_BUSY) s_reqLastSendMs = s_obdSentAtMs;
+    return (uint8_t)r;
 }
 
 /**
@@ -2186,13 +2255,6 @@ static bool obdPidCovered(uint8_t pid) {
     }
     return anyRow;
 }
-
-/** @name OBD-II request pacing
- *  The overall request budget (req_max_hz). The P2CAN wait behind an
- *  unanswered request is obdAsk()'s: it keeps the bus until then.
- *  @{ */
-static uint32_t s_reqLastSendMs = 0;   /**< Last OBD-II request, for req_max_hz.     */
-/** @} */
 
 /** Requests in a row with no answer at all that mean the ECU has stopped. */
 static constexpr uint8_t OBD_GONE_RUN = 10;
@@ -2988,14 +3050,24 @@ static void tecSet(uint32_t tec) { tecWrite(tec); }
  * Our own successful frames wind TEC down by one each; from TEC_PASSIVE to the
  * low mark is fifty frames, so a top-up every few requests keeps it passive.
  */
+static volatile bool s_passiveTopUpReq = false;
+
 static void txPassiveTopUp() {
     if (!Cfg.txPassive || s_twaiSilentNow || !s_twaiReg) return;
+#if defined(ESP_PLATFORM)
+    // Never enter SJA1000 reset mode from Core 0 (e.g. elmTask): the TWAI RX
+    // ISR is pinned to Core 1, where portENTER_CRITICAL on Core 0 cannot mask
+    // it, causing twai_hal_read_rx_fifo() to read ACR/AMR filter registers as
+    // phantom frames (0x000 dlc=0 or 00 FF FF FF FF). Delegate to Core 1.
+    if (xPortGetCoreID() != 1) { s_passiveTopUpReq = true; return; }
+#endif
     if (xSemaphoreTake(s_twaiReg, pdMS_TO_TICKS(40)) != pdTRUE) return;
     twai_status_info_t st;
     if (!s_twaiReinstall && !s_twaiSilentNow && twai_get_status_info(&st) == ESP_OK) {
         twaiCounters(st);
         if (st.state == TWAI_STATE_RUNNING && st.msgs_to_tx == 0 && st.tx_error_counter < TEC_PASSIVE_LOW)
             tecSet(TEC_PASSIVE);
+        s_passiveTopUpReq = false;
     }
     xSemaphoreGive(s_twaiReg);
 }
@@ -3669,6 +3741,18 @@ static void busGuardTask(void *) {
                     }
                     listenOnlyErratumFix();
                     s_lomRepins = s_lomRepins + 1;
+                    twaiCounters(st);
+                    s_tecSeen = st.tx_error_counter;
+                    tecWrites = s_tecWrites;
+                } else if (s_passiveTopUpReq && Cfg.txPassive && !stSilent &&
+                           st.state == TWAI_STATE_RUNNING && !s_twaiReinstall && st.msgs_to_tx == 0) {
+                    s_passiveTopUpReq = false;
+                    if (st.tx_error_counter < TEC_PASSIVE_LOW) {
+                        tecSet(TEC_PASSIVE);
+                        twaiCounters(st);
+                        s_tecSeen = st.tx_error_counter;
+                        tecWrites = s_tecWrites;
+                    }
                 }
                 // A frame of ours that nobody is there to acknowledge: the car
                 // went off under a request (TX_LIVE_MS). The controller would
@@ -4222,6 +4306,9 @@ bool masterCensusRow(size_t index, CensusView &out, uint8_t *edges) {
     if (index >= s_censusUsed) return false;
     const CanIdCount &c = censusAt(index);
     out.id = c.id; out.count = c.count; out.dlc = c.dlc; out.extd = c.extd;
+    out.periodMs = (idPeriodic(c) && !idOnRequest(c))
+        ? (uint16_t)std::min<uint32_t>(65535u, (c.periodUs + 500u) / 1000u)
+        : 0;
     memcpy(out.data, c.data, 8);
     memcpy(out.changed, c.changed, 8);
     out.ageMs = millis() - c.lastMs;
@@ -4253,6 +4340,20 @@ bool masterCensusEdges(uint32_t id, bool extd, uint8_t out[64]) {
     if (row < 0) return false;
     memcpy(out, censusAt((size_t)row).edges, 64);   // bytes: a torn copy is off by one flip at most
     return true;
+}
+
+bool masterIdHeardOnBus(uint32_t id, bool extd) {
+    return censusFind(id, extd) >= 0;
+}
+
+void masterHeard7xx(uint8_t map[32]) {
+    memset(map, 0, 32);
+    const uint8_t n = s_censusUsed;
+    for (uint8_t i = 0; i < n; i++) {
+        const CanIdCount &c = censusAt(i);
+        if (c.extd || c.id < 0x700 || c.id > 0x7FF) continue;
+        map[(c.id - 0x700) >> 3] |= (uint8_t)(1u << (c.id & 7));
+    }
 }
 
 size_t masterGetMetrics(MetricViewM *out, size_t max) {
@@ -4317,6 +4418,8 @@ void masterEventLogClear() {
     portENTER_CRITICAL(&s_evMux);
     s_evHead = 0;
     s_evCount = 0;
+    s_evBusOffRun = 0;
+    s_evUrgent = true;
     s_evDirty = true;                // loop() writes the empty log
     portEXIT_CRITICAL(&s_evMux);
 }
@@ -4570,7 +4673,29 @@ void setup() {
 
     // Listen-only to begin with while there is a settle wait: it runs from
     // the bus's first frame, and busGuardTask switches to normal after it.
-    setupTwai(Cfg.diagMode == DIAG_MODE_SILENT || settleLeft());
+    // Must install on Core 1 so ESP-IDF allocates the TWAI interrupt on Core 1,
+    // matching tecWrite()'s s_resetMux critical section and twaiRxTask.
+    const bool bootSilent = Cfg.diagMode == DIAG_MODE_SILENT || settleLeft();
+#if defined(ESP_PLATFORM)
+    if (xPortGetCoreID() != 1) {
+        struct TwaiBootArg { bool silent; SemaphoreHandle_t done; } arg = {
+            bootSilent, xSemaphoreCreateBinary()
+        };
+        xTaskCreatePinnedToCore(
+            [](void *p) {
+                TwaiBootArg *a = static_cast<TwaiBootArg *>(p);
+                setupTwai(a->silent);
+                xSemaphoreGive(a->done);
+                vTaskDelete(nullptr);
+            },
+            "twai_boot", 4096, &arg, 10, nullptr, 1);
+        xSemaphoreTake(arg.done, portMAX_DELAY);
+        vSemaphoreDelete(arg.done);
+    } else
+#endif
+    {
+        setupTwai(bootSilent);
+    }
     // Portal first: it decides the radio mode and channel, and setupEspNow
     // registers its peer against whichever interface that leaves running.
     Portal.begin();

@@ -99,14 +99,7 @@ static CodesRuntime *ensureRuntime() {
 
 /** Map 11-bit IDs heard broadcasting on the bus (0x700..0x7FF) so we never send on them. */
 static void heard7xx(uint8_t map[32]) {
-    memset(map, 0, 32);
-    uint8_t order[128];
-    const size_t n = masterCensusOrder(order, sizeof order);
-    for (size_t i = 0; i < n; i++) {
-        CensusView c;
-        if (!masterCensusRow(order[i], c, nullptr) || c.extd || c.id < 0x700 || c.id > 0x7FF) continue;
-        map[(c.id - 0x700) >> 3] |= (uint8_t)(1u << (c.id & 7));
-    }
+    masterHeard7xx(map);
 }
 
 static bool containsTag(const CompFound &f, const char *needle) {

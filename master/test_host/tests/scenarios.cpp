@@ -7814,6 +7814,244 @@ static void scCensusHashEdges() {
     commonChecks();
 }
 
+/**
+ * Real-car regression guard for `can-master-config22.json` / `blackbox-20261205-2139.bin`:
+ *  1. `ssm_batch: 8` steps down to single-address reads on `7F A8 12` and remembers
+ *     single-address mode across transient ECU dropouts / re-inits of the same ROM.
+ *  2. With `elm_on: true` (`elm_link: 1` HC-05 @ 9600, `elm_fast_ms: 100`), unsupported
+ *     Mode 01 PIDs are answered with `NO DATA` and **0 CAN TX** once OBD support is known,
+ *     and slow-polled SSM2 / 1 Hz passive `0x705` channels are served from RAM with 0 CAN TX.
+ *  3. During an unguarded (`guard: false, rx_guard: false`) Bus-Off storm, `/evlog.json`
+ *     flash writes coalesce after the initial urgent flush instead of erasing flash every 3 s,
+ *     and cross-core ELM/poller activity produces 0 SJA1000 reset-window phantom frames.
+ */
+static void scConfig22Regression() {
+    ecu.ssmMaxAddrs = 1;
+    ecu.ssmSizeNrc  = 0x12;
+    elmSimHc05Reset(9600);
+    storedConfig(
+        R"({"diag_mode":0,"guard":false,"rx_guard":false,"req_max_hz":40,)"
+        R"("ssm_batch":8,"ssm_gap":200,"start_delay_s":0,"dtc_poll_s":0,)"
+        R"("elm_on":true,"elm_link":1,"elm_baud":9600,"elm_fast_ms":100,"signals":[)"
+        R"({"can_id":1797,"ext":false,"start":24,"len":16,"be":false,"signed":false,"scale":0.05,"offset":0,"metric":350,"mode":1,"ref":0,"learned":false,"name":"Fuel rate"}]})");
+    boot();
+    elmSimHc05Pair("HC-05", "1234");
+    runUntil(8.0);
+
+    Ssm2Status ss0; ssm2GetStatus(ss0);
+    check(ss0.initOk && ss0.batch == 1 && ss0.nrcs == 1,
+          "ssm_batch:8 stepped down cleanly to batch=1 after single 7F A8 12",
+          fmt("init=%d batch=%u nrcs=%u", (int)ss0.initOk, ss0.batch, ss0.nrcs));
+
+    // Transient SSM2 dropout forcing re-init: same ROM remembers batch=1 (0 new NRCs)
+    // and recovers quickly without a 15 s blackout.
+    ecu.ssmCutEveryN = 1;
+    runUntil(14.0);
+    ecu.ssmCutEveryN = 0;
+    runUntil(17.5);
+    Ssm2Status ss1; ssm2GetStatus(ss1);
+    check(ss1.initOk && ss1.batch == 1 && ss1.nrcs == 1,
+          "SSM2 re-init recovered within 3.5 s and remembered single-address mode (0 extra 7F A8 12)",
+          fmt("init=%d batch=%u nrcs=%u", (int)ss1.initOk, ss1.batch, ss1.nrcs));
+
+    // Inject 1 Hz passive 0x705 frame (Fuel Rate = 2.50 L/h) and check ELM327 zero-TX behavior
+    twai_message_t f705 = {};
+    f705.identifier = 0x705;
+    f705.data_length_code = 8;
+    f705.data[3] = 50; // 50 * 0.05 = 2.50 L/h
+    injectFrame(f705);
+    stepFor(0.8); // 800 ms old (> old 600 ms limit, <= 1500 ms 1 Hz raw window)
+
+    hcCmd("ATZ\r");
+    hcCmd("ATE0\r");
+    hcCmd("ATS0\r");
+    ElmStatus eb; elmGetStatus(eb);
+    // 015C (Oil Temp) is unsupported on OBD Mode 01 by this Subaru ECM, yet read via
+    // single-address SSM2 -> Smart ELM327 synthesizes 415C from SRC_SSM with 0 CAN TX!
+    const std::string r5c = hcCmd("015C\r", 0.02);
+    check(r5c.find("415C") != std::string::npos,
+          "SSM2-backed Oil Temp (015C) synthesized for phone app despite slow single-address SSM2 round", r5c);
+    // Hammer truly unsupported PIDs (015D, 01FE) across > 2.5 s (> elm_slow_ms) -> 0 CAN TX
+    for (int k = 0; k < 4; k++) {
+        const std::string r5d = hcCmd("015D\r", 0.02);
+        const std::string rfe = hcCmd("01FE\r", 0.02);
+        check(k > 0 || (r5d.find("NO DATA") != std::string::npos && rfe.find("NO DATA") != std::string::npos),
+              "known-unsupported Mode 01 PIDs return NO DATA", r5d + " / " + rfe);
+        injectFrame(f705);
+        stepFor(0.7);
+    }
+    const std::string r5e = hcCmd("015E\r", 0.02);
+    ElmStatus ea; elmGetStatus(ea);
+    check(r5e.find("415E") != std::string::npos,
+          "1 Hz passive 0x705 Fuel Rate (015E) synthesized from RAM without going stale at 700 ms", r5e);
+    check(ea.busQueries == eb.busQueries,
+          "zero ELM327 CAN bus queries fired for known-unsupported PIDs and 1 Hz passive signals",
+          fmt("before=%u after=%u", (unsigned)eb.busQueries, (unsigned)ea.busQueries));
+
+    // Unguarded Bus-Off storm: 15 Bus-Offs over 22.5 s -> /evlog.json writes coalesced, 0 junk frames
+    Cfg.lock(); Cfg.learnEnabled = false; Cfg.unlock();
+    stepFor(1.0);
+    const int renamesBefore = simfs::renames;
+    for (int b = 0; b < 15; b++) {
+        faults.busOffNow = true;
+        stepFor(1.5);
+    }
+    const int renamesDelta = simfs::renames - renamesBefore;
+    check(renamesDelta <= 2,
+          "unguarded Bus-Off storm coalesces /evlog.json flash writes instead of erasing every 3 s",
+          fmt("renames+%d across 15 bus-offs", renamesDelta));
+    check(sim::junkFrames == 0,
+          "zero SJA1000 reset-window phantom frames across concurrent ELM327 + pollers + Bus-Offs",
+          fmt("%llu junk frames", (unsigned long long)sim::junkFrames));
+    bool zeroId = false;
+    for (size_t i = 0; i < masterCensusCount(); i++) {
+        CensusView v;
+        if (masterCensusRow(i, v) && v.id == 0 && !v.extd) zeroId = true;
+    }
+    check(!zeroId, "no phantom 0x000 frame in census");
+}
+
+static volatile bool s_signedSimStop = false;
+static double vvtProfileDeg(double t) {
+    // 40 s cycle: 10 s plateau at -6 deg, 10 s smooth zero-crossing ramp to +34 deg,
+    // 10 s plateau at +34 deg, 10 s smooth zero-crossing ramp back to -6 deg.
+    const double p = std::fmod(t, 40.0);
+    if (p < 10.0) return -6.0;
+    if (p < 20.0) return -6.0 + 40.0 * (0.5 - 0.5 * std::cos(3.14159265 * (p - 10.0) / 10.0));
+    if (p < 30.0) return 34.0;
+    return 34.0 - 40.0 * (0.5 - 0.5 * std::cos(3.14159265 * (p - 30.0) / 10.0));
+}
+
+static double steerProfileDeg(double t) {
+    const double p = std::fmod(t + 7.0, 32.0);
+    if (p < 8.0)  return -80.0;
+    if (p < 16.0) return -80.0 + 200.0 * ((p - 8.0) / 8.0);
+    if (p < 24.0) return 120.0;
+    return 120.0 - 200.0 * ((p - 24.0) / 8.0);
+}
+
+static double pedalProfilePct(double t) {
+    // Sit at 0 % idle for first 165 s so pre-seeded SIG_AUTO look-alike piles up >750
+    // agreements; then alternate steady cruise levels + ramps so verifier rejects it
+    // via disagree >= 2 * verifyN and learner discovers the true field.
+    if (t < 165.0) return 0.0;
+    const double p = std::fmod(t - 165.0, 24.0);
+    if (p < 6.0)  return 25.0;
+    if (p < 12.0) return 25.0 + 25.0 * ((p - 6.0) / 6.0);
+    if (p < 18.0) return 50.0;
+    return 50.0 - 40.0 * ((p - 18.0) / 6.0);
+}
+
+static void signedCanEmitterTask(void *) {
+    while (!s_signedSimStop) {
+        const double t = tNow();
+        // 0x374 @ 50 Hz:
+        //  - bytes 0..1 LE: idle-zero torque look-alike (0 when t < 165 s, 900 when driving)
+        //  - byte 2 signed int8_t: Intake VVT R (scale 0.5 deg/LSB, -6..+34 deg across zero)
+        //  - byte 4 uint8_t: true Pedal D (scale 0.5 %/LSB)
+        twai_message_t m374 = {};
+        m374.identifier = 0x374;
+        m374.data_length_code = 8;
+        const uint16_t fakeTorque = (t < 165.0) ? 0u : (uint16_t)(900 + (int)(80.0 * std::sin(t)));
+        m374.data[0] = (uint8_t)(fakeTorque & 0xFF);
+        m374.data[1] = (uint8_t)(fakeTorque >> 8);
+        const int8_t vvtRaw = (int8_t)std::lround(vvtProfileDeg(t) * 2.0);
+        m374.data[2] = (uint8_t)vvtRaw;
+        m374.data[4] = (uint8_t)std::lround(pedalProfilePct(t) * 2.0);
+        injectFrame(m374);
+
+        // 0x375 @ 50 Hz:
+        //  - bytes 4..5 BE signed int16_t: Steering angle (scale 0.1 deg/LSB, -80..+120 deg)
+        twai_message_t m375 = {};
+        m375.identifier = 0x375;
+        m375.data_length_code = 8;
+        const int16_t stRaw = (int16_t)std::lround(steerProfileDeg(t) * 10.0);
+        m375.data[4] = (uint8_t)((uint16_t)stRaw >> 8);
+        m375.data[5] = (uint8_t)((uint16_t)stRaw & 0xFF);
+        injectFrame(m375);
+
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    for (;;) vTaskDelay(portMAX_DELAY);
+}
+
+static void slowRefPollTask(void *) {
+    uint32_t lastVvtMs = 0, lastSteerMs = 0;
+    while (!s_signedSimStop) {
+        const double t = tNow();
+        const uint32_t now = millis();
+        // Pedal D polled every 200 ms (accumulates ~800 idle agreements before t = 165 s)
+        publishMetric(METRIC_ID_ACCEL_PEDAL_D, (float)pedalProfilePct(t), SRC_OBD);
+        // Single-address SSM2 VVT polled slowly once every 4.5 s (> old 4 s REF_CHAIN_MS!)
+        if (!lastVvtMs || now - lastVvtMs >= 4500) {
+            lastVvtMs = now ? now : 1;
+            publishMetric(METRIC_ID_SSM_EVVT_R, (float)vvtProfileDeg(t), SRC_SSM);
+        }
+        // Signed 16-bit BE Steering Angle polled every 1.2 s
+        if (!lastSteerMs || now - lastSteerMs >= 1200) {
+            lastSteerMs = now ? now : 1;
+            publishMetric(METRIC_ID_STEERING_ANGLE, (float)steerProfileDeg(t), SRC_SSM);
+        }
+        vTaskDelay(pdMS_TO_TICKS(200));
+    }
+    for (;;) vTaskDelay(portMAX_DELAY);
+}
+
+/**
+ * Learner + Verifier overhaul verification:
+ *  1. Signed `int8_t` LE (`0x374` byte 2, `-6..+34 deg`) polled slowly every `4.5 s`
+ *     (single-address SSM2 cadence) promotes its signed twin on smooth zero-crossing,
+ *     fits via rate-scaled fast-frame sampling, and verifies (`REF_CHAIN_MS = 12000`).
+ *  2. Signed `int16_t` BE (`0x375` bytes 4..5, `-80..+120 deg`) is discovered with
+ *     `isSigned = true, bigEndian = true` and verified.
+ *  3. A `SIG_AUTO` look-alike (`Pedal D` on `0x374` start 0 len 16) that accumulated
+ *     ~800 idle agreements (`60 * 10 <= 800`, which previously trapped `Pedal D` forever)
+ *     is rejected once `disagree >= 2 * verifyN`, and the true field (`0x374` byte 4) is
+ *     learned and verified in its place.
+ */
+static void scLearnSignedAndSlowPoll() {
+    sim::psramBytes = 8u << 20;
+    s_signedSimStop = false;
+    simfs::files["/config.json"] = fmt(
+        R"({"cfg_ver":%d,"diag_mode":4,"signals":[)"
+        R"({"can_id":884,"ext":false,"start":0,"len":16,"be":false,"signed":false,"scale":0.1,"offset":0,)"
+        R"("metric":329,"mode":2,"ref":329,"learned":true,"vtol":3.0,"vspread":15.0,"name":"learned 0149"}]})",
+        (int)MasterConfig::CFG_VERSION);
+    boot();
+    xTaskCreatePinnedToCore(signedCanEmitterTask, "sig_emit", 4096, nullptr, 6, nullptr, 1);
+    xTaskCreatePinnedToCore(slowRefPollTask, "slow_ref", 4096, nullptr, 5, nullptr, 1);
+
+    // Phase 1: 165 s of idle (Pedal D look-alike accumulates ~800 agreements) while
+    // signed 8-bit VVT (4.5 s cadence) and signed 16-bit BE Steering learn across zero.
+    runUntil(165.0);
+    // Phase 2: drive up to 420 s so Pedal D look-alike hits 60 disagreements, rejects,
+    // and learns + verifies its real byte (`0x374` byte 4), while slow 4.5 s VVT finishes
+    // its 30 verifier comparisons.
+    runUntil(420.0);
+    s_signedSimStop = true;
+    stepFor(0.1);
+
+    const SigInfo vvt = learnedFor(METRIC_ID_SSM_EVVT_R);
+    check(vvt.found && vvt.s.canId == 0x374 && vvt.s.startBit == 16 && vvt.s.bitLength == 8 &&
+          vvt.s.isSigned && std::fabs(vvt.s.scale - 0.5f) < 0.02f && vvt.s.mode == SIG_VERIFIED,
+          "signed int8_t VVT (-6..+34 deg) learned & verified despite 4.5 s single-address poll interval",
+          vvt.found ? fmt("%s signed=%d", sigStr(vvt).c_str(), (int)vvt.s.isSigned) : "not learned");
+
+    const SigInfo st = learnedFor(METRIC_ID_STEERING_ANGLE);
+    check(st.found && st.s.canId == 0x375 && st.s.startBit == 39 && st.s.bitLength == 16 &&
+          st.s.bigEndian && st.s.isSigned && std::fabs(st.s.scale - 0.1f) < 0.005f && st.s.mode == SIG_VERIFIED,
+          "signed int16_t BE Steering (-80..+120 deg) learned & verified across zero",
+          st.found ? fmt("%s signed=%d", sigStr(st).c_str(), (int)st.s.isSigned) : "not learned");
+
+    const SigInfo ped = learnedFor(METRIC_ID_ACCEL_PEDAL_D);
+    check(ped.found && ped.s.canId == 0x374 && ped.s.startBit == 32 && ped.s.bitLength == 8 &&
+          !ped.s.isSigned && std::fabs(ped.s.scale - 0.5f) < 0.02f && ped.s.mode == SIG_VERIFIED,
+          "stuck-at-idle SIG_AUTO Pedal D look-alike rejected after ~800 idle agreements and real byte verified",
+          ped.found ? sigStr(ped) : "not learned");
+
+    commonChecks("REJECTED");
+}
+
 static const Scenario SCENARIOS[] = {
     {"auto", scAuto, 0}, {"silent", scSilent, 0}, {"mode_switch", scModeSwitch, 0},
     {"guard", scGuard, 0}, {"guard_off", scGuardOff, 0}, {"idle_errors", scIdleErrors, 0},
@@ -7947,6 +8185,8 @@ static const Scenario SCENARIOS[] = {
     {"obd_multi_pid_fallback", scObdMultiPidFallback, 0},
     {"broadcast_instant_state", scBroadcastInstantState, 0},
     {"census_hash_edges", scCensusHashEdges, 0},
+    {"config22_regression", scConfig22Regression, 0},
+    {"learn_signed_and_slow_poll", scLearnSignedAndSlowPoll, 0},
 };
 
 static const Scenario *s_sc = nullptr;

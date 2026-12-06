@@ -700,17 +700,48 @@ static bool pidIsFast(uint8_t pid) {
     return false;
 }
 
+static uint32_t pidConfiguredPeriodMs(uint8_t pid, bool &enabled) {
+    enabled = false;
+    uint32_t period = 0;
+    if (Cfg.tryLock()) {
+        for (const auto &p : Cfg.pids) {
+            if (p.pid == pid) {
+                enabled = p.enabled;
+                period  = p.periodMs ? p.periodMs : 100;
+                break;
+            }
+        }
+        Cfg.unlock();
+    }
+    return period;
+}
+
 static uint32_t pidFreshLimitMs(uint8_t pid) {
-    return pidIsFast(pid) ? (uint32_t)Cfg.elmFastMs : (uint32_t)Cfg.elmSlowMs;
+    const uint32_t base = pidIsFast(pid) ? (uint32_t)Cfg.elmFastMs : (uint32_t)Cfg.elmSlowMs;
+    if (!diagObdWanted()) return base;
+    bool enabled = false;
+    const uint32_t cfgMs = pidConfiguredPeriodMs(pid, enabled);
+    if (!enabled) return base;
+    // obdPollTask already owns polling this PID at cfgMs; never fire a second
+    // redundant Mode-01 query from ELM327 inside the poller's own cycle.
+    const uint32_t pollerHorizon = cfgMs + 500u;
+    return pollerHorizon > base ? pollerHorizon : base;
 }
 
 static bool metricFreshEnough(uint32_t ageMs, uint8_t src, uint32_t limitMs) {
     // Passive broadcast CAN frames (SRC_RAW) cost zero bus load; accept them up
-    // to 250 ms even when elm_fast_ms is set tighter (e.g. 100 ms) so 10 Hz
-    // body/chassis broadcast frames never trigger unnecessary OBD-II polls.
+    // to 1.5 s so 1 Hz frames (e.g. 0x705 fuel level / MAF) never trigger TX.
     if (src == SRC_RAW && diagBusAlive()) {
-        const uint32_t rawLim = limitMs < 250 ? 250 : limitMs;
+        const uint32_t rawLim = limitMs < 1500u ? 1500u : limitMs;
         return ageMs <= rawLim;
+    }
+    // Metrics actively polled by SSM2 (including 5-6 s single-address rounds on
+    // batch=1 ECUs) are already refreshed by ssm2Task; never double-poll them
+    // over OBD-II while SSM2 is active.
+    if ((src == SRC_SSM || src == SRC_DERIVED) && diagSsmWanted() && diagBusAlive()) {
+        uint32_t ssmLim = Cfg.coverMs > 6000u ? Cfg.coverMs : 6000u;
+        if (limitMs > ssmLim) ssmLim = limitMs;
+        return ageMs <= ssmLim;
     }
     return ageMs <= limitMs;
 }
@@ -908,15 +939,8 @@ static void invalidateDtcRawCache() {
 
 /** True if another module on the car broadcasts periodic frames on 11-bit @p id. */
 static bool idHeardOnBus(uint32_t id) {
-    if (id > 0x7FF) return false;
-    uint8_t order[128];
-    const size_t n = masterCensusOrder(order, sizeof order);
-    for (size_t i = 0; i < n; i++) {
-        CensusView c;
-        if (!masterCensusRow(order[i], c)) continue;
-        if (!c.extd && c.id == id && (id < 0x7DF || id > 0x7EF)) return true;
-    }
-    return false;
+    if (id > 0x7FF || (id >= 0x7DF && id <= 0x7EF)) return false;
+    return masterIdHeardOnBus(id, false);
 }
 
 static uint32_t resolveRxId(uint32_t txId) {
@@ -996,6 +1020,10 @@ static void handleMode01(OutBuf &out, const uint8_t *req, size_t reqLen) {
         } else if (lookupSniffedPid(pid, d, dLen, replyRxId, limitMs)) {
             // Tier 2: Passively sniffed 0x7E8-0x7EF single-frame Mode-01 reply
             hitCache = true;
+        } else if (masterObdSupportKnown() && !masterPidSupported(pid)) {
+            // ECU's 01 00/20/40... bitmap already proved this PID is unsupported:
+            // never transmit doomed requests for it onto the CAN bus.
+            hitCoalesce = true;
         } else {
             // Tier 3: Coalesced on-demand bus poll
             const bool missedRecently = s_m->pidMissed[pid] && (millis() - s_m->pidMissAt[pid] <= MISS_HOLD_MS);

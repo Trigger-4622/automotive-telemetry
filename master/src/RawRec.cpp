@@ -164,14 +164,39 @@ static inline bool encoding() {
 
 /* ─────────────────────────── the encoder (under s_mux) ─────────────────── */
 
+static uint8_t s_idHash[256] = {};   /**< Open-addressed 1-based index into s_ids; 0 = empty. */
+
+static inline uint8_t idHashSlot(uint32_t id, bool ext, bool tx) {
+    return (uint8_t)(((id ^ (ext ? 0x9E37u : 0u) ^ (tx ? 0x517Cu : 0u)) * 0x9E3779B1u) >> 24);
+}
+
+static inline void resetIdsLocked() {
+    s_nIds = 0;
+    memset(s_idHash, 0, sizeof(s_idHash));
+}
+
 static uint32_t ringFree() { return RING - (uint32_t)(s_pos - s_mpos); }
 static void ringPut(const uint8_t *p, size_t n) {
-    for (size_t i = 0; i < n; i++) s_ring[(s_pos + i) % RING] = p[i];
+    if (!n) return;
+    const uint32_t at = (uint32_t)(s_pos % RING);
+    const size_t k1 = n < RING - at ? n : RING - at;
+    memcpy(s_ring + at, p, k1);
+    if (k1 < n) memcpy(s_ring, p + k1, n - k1);
     s_pos += n;
 }
 static void ringPad(uint32_t n) {
-    for (uint32_t i = 0; i < n; i++) s_ring[(s_pos + i) % RING] = T_PAD;
+    if (!n) return;
+    const uint32_t at = (uint32_t)(s_pos % RING);
+    const uint32_t k1 = n < RING - at ? n : RING - at;
+    memset(s_ring + at, T_PAD, k1);
+    if (k1 < n) memset(s_ring, T_PAD, n - k1);
     s_pos += n;
+}
+static void ringTakePage(uint64_t from, uint8_t dst[PAGE]) {
+    const uint32_t at = (uint32_t)(from % RING);
+    const uint32_t k1 = PAGE < RING - at ? PAGE : RING - at;
+    memcpy(dst, s_ring + at, k1);
+    if (k1 < PAGE) memcpy(dst + k1, s_ring, PAGE - k1);
 }
 /** The page in hand padded out, so what is in it can go on now. */
 static void padLocked() {
@@ -204,7 +229,7 @@ static void syncLocked(uint64_t tUs) {
     sb[15] = masterListenOnly() ? 1 : 0;
     ringPut(sb, SYNC_LEN);
     s_lastUs = tUs;
-    s_nIds = 0;
+    resetIdsLocked();
 }
 
 /**
@@ -295,9 +320,25 @@ static void deafLocked() {
 }
 
 static int findLocked(uint32_t id, bool ext, bool tx) {
-    for (uint8_t i = 0; i < s_nIds; i++)
-        if (s_ids[i].id == id && s_ids[i].ext == (uint8_t)ext && s_ids[i].tx == (uint8_t)tx) return i;
+    uint8_t h = idHashSlot(id, ext, tx);
+    for (size_t p = 0; p < sizeof(s_idHash); p++, h++) {
+        const uint8_t e = s_idHash[h];
+        if (!e) return -1;
+        const Ref &r = s_ids[e - 1];
+        if (r.id == id && r.ext == (uint8_t)ext && r.tx == (uint8_t)tx) return (int)(e - 1);
+    }
     return -1;
+}
+
+static void insertIdHashLocked(uint8_t idx) {
+    const Ref &r = s_ids[idx];
+    uint8_t h = idHashSlot(r.id, r.ext != 0, r.tx != 0);
+    for (size_t p = 0; p < sizeof(s_idHash); p++, h++) {
+        if (!s_idHash[h]) {
+            s_idHash[h] = (uint8_t)(idx + 1);
+            return;
+        }
+    }
 }
 
 /** One frame, the bus's or ours. */
@@ -343,10 +384,14 @@ static void frameLocked(const twai_message_t &m, uint64_t tUs, bool ours) {
         if (data) { memcpy(b + n, m.data, nb); n += nb; }
         ok = placeLocked(T_FULL, tUs, b, n, true);
         if (ok && define) {
+            const bool isNew = (idx == s_nIds);
             Ref &r = s_ids[idx];
             r.id = m.identifier; r.ext = m.extd; r.tx = ours; r.dlc = dlc;
             memcpy(r.d, m.data, 8);
-            if (idx == s_nIds) s_nIds++;
+            if (isNew) {
+                s_nIds++;
+                insertIdHashLocked((uint8_t)idx);
+            }
         }
     }
     if (ok) {
@@ -362,7 +407,7 @@ static void frameLocked(const twai_message_t &m, uint64_t tUs, bool ours) {
 /** A session begins: arming, a boot or a wake, a black box rolling again.
  *  Every index is forgotten. */
 static void sessionLocked(uint64_t tUs) {
-    s_nIds = 0;
+    resetIdsLocked();
     s_session++;
     uint8_t b[11];
     put64(b, tUs);
@@ -422,7 +467,7 @@ static void movePages(int max) {
             if (s_hold == H_WINDOW) s_holdLo = (s_holdLo / SECTOR + 1) * SECTOR;   // keeps the ring's length, ending at its close
             else go = false;                                                     // held: until it is saved
         }
-        if (go) for (uint32_t i = 0; i < PAGE; i++) page[i] = s_ring[(at + i) % RING];
+        if (go) ringTakePage(at, page);
         portEXIT_CRITICAL(&s_mux);
         if (!go) return;
         memcpy(s_bb + at % s_bbSize, page, PAGE);
@@ -612,7 +657,7 @@ static bool writePages(int max) {
             } else if (s_bb) {
                 if (from + PAGE <= s_mpos) { bbCopy(from, page, PAGE); ready = true; }
             } else if (s_ring && s_pos - from >= PAGE) {
-                for (uint32_t i = 0; i < PAGE; i++) page[i] = s_ring[(from + i) % RING];
+                ringTakePage(from, page);
                 ready = true;
             }
         }
