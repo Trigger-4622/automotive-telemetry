@@ -214,12 +214,13 @@ void MasterConfig::loadDefaults() {
     ssmGapMs    = 100;
     ssmBatchMax = 33;
     radioDbm     = 13;
+    espnowRate   = 6;
     ssmSwitches = true;
     learnEnabled = true;
     learnR2 = 0.985f; learnMinN = 40; learnSteady = 0.10f; learnPhi = 0.95f; verifyN = 30;
     learnRecheckS = 30;
     learnExcl.clear();
-    obdGapMs = 8; obdTimeoutMs = 80; reqMaxHz = 0; obdAddressing = 0; obdOrder = 0;
+    obdGapMs = 8; obdTimeoutMs = 80; reqMaxHz = 0; obdAddressing = 0; obdOrder = 0; obdMulti = true;
     ssmTimeoutMs = 1000; coverMs = 2500;
     keepaliveMs = 300; sourceHoldMs = 500; ldrDark = NIGHT_LDR_DARK_ADC; ldrLight = NIGHT_LDR_LIGHT_ADC;
     sleepEnabled = true;
@@ -593,6 +594,7 @@ void MasterConfig::toJson(JsonDocument &doc) const {
     doc["can_timing"]   = canTiming;
     doc["tx_passive"]   = txPassive;
     doc["radio_dbm"]    = radioDbm;
+    doc["espnow_rate"]  = espnowRate;
     doc["guard"]        = guardEnabled;
     doc["guard_errs"]   = guardErrs;
     doc["guard_win"]    = guardWindowS;
@@ -615,6 +617,7 @@ void MasterConfig::toJson(JsonDocument &doc) const {
     doc["req_max_hz"]   = reqMaxHz;
     doc["obd_addr"]     = obdAddressing;
     doc["obd_order"]    = obdOrder;
+    doc["obd_multi"]    = obdMulti;
     doc["ssm_to"]       = ssmTimeoutMs;
     doc["cover_ms"]     = coverMs;
     doc["keepalive_ms"] = keepaliveMs;
@@ -777,6 +780,8 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
     canTiming    = (uint8_t)jint(v["can_timing"], canTiming, 0, 2);
     txPassive    = v["tx_passive"]    | txPassive;
     radioDbm     = (uint8_t)jint(v["radio_dbm"], radioDbm, 2, 20);
+    if (v["espnow_rate"].is<int>())
+        espnowRate = (v["espnow_rate"].as<int>() == 1) ? 1 : 6;
     guardEnabled = v["guard"]        | guardEnabled;
     guardErrs    = v["guard_errs"]   | guardErrs;
     guardWindowS = v["guard_win"]    | guardWindowS;
@@ -799,6 +804,7 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
     reqMaxHz     = (uint16_t)jint(v["req_max_hz"], reqMaxHz, 0, 200);
     obdAddressing = v["obd_addr"]    | obdAddressing;
     obdOrder     = (uint8_t)jint(v["obd_order"], obdOrder, 0, 1);
+    obdMulti     = v["obd_multi"]    | obdMulti;
     ssmTimeoutMs = v["ssm_to"]       | ssmTimeoutMs;
     coverMs      = v["cover_ms"]     | coverMs;
     keepaliveMs  = v["keepalive_ms"] | keepaliveMs;

@@ -66,7 +66,7 @@ Each MetricEntry (7 B): uint16 metric_id · float value · uint8 flags
 ```
 
 - **Unlimited channel count via multi-frame bursts:** When more than 28 metrics are active, the Master splits them across consecutive valid packets in a burst; displays merge incoming entries into `TelemetryStore` by `metric_id`.
-- **Change-driven + keep-alive + discrete state repeats:** Only changed channels (plus a 300 ms keep-alive well inside the displays' 1,500 ms stale timeout) are transmitted. Discrete switches and gear positions (`0x12xx`, `0x21xx`, `GEAR_LEVER`) ride in the next two bursts as well so unacknowledged packet loss never misses a turn-signal flash.
+- **Change-driven + sub-5 ms event-driven state wakeups + discrete state repeats:** Only changed channels (plus a 300 ms keep-alive well inside the displays' 1,500 ms stale timeout) are transmitted. Discrete switches and gear positions (`0x12xx`, `0x21xx`, `GEAR_LEVER`) wake `broadcastTask` immediately (`< 5 ms`, coalescing simultaneous switch bits) and ride in the next three scheduled bursts (`STATE_REPEATS = 3`) so unacknowledged packet loss never misses a turn-signal flash. ESP-NOW defaults to `6 Mbps` OFDM (`espnow_rate = 6`, ~0.42 ms airtime — 4× shorter 2.4 GHz RF and 3.3 V rail load for cabin displays + BLE coexistence), with `1 Mbps` long-range (`espnow_rate = 1`, ~100 m) selectable in Portal Advanced Settings.
 - **Metric ID namespaces:**
   - `0x01xx` / `0x03xx` — Standard SAE J1979 OBD-II Mode 01 PIDs
   - `0x04xx` — Packed multi-ECU diagnostic trouble codes (`DTC_TOTAL`, `DTC_1..8`)

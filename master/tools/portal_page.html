@@ -558,6 +558,7 @@ const SET_ADV=[
   ['obd_addr','OBD-II addressing','sel',[[0,'Auto (engine ECU first)'],[1,'Engine ECU only (0x7E0)'],[2,'All ECUs (0x7DF)']]],
   ['obd_gap','Pause between OBD-II requests','num',[0,255],'ms'],
   ['obd_order','When more OBD-II values are due than there is time for','sel',[[0,'The most overdue for its period first'],[1,'Each in turn']]],
+  ['obd_multi','Pack multiple OBD-II PIDs per request','bool',0,'packs up to 6 due Mode 01 PIDs into one 0x7E0 query (3–5× faster refresh); falls back to single-PID automatically if an ECU refuses'],
   ['obd_to','OBD-II reply timeout','num',[20,2000],'ms'],
   ['obd_p2can','After an unanswered request, wait at least (ISO 15765-4 P2CAN)','num',[0,2000],'ms from the send · 0 = off'],
   ['req_max_hz','Request budget','num',[0,200],'requests/s · 0 = no cap'],
@@ -585,6 +586,7 @@ const SET_ADV=[
   ['can_sp875','With the ESP-IDF preset: 87.5 % instead','bool']]],
  ['Displays',[
   ['radio_dbm','Radio transmit power','num',[2,20],'dBm - lower draws less from the supply'],
+  ['espnow_rate','ESP-NOW radio rate','sel',[[6,'6 Mbps fast - 4× shorter radio & rail load (cabin displays)'],[1,'1 Mbps long-range (~100 m)']],'6 Mbps keeps RF airtime to ~0.4 ms per packet for smoother BLE + CAN coexistence'],
   ['keepalive_ms','Re-send unchanged values every','num',[50,1400],'ms'],
   ['hold_ms','A better source holds a value for','num',[0,5000],'ms'],
   ['ldr_dark','Light sensor: night below','num',[0,4095],'ADC'],

@@ -137,6 +137,9 @@ static uint8_t  s_batch = MAX_ADDR;       /**< Addresses per request now.    */
 /** Largest request the ECU has not objected to by size; growth stops there. */
 static uint8_t  s_batchCeil = MAX_ADDR;
 static uint8_t  s_okStreak = 0, s_failStreak = 0;
+static bool     s_nrc12SingleOnly = false;
+static uint8_t  s_nrc12RomId[5]   = {0};
+static volatile uint16_t s_statSup = 0, s_statTot = 0, s_statRef = 0;
 
 /** Local copy of the parameter table plus scheduling state. */
 static std::vector<RtSsm>    s_table;
@@ -220,6 +223,19 @@ int ssm2Supported(const RtSsm &e) {
     return (s_flags[e.capByte - 1] >> (e.capBit - 1)) & 1;
 }
 
+static void updateStatCounts() {
+    uint16_t sup = 0, tot = 0, ref = 0;
+    for (size_t i = 0; i < s_table.size(); i++) {
+        if (i < s_refused.size() && s_refused[i]) ref++;
+        if (!s_table[i].capByte) continue;
+        tot++;
+        if (ssm2Supported(s_table[i]) == 1) sup++;
+    }
+    s_statSup = sup;
+    s_statTot = tot;
+    s_statRef = ref;
+}
+
 static int swByteIndex(uint32_t addr) {
     for (int i = 0; i < 6; i++) if (SW_BYTES[i] == addr) return i;
     return -1;
@@ -247,18 +263,9 @@ void ssm2GetStatus(Ssm2Status &out) {
     out.exchPerSec = s_exchPerSec;
     out.lastOkMs   = s_lastOkMs;
     strlcpy(out.lastErr, s_lastErr, sizeof(out.lastErr));
-    uint16_t sup = 0, tot = 0, ref = 0;
-    Cfg.lock();
-    for (size_t i = 0; i < s_table.size(); i++) {
-        if (i < s_refused.size() && s_refused[i]) ref++;
-        if (!s_table[i].capByte) continue;
-        tot++;
-        if (ssm2Supported(s_table[i]) == 1) sup++;
-    }
-    Cfg.unlock();
-    out.supported = sup;
-    out.total     = tot;
-    out.refused   = ref;
+    out.supported  = s_statSup;
+    out.total      = s_statTot;
+    out.refused    = s_statRef;
 }
 
 /* ─────────────────────────────── transport ───────────────────────────────── */
@@ -643,12 +650,15 @@ static ExResult ssm2Init() {
     s_initOk = true;
     s_initAtMs = millis();
     s_swRefused = 0;
-    Cfg.lock();                          // ssm2GetStatus reads it from the portal
     s_refused.assign(s_table.size(), 0);
-    Cfg.unlock();
     s_suspects.clear();
-    s_batchCeil = MAX_ADDR;
-    s_batch = max((uint8_t)MIN_ADDR, min((uint8_t)MAX_ADDR, Cfg.ssmBatchMax));
+    if (s_nrc12SingleOnly && memcmp(s_romId, s_nrc12RomId, 5) == 0) {
+        s_batchCeil = 1;
+        s_batch     = 1;
+    } else {
+        s_batchCeil = MAX_ADDR;
+        s_batch = max((uint8_t)MIN_ADDR, min((uint8_t)MAX_ADDR, Cfg.ssmBatchMax));
+    }
 
     char sys[8], rom[12], fl[sizeof(Cfg.ecuFlags)];
     hexStr(s_sysId, 3, sys, sizeof(sys));
@@ -679,6 +689,7 @@ static ExResult ssm2Init() {
     }
     if (changed) Cfg.requestSave();
     Cfg.unlock();
+    updateStatCounts();
     if (disabled)
         log_i("SSM2: auto-disabled %u parameter(s) unsupported by this ECU", (unsigned)disabled);
     return EX_OK;
@@ -697,13 +708,14 @@ static ExResult ssm2Init() {
  */
 static void refreshTable() {
     if (s_tableGen == Cfg.generation) return;
-    Cfg.lock();                          // ssm2GetStatus reads these too
+    Cfg.lock();
     const std::vector<RtSsm>    oldTable = s_table;
     const std::vector<uint32_t> oldPoll  = s_lastPoll;
     const std::vector<uint32_t> oldAns   = s_lastAnswer;
     const std::vector<uint8_t>  oldRef   = s_refused;
     s_tableGen = Cfg.generation;
     s_table    = Cfg.ssm;
+    Cfg.unlock();
     s_lastPoll.assign(s_table.size(), 0);
     s_lastAnswer.assign(s_table.size(), 0);
     s_refused.assign(s_table.size(), 0);
@@ -715,7 +727,7 @@ static void refreshTable() {
             if (j < oldRef.size())  s_refused[i]  = oldRef[j];
             break;
         }
-    Cfg.unlock();
+    updateStatCounts();
     s_suspects.clear();
     if (s_cursor >= s_table.size()) s_cursor = 0;
 }
@@ -766,6 +778,7 @@ static void publishReply(const Slot *slots, size_t nSlot, const uint8_t *rsp, ui
 static void refuse(const Slot &s) {
     if (s.tableIdx >= 0) {
         s_refused[s.tableIdx] = 1;
+        updateStatCounts();
         log_w("SSM2: ECU refuses address 0x%06X - dropped", (unsigned)s.addr);
     } else {
         const int bi = swByteIndex(s.addr);
@@ -801,8 +814,6 @@ static PollResult ssm2PollOnce() {
     const uint32_t now = millis();
     const bool bisecting = !s_suspects.empty();
     // The configured ceiling applies at once, not only after the next init.
-    // Never below two addresses: a two-byte value (RPM…) must always fit, or
-    // it would never be asked for again.
     const size_t cap = bisecting ? MAX_ADDR
                                  : max((size_t)MIN_ADDR, min((size_t)s_batch, (size_t)Cfg.ssmBatchMax));
 
@@ -866,9 +877,13 @@ static PollResult ssm2PollOnce() {
         }
         if (total) s_cursor = (s_cursor + 1) % total;
 
-        if (Cfg.ssmSwitches && s_initOk)
+        if (Cfg.ssmSwitches && s_initOk) {
+            // In single-address fallback mode (cap == 1), poll switch bytes at
+            // 1 Hz instead of 5 Hz so four switch bytes never crowd out fast
+            // engine channels (MAP, timing, VVT, lambda).
+            const uint32_t swPeriod = (cap == 1) ? 1000u : (uint32_t)SW_PERIOD_MS;
             for (int b = 0; b < 6; b++) {
-                const int32_t late = lateness(now, s_swPoll[b], SW_PERIOD_MS);
+                const int32_t late = lateness(now, s_swPoll[b], swPeriod);
                 if (late < 0) continue;
                 // Only a byte some switch is still needed from: supported,
                 // not refused, and not already read from the bus.
@@ -878,6 +893,7 @@ static PollResult ssm2PollOnce() {
                         !metricCoveredAbove(d.metric, SRC_SSM, Cfg.coverMs)) needed = true;
                 if (needed) due.push_back({ (int16_t)~b, late });
             }
+        }
 
         // Insertion sort, most overdue first: stable (ties keep the rotation
         // order), and a few dozen entries need no allocation.
@@ -945,11 +961,14 @@ static PollResult ssm2PollOnce() {
         // "Sub-function not supported" on a multi-address 0xA8 read: some
         // Subaru CAN ECUs (e.g. 2009 Legacy 5B443C4107) reject ISO-TP
         // multi-address 0xA8 bundles with 7F A8 12 while answering single-
-        // address 0xA8 reads cleanly. Step straight down to batch 1.
+        // address 0xA8 reads cleanly. Step straight down to batch 1 and
+        // remember for this ROM ID across re-inits.
         if (code == 0x12 && nAddr > 1) {
             s_suspects.clear();
             s_batchCeil = 1;
             s_batch     = 1;
+            s_nrc12SingleOnly = true;
+            memcpy(s_nrc12RomId, s_romId, 5);
             log_i("SSM2: ECU refused %u-address read (NRC 0x12) - stepping down to 1-address reads",
                   (unsigned)nAddr);
             return P_NRC;
@@ -1088,7 +1107,7 @@ static void ssm2Task(void *) {
                 if (s_failStreak >= FAILS_REINIT) {
                     log_w("SSM2: ECU stopped answering (%s) - re-probing", s_lastErr);
                     s_initOk = false;
-                    s_initFails = 3;
+                    s_initFails = 0;         // try 1 s x 3 first instead of going deaf for 15 s
                     s_lastInitTry = millis();
                     s_failStreak = 0;
                     diagReportSsm(false);

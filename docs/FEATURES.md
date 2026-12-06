@@ -54,11 +54,12 @@ Every feature in the repository is graded honestly by its real-world test status
   - Sends `0xAA` ECU initialization once, parses the ECU's SYS ID, ROM Calibration ID (matching RomRaider / FreeSSM definitions), and capability bitmap, and automatically prunes unsupported parameters.
   - Adaptive multi-address `0xA8` batch sizing: backs off automatically if an ECU rejects large multi-frame requests and recovers smoothly.
   - Unlocks knock correction, fine knock learn, A/F learning & correction #1, injector duty cycle, target boost, wastegate duty, VVT angles, OCV duty, alternator duty, battery current/temperature, and ECU hardware switch states.
-- **Priority-Scheduled OBD-II Poller & Single-Flight Bus Arbiter**
-  - Most-overdue-first scheduler (`obdPickNext`) prioritizes fast gauge needles (RPM, speed, boost, throttle) while guaranteeing slow channels never age out of broadcast TTL.
+- **Priority-Scheduled Packed Multi-PID OBD-II Poller & Single-Flight Bus Arbiter**
+  - Most-overdue-first scheduler (`obdPickNext`) prioritizes fast gauge needles (RPM, speed, boost, throttle) while guaranteeing slow channels never age out of broadcast TTL, using a lock-free generation-cached `masterRecheckWanted` bitmap.
+  - **Packed Multi-PID Mode `01` (`obd_multi`, enabled by default):** Packs up to 6 due Mode `01` PIDs into a single physical `0x7E0` request and reassembles multi-frame `0x7E8` ISO-TP replies (3–5× higher OBD-II refresh rate while feeding the ELM327 sniff cache), automatically falling back to single-PID requests if an ECU refuses multi-PID Mode `01`.
   - Strict single-request bus lock (`diagBusLock`) shared across OBD-II, SSM2, DTC scanning, and module probing — waits for all multi-ECU responders (`0x7DF` functional fan-out with per-ECU ISO-TP Flow Control) and respects `P2CAN` / NRC `0x78` ("response pending").
 - **Autonomous Passive CAN Learner & Continuous ECU Recheck**
-  - Evaluates candidate 8-bit and 16-bit big/little-endian bitfields across active CAN identifiers in real time, fitting linear scale and offset against ECU OBD-II/SSM2 reference values.
+  - Evaluates candidate 8-bit and 16-bit big/little-endian bitfields across active CAN identifiers in real time using slot-major contiguous PSRAM accumulators (`[slot * maxC + i]`) for sequential ESP32-S3 DCache sweeps, fitting linear scale and offset against ECU OBD-II/SSM2 reference values.
   - Rejects coarse step quantized fields, dithering idle values, and accidental correlations; promotes candidates to `Verified` only after sustained agreement across sufficient dynamic range.
   - Periodically re-queries the ECU (`learn_recheck_s`, default 30 s) even after promotion and automatically demotes any learned signal that drifts from ECU truth.
 - **Interactive "Teach by Doing" Signal Discovery**

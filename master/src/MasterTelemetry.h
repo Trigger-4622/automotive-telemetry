@@ -50,6 +50,12 @@ void publishMetric(uint16_t id, float value, uint8_t source);
 bool metricLookup(uint16_t id, float &value, uint32_t &ageMs, uint8_t &source);
 
 /**
+ * @brief Read a batch of metrics under a single spinlock acquisition.
+ *        Unpublished metrics leave @p values[i] = NAN and @p ages[i] = 0xFFFFFFFFu.
+ */
+void metricLookupBatch(const uint16_t *ids, float *values, uint32_t *ages, size_t n);
+
+/**
  * @brief Is a metric being delivered right now by a source ranked above
  *        @p below?  Used by the engines to skip redundant polls.
  */
@@ -214,6 +220,7 @@ struct CensusView {
     uint32_t count;  /**< Frames seen since boot.        */
     uint8_t  dlc;    /**< Payload length of the last.    */
     bool     extd;   /**< 29-bit identifier.             */
+    uint16_t periodMs; /**< Learned period [ms]; 0 = unknown / aperiodic. */
     uint8_t  data[8];    /**< Last payload.              */
     uint8_t  changed[8]; /**< Bits that ever toggled.    */
     uint32_t ageMs;      /**< Since the last frame.      */
@@ -277,6 +284,10 @@ size_t masterCensusOrder(uint8_t *order, size_t max);
  * @return false when the identifier is not in the census.
  */
 bool masterCensusEdges(uint32_t id, bool extd, uint8_t out[64]);
+/** @brief O(1) check whether @p id has ever been received on the bus. */
+bool masterIdHeardOnBus(uint32_t id, bool extd);
+/** @brief Populate a 256-bit bitmap of 11-bit IDs 0x700..0x7FF heard on the bus. */
+void masterHeard7xx(uint8_t map[32]);
 
 /**
  * @brief Copy every metric in the store.
@@ -317,6 +328,8 @@ void masterResetSignalVerify();
  * @return false until the bitmap has been read, and for unsupported PIDs.
  */
 bool masterPidSupported(uint8_t pid);
+/** @brief Has the engine ECU's Mode-01 supported-PID bitmap been probed? */
+bool masterObdSupportKnown();
 
 /** @brief Count one frame this node put on the bus. */
 void masterCountTx();

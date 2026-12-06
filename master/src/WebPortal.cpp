@@ -648,6 +648,7 @@ const SET_ADV=[
   ['obd_addr','OBD-II addressing','sel',[[0,'Auto (engine ECU first)'],[1,'Engine ECU only (0x7E0)'],[2,'All ECUs (0x7DF)']]],
   ['obd_gap','Pause between OBD-II requests','num',[0,255],'ms'],
   ['obd_order','When more OBD-II values are due than there is time for','sel',[[0,'The most overdue for its period first'],[1,'Each in turn']]],
+  ['obd_multi','Pack multiple OBD-II PIDs per request','bool',0,'packs up to 6 due Mode 01 PIDs into one 0x7E0 query (3–5× faster refresh); falls back to single-PID automatically if an ECU refuses'],
   ['obd_to','OBD-II reply timeout','num',[20,2000],'ms'],
   ['obd_p2can','After an unanswered request, wait at least (ISO 15765-4 P2CAN)','num',[0,2000],'ms from the send · 0 = off'],
   ['req_max_hz','Request budget','num',[0,200],'requests/s · 0 = no cap'],
@@ -675,6 +676,7 @@ const SET_ADV=[
   ['can_sp875','With the ESP-IDF preset: 87.5 % instead','bool']]],
  ['Displays',[
   ['radio_dbm','Radio transmit power','num',[2,20],'dBm - lower draws less from the supply'],
+  ['espnow_rate','ESP-NOW radio rate','sel',[[6,'6 Mbps fast - 4× shorter radio & rail load (cabin displays)'],[1,'1 Mbps long-range (~100 m)']],'6 Mbps keeps RF airtime to ~0.4 ms per packet for smoother BLE + CAN coexistence'],
   ['keepalive_ms','Re-send unchanged values every','num',[50,1400],'ms'],
   ['hold_ms','A better source holds a value for','num',[0,5000],'ms'],
   ['ldr_dark','Light sensor: night below','num',[0,4095],'ADC'],
@@ -2212,12 +2214,13 @@ void WebPortal::loop() {
 }
 
 /**
- * @brief Hands the client 1 KB at a time. ArduinoJson writes byte by byte,
- *        and a TCP write per byte would crawl.
+ * @brief Hands the client one TCP MSS (1436 B) at a time with Nagle disabled.
+ *        ArduinoJson writes in small pieces; coalescing with memcpy into exact
+ *        lwIP segments avoids per-byte calls and 40-200 ms Nagle stalls.
  */
 class ClientBuffer : public Print {
 public:
-    explicit ClientBuffer(WiFiClient &c) : _c(c) {}
+    explicit ClientBuffer(WiFiClient &c) : _c(c) { _c.setNoDelay(true); }
     ~ClientBuffer() { push(); }
     size_t write(uint8_t b) override {
         _b[_n++] = b;
@@ -2225,23 +2228,41 @@ public:
         return 1;
     }
     size_t write(const uint8_t *p, size_t n) override {
-        for (size_t i = 0; i < n; i++) write(p[i]);
+        size_t left = n;
+        while (left > 0) {
+            const size_t space = sizeof(_b) - _n;
+            const size_t take  = left < space ? left : space;
+            memcpy(_b + _n, p, take);
+            _n   += take;
+            p    += take;
+            left -= take;
+            if (_n == sizeof(_b)) push();
+        }
         return n;
     }
     void push() { if (_n) { _c.write(_b, _n); _n = 0; } }
 private:
     WiFiClient &_c;
-    uint8_t     _b[1024];
+    uint8_t     _b[1436];
     size_t      _n = 0;
 };
 
 /**
- * @brief Stream a document to the client. Never built as one String first:
- *        the full configuration runs to tens of kilobytes, and one
- *        allocation that size can fail on a fragmented heap - which the page
- *        would see as a settings load that silently never finishes.
+ * @brief Send a JSON document to the client. Small/medium replies (<= 1435 B)
+ *        serialize once into a stack MSS buffer, skipping the duplicate
+ *        measureJson() tree walk; large documents (/api/config, /api/live)
+ *        stream directly through ClientBuffer without heap allocation.
  */
-static void sendJson(JsonDocument &doc, int code = 200) {
+static void __attribute__((noinline)) sendJson(JsonDocument &doc, int code = 200) {
+    char fast[1436];
+    const size_t n = serializeJson(doc, fast, sizeof(fast));
+    if (n < sizeof(fast)) {
+        s_server.client().setNoDelay(true);
+        s_server.setContentLength(n);
+        s_server.send(code, "application/json", "");
+        if (n) s_server.client().write((const uint8_t *)fast, n);
+        return;
+    }
     s_server.setContentLength(measureJson(doc));
     s_server.send(code, "application/json", "");
     WiFiClient client = s_server.client();
@@ -2249,7 +2270,10 @@ static void sendJson(JsonDocument &doc, int code = 200) {
     serializeJson(doc, out);
 }
 
-static void sendOk() { s_server.send(200, "application/json", "{\"ok\":true}"); }
+static void sendOk() {
+    s_server.client().setNoDelay(true);
+    s_server.send(200, "application/json", "{\"ok\":true}");
+}
 
 /*
  * A settings upload (POST /api/config) is written to the flash as it arrives,
@@ -2346,6 +2370,15 @@ static void __attribute__((noinline)) addMetricRows(JsonArray ma) {
     }
 }
 
+static inline void putHexBytes(char *dst, const uint8_t *src, size_t n) {
+    static const char HEX_LUT[] = "0123456789ABCDEF";
+    for (size_t k = 0; k < n; k++) {
+        dst[2 * k]     = HEX_LUT[src[k] >> 4];
+        dst[2 * k + 1] = HEX_LUT[src[k] & 0x0F];
+    }
+    dst[2 * n] = '\0';
+}
+
 /** The census in identifier order; @p edges: each bit's flip counter as well. */
 static void __attribute__((noinline)) addCensusRows(JsonArray ca, bool edges) {
     uint8_t order[128];
@@ -2361,25 +2394,34 @@ static void __attribute__((noinline)) addCensusRows(JsonArray ca, bool edges) {
         o["count"] = cen.count;
         o["ext"]   = cen.extd;
         o["age"]   = cen.ageMs;
-        for (uint8_t k = 0; k < dlc; k++) {
-            snprintf(hx + 2 * k, 3, "%02X", cen.data[k]);
-            snprintf(chx + 2 * k, 3, "%02X", cen.changed[k]);
-        }
-        hx[2 * dlc] = chx[2 * dlc] = '\0';
+        putHexBytes(hx,  cen.data,    dlc);
+        putHexBytes(chx, cen.changed, dlc);
         o["d"] = hx;
         o["c"] = chx;
         if (edges) {
-            for (uint8_t k = 0; k < 64; k++) snprintf(ehx + 2 * k, 3, "%02X", ed[k]);
+            putHexBytes(ehx, ed, 64);
             o["e"] = ehx;
         }
     }
 }
 
 void WebPortal::setupRoutes() {
-    static const char *HEADERS[] = {"Content-Type"};   // which body an upload is (upChunk)
-    s_server.collectHeaders(HEADERS, 1);
+    static const char *HEADERS[] = {"Content-Type", "If-None-Match"};
+    s_server.collectHeaders(HEADERS, 2);
 
     s_server.on("/", HTTP_GET, []() {
+        FwStatus fs;
+        fwStatus(fs);
+        char etag[32];
+        snprintf(etag, sizeof etag, "\"p-%s-%u\"", fs.build[0] ? fs.build : "0",
+                 (unsigned)sizeof(PORTAL_HTML));
+        s_server.client().setNoDelay(true);
+        s_server.sendHeader("ETag", etag);
+        s_server.sendHeader("Cache-Control", "no-cache");
+        if (s_server.header("If-None-Match") == etag) {
+            s_server.send(304, "text/plain", "");
+            return;
+        }
         s_server.send_P(200, "text/html", PORTAL_HTML);
     });
 
