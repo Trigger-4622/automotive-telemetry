@@ -8052,6 +8052,112 @@ static void scLearnSignedAndSlowPoll() {
     commonChecks("REJECTED");
 }
 
+/* ── The Adafruit CAN Pal (TJA1051T/3) ─────────────────────────────────────
+ * Its SLNT pin high switches the transceiver's transmitter off (the bus
+ * recessive whatever TX does; it still receives). The master drives it from
+ * the GPIO in `can_slnt` with `can_xcvr` 1, following the TX pad: high
+ * whenever the pad is off the controller, low only while the controller is
+ * live in normal mode. The SN65HVD230 (the default) has no such pin. */
+
+/** Silent through the power-on wait and listen-only, transmitting in normal
+ *  mode with every request the old board had, latched silent by a restart. */
+static void scXcvrCanPal() {
+    s_keepSettle = true;
+    sim::xcvrSlntPin = 10;
+    storedConfig(R"({"can_xcvr":1,"can_slnt":10})");
+    boot();
+    check(Cfg.canXcvr == XCVR_TJA1051 && Cfg.canSlntPin == 10, "the settings name the CAN Pal, SLNT on GPIO 10",
+          fmt("xcvr %u, slnt %d", (unsigned)Cfg.canXcvr, (int)Cfg.canSlntPin));
+    check(sim::pinLevel(10) == 1 && !sim::gpioHeld[10], "SLNT driven high at boot, any latch from before released",
+          fmt("level %d", sim::pinLevel(10)));
+    check(masterSlntState() == 1, "...and reported silent");
+    check(logHas("TJA1051 (CAN Pal), SLNT on GPIO 10"), "the boot log names the transceiver");
+    runUntil(8);
+    check(controller().mode == TWAI_MODE_LISTEN_ONLY && sim::pinLevel(10) == 1, "silent through the power-on wait");
+    check(txCount(anyFrame, 0, 8) == 0, "nothing sent meanwhile");
+    runUntil(20);
+    check(controller().mode == TWAI_MODE_NORMAL && sim::pinLevel(10) == 0 && masterSlntState() == 0,
+          "SLNT low once the controller is live in normal mode", fmt("level %d", sim::pinLevel(10)));
+    check(txCount(isObdReq, 14, 20) > 0, "OBD-II requests go out through it",
+          fmt("%llu", (unsigned long long)txCount(isObdReq, 14, 20)));
+    std::string info;
+    runUntil(30);
+    check(freshNear(METRIC_ID_COOLANT_TEMP, truth().coolant, 3, info), "requested values reach the displays", info);
+    portalPost(R"({"diag_mode":4})");
+    runUntil(32);
+    MasterStats a; masterGetStats(a);
+    runUntil(36);
+    MasterStats b; masterGetStats(b);
+    check(controller().mode == TWAI_MODE_LISTEN_ONLY && sim::pinLevel(10) == 1 && masterSlntState() == 1,
+          "listen-only from the portal: SLNT high again");
+    check(txCount(anyFrame, 32, 36) == 0, "nothing sent while it listens");
+    check(b.canRx - a.canRx > 1000, "the car's broadcast still received",
+          fmt("%llu frames in 4 s", (unsigned long long)(b.canRx - a.canRx)));
+    portalPost(R"({"diag_mode":0})");
+    runUntil(46);
+    check(controller().mode == TWAI_MODE_NORMAL && sim::pinLevel(10) == 0 && txCount(isObdReq, 42, 46) > 0,
+          "back to normal: SLNT low, requests again");
+    check(sim::txIntoSilentXcvr == 0, "no frame ever handed to a silent transceiver",
+          fmt("%llu", (unsigned long long)sim::txIntoSilentXcvr));
+    check(sim::slntLowOffBus == 0, "SLNT never low with the TX pad off the controller",
+          fmt("%llu ticks", (unsigned long long)sim::slntLowOffBus));
+    commonChecks();
+    sim::restartReturns = true;
+    masterBeforeRestart();                            // what every restart path calls first
+    check(sim::pinLevel(10) == 1 && sim::gpioHeld[10], "a restart latches SLNT high, beside the TX pad",
+          fmt("level %d, held %d", sim::pinLevel(10), (int)sim::gpioHeld[10]));
+    check(!sim::txPadOnController() && gpioHoldEnabled > 0, "TX pad off the controller and latched as before");
+}
+
+/** The CAN Pal through a sleep: SLNT latched high with the TX pad. */
+static void scXcvrCanPalSleep() {
+    sim::xcvrSlntPin = 10;
+    storedConfig(R"({"can_xcvr":1,"can_slnt":10,"sleep_idle_s":20})");
+    boot();
+    runUntil(15);
+    check(controller().mode == TWAI_MODE_NORMAL && sim::pinLevel(10) == 0, "transmitting before the car goes off");
+    faults.silenceBus = true;
+    ecu.obdEnabled = ecu.ssmEnabled = ecu.tcmEnabled = false;
+    runUntil(60);
+    check(sleepEntered, "deep sleep after the bus went quiet", fmt("at %.1f s", tNow()));
+    check(sim::pinLevel(10) == 1 && sim::gpioHeld[10], "SLNT latched high for the sleep",
+          fmt("level %d, held %d", sim::pinLevel(10), (int)sim::gpioHeld[10]));
+    check(sim::txIntoSilentXcvr == 0 && sim::slntLowOffBus == 0, "never low off the bus, never sent into it silent");
+}
+
+/** The default (the SN65HVD230) drives no pin of its own and asks the car as
+ *  before; the CAN Pal's pin is taken only where it is free and left alone by
+ *  Safe bus settings. */
+static void scXcvrDefaultAndPins() {
+    boot();
+    check(Cfg.canXcvr == XCVR_SN65HVD230 && Cfg.canSlntPin == -1, "a file without the keys: the SN65HVD230, no SLNT");
+    runUntil(20);
+    check(masterSlntState() == -1, "SLNT reported not in use");
+    check(sim::otherPinWrites == 0, "no pin but CAN TX driven",
+          fmt("%llu writes", (unsigned long long)sim::otherPinWrites));
+    check(controller().mode == TWAI_MODE_NORMAL && txCount(isObdReq, 10, 20) > 0, "requests as before");
+
+    // Pins: not the CAN pair, BOOT, the light sensor, above the RTC GPIOs
+    // (the restart latch holds 0-21 only), nor one of the HC-05's.
+    for (int pin : {CAN_TX_GPIO, CAN_RX_GPIO, 0, 6, 19, 20, 22, 38, 48, 17, 18}) {
+        portalPost(fmt(R"({"can_xcvr":1,"can_slnt":%d})", pin).c_str());
+        check(Cfg.canSlntPin == -1, fmt("GPIO %d refused for SLNT", pin).c_str(), fmt("took %d", (int)Cfg.canSlntPin));
+    }
+    portalPost(R"({"can_xcvr":1,"can_slnt":10})");
+    check(Cfg.canXcvr == XCVR_TJA1051 && Cfg.canSlntPin == 10, "GPIO 10 taken");
+    check(masterSlntState() == -1 && sim::pinLevel(10) == -1, "...from the next boot (a reboot setting)");
+    portalPost(R"({"elm_link":1,"elm_rx":10})");
+    check(Cfg.elmRxPin != 10, "the HC-05 cannot take SLNT's pin", fmt("elm_rx %d", (int)Cfg.elmRxPin));
+    portalPost(R"({"can_slnt":-1})");
+    check(Cfg.canSlntPin == -1, "-1 unwires it");
+    portalPost(R"({"can_slnt":10})");
+    Cfg.loadBusDefaults();                            // Safe bus settings
+    check(Cfg.canXcvr == XCVR_TJA1051 && Cfg.canSlntPin == 10, "Safe bus settings keep the transceiver");
+    Cfg.loadDefaults();                               // Factory reset
+    check(Cfg.canXcvr == XCVR_SN65HVD230 && Cfg.canSlntPin == -1, "a factory reset goes back to the SN65HVD230");
+    commonChecks();
+}
+
 static const Scenario SCENARIOS[] = {
     {"auto", scAuto, 0}, {"silent", scSilent, 0}, {"mode_switch", scModeSwitch, 0},
     {"guard", scGuard, 0}, {"guard_off", scGuardOff, 0}, {"idle_errors", scIdleErrors, 0},
@@ -8187,6 +8293,8 @@ static const Scenario SCENARIOS[] = {
     {"census_hash_edges", scCensusHashEdges, 0},
     {"config22_regression", scConfig22Regression, 0},
     {"learn_signed_and_slow_poll", scLearnSignedAndSlowPoll, 0},
+    {"xcvr_can_pal", scXcvrCanPal, 0}, {"xcvr_can_pal_sleep", scXcvrCanPalSleep, 0},
+    {"xcvr_default_and_pins", scXcvrDefaultAndPins, 0},
 };
 
 static const Scenario *s_sc = nullptr;

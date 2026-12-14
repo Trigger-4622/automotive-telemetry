@@ -132,6 +132,35 @@ minutes, so a phone that remembers the AP cannot keep it awake in the
 garage. The dev board's regulator and USB bridge still draw in sleep; the
 chip itself is microamps.
 
+## The Adafruit CAN Pal (TJA1051T/3) instead of the SN65HVD230
+
+Either board works; the SN65HVD230 stays the default and nothing changes for
+it. For the CAN Pal:
+
+| CAN Pal | Master | Note |
+|---|---|---|
+| Vcc | 3V3 | its logic follows Vcc; the bus side has its own 5 V charge pump |
+| GND | GND | and OBD pin 5 (signal ground) |
+| RX | GPIO 4 | as the SN65HVD230's CRX |
+| TX | GPIO 5 | as its CTX; the 10 kΩ pull-up to 3V3 below still applies |
+| SLNT | a free GPIO, e.g. 10 | high = transmitter off, still receiving |
+| H / L | OBD pins 6 / 14 | |
+
+**Termination switch: OFF.** The car's bus is already terminated at both
+ends; a third 120 Ω load (what the old board had fitted) brings CANH-CANL
+from about 60 Ω down to about 40 Ω.
+
+Then portal Settings → *CAN connection*: *CAN transceiver board* = TJA1051T/3,
+*CAN Pal SLNT to GPIO* = the pin you used (-1 if SLNT is not wired), Save -
+both take effect after the restart. The master then holds SLNT high (the
+transceiver cannot transmit) from the moment it boots, through the power-on
+wait, listen-only, every restart and sleep (latched with *Hold the CAN TX line
+recessive*), and lets it low only while the controller is live in normal mode.
+The Bus tab's *Transceiver* line shows which board and what SLNT is doing.
+Adafruit's guide does not say what holds SLNT while nothing drives it: a
+10 kΩ pull-up from SLNT to 3V3 keeps the transmitter off during the reset
+window too.
+
 ## Safety notes
 
 - OBD pin 16 is **permanently live**. Without the sleep logic this draws
@@ -139,7 +168,8 @@ chip itself is microamps.
 - Fuse the 12 V tap and use an automotive-rated buck; vehicle rails see
   load-dump transients well above 12 V.
 - Keep the CANH/CANL stub under ~30 cm and twisted.
-- Never fit the transceiver's 120 ohm termination on a vehicle bus.
+- Never fit the transceiver's 120 ohm termination on a vehicle bus (the CAN Pal:
+  its Termination switch OFF).
 - Fit a 10 kΩ pull-up from the transceiver's TXD to 3V3. While the ESP32 is in
   reset (a brown-out at cranking, say) its pins float; a TXD left low drives
   the bus dominant and jams every module. The firmware drives TXD recessive

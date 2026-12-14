@@ -115,7 +115,7 @@ Contributions, vehicle configs, bus captures, and new wireless slave nodes are v
 | Path | What It Is |
 |---|---|
 | [`docs/`](docs/) | **GitHub Pages site** ([`index.html`](docs/index.html)), [`FEATURES.md`](docs/FEATURES.md), [`ROADMAP.md`](docs/ROADMAP.md), [`ARCHITECTURE.md`](docs/ARCHITECTURE.md), and simulator renders |
-| [`master/`](master/) | **Master Node firmware** (ESP32-S3 + SN65HVD230): [`BRINGUP.md`](master/BRINGUP.md), [`MASTER_NODE_BLUEPRINT.md`](master/MASTER_NODE_BLUEPRINT.md), [`ELM327_SMART_BRIDGE.md`](master/ELM327_SMART_BRIDGE.md), [`P1718_DIAGNOSIS.md`](master/P1718_DIAGNOSIS.md), [`configs/`](master/configs/README.md) |
+| [`master/`](master/) | **Master Node firmware** (ESP32-S3 + SN65HVD230 or Adafruit CAN Pal): [`BRINGUP.md`](master/BRINGUP.md), [`MASTER_NODE_BLUEPRINT.md`](master/MASTER_NODE_BLUEPRINT.md), [`ELM327_SMART_BRIDGE.md`](master/ELM327_SMART_BRIDGE.md), [`P1718_DIAGNOSIS.md`](master/P1718_DIAGNOSIS.md), [`configs/`](master/configs/README.md) |
 | [`screens/screen1-round/`](screens/screen1-round/) | **Screen 1 firmware** (ESP32-C3, 1.28" 240×240 GC9A01 + CST816S): [`README.md`](screens/screen1-round/README.md), [`layouts/`](screens/screen1-round/layouts/README.md), [`enclosure/`](screens/screen1-round/enclosure/README.md) |
 | [`screens/screen2-cluster/`](screens/screen2-cluster/) | **Screen 2 firmware** (Guition JC4827W543 ESP32-S3, 4.3" 480×272 QSPI + GT911): [`README.md`](screens/screen2-cluster/README.md) |
 | [`scripts/`](scripts/) | [`test_all.py`](scripts/test_all.py) unified simulator runner, [`check_sync.py`](scripts/check_sync.py) contract gate, [`cloud-setup.sh`](scripts/cloud-setup.sh) Linux setup |

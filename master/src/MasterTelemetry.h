@@ -240,6 +240,10 @@ struct StackView {
     uint32_t    size;     /**< As created [B].                       */
     uint32_t    minFree;  /**< Least left since boot [B].            */
 };
+/** @brief The CAN Pal's SLNT (can_xcvr 1): 1 silent (its transmitter off),
+ *         0 normal, -1 not in use (another transceiver, or not wired). */
+int masterSlntState();
+
 /** @brief Every watched task's stack headroom. */
 size_t masterStacks(StackView *out, size_t max);
 /**

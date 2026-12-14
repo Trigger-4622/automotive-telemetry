@@ -2853,14 +2853,61 @@ static void sleepCheck();
 /** The pad is the controller's, and the controller was started in normal mode
  *  with it: the one state a frame may be handed over in (masterTransmit). */
 static volatile bool s_txLive = false;
+
+/*
+ * The transceiver's silent pin (can_xcvr 1: the TJA1051T/3 of the Adafruit CAN
+ * Pal, its SLNT on can_slnt). High, the transceiver's transmitter is off and
+ * the bus pins stay recessive whatever its TX input does; it still receives.
+ * It follows the TX pad: high whenever the pad is off the controller - from
+ * boot, in listen-only and the settle wait, around a TEC write, before a
+ * restart, a sleep or a crash - and low only once the pad is given to a
+ * controller live in normal mode (txPadAttach). Where the TX latch guards the
+ * bus in software, SLNT does it in the transceiver: the listen-only erratum's
+ * error flags, or a pad routed wrongly, cannot reach the car while it is high.
+ * The SN65HVD230 (can_xcvr 0, the default) has nothing to drive: as before.
+ */
+/** SLNT's GPIO for this boot (-1: none), in internal RAM for the restart hook. */
+static DRAM_ATTR volatile int8_t s_slntPin = -1;
+static volatile bool s_slntHigh = false;     /**< What SLNT was last driven to. */
+static void slntSet(bool silent) {
+    const int p = s_slntPin;
+    if (p < 0) return;
+    gpio_set_level((gpio_num_t)p, silent ? 1 : 0);
+    s_slntHigh = silent;
+}
+/** After the settings are read: SLNT driven silent, then any latch from before
+ *  a restart or sleep released - driven first, so it is never left floating. */
+static void slntBoot() {
+    s_slntPin = (Cfg.canXcvr == XCVR_TJA1051 && Cfg.canSlntPin >= 0) ? Cfg.canSlntPin : -1;
+    const int p = s_slntPin;
+    if (p < 0) return;
+    esp_rom_gpio_pad_select_gpio((uint32_t)p);
+    gpio_set_level((gpio_num_t)p, 1);
+    gpio_set_direction((gpio_num_t)p, GPIO_MODE_OUTPUT);
+    s_slntHigh = true;
+    gpio_hold_dis((gpio_num_t)p);
+    log_i("CAN transceiver: TJA1051 (CAN Pal), SLNT on GPIO %d - silent until the controller is live", p);
+}
+/** SLNT latched silent through a restart or a sleep (with tx_hold). */
+static void slntHold() {
+    const int p = s_slntPin;
+    if (p < 0) return;
+    slntSet(true);
+    gpio_hold_en((gpio_num_t)p);
+}
+
 static void txPadRecessive() {
     s_txLive = false;
     gpio_set_level((gpio_num_t)CAN_TX_GPIO, 1);
     gpio_set_direction((gpio_num_t)CAN_TX_GPIO, GPIO_MODE_OUTPUT);
+    slntSet(true);                           // and the transceiver silent
 }
 /** Give the TX pad back to the controller: the very call twai_driver_install()
- *  routes it with (after gpio_config, which txPadRecessive() has done). */
+ *  routes it with (after gpio_config, which txPadRecessive() has done). The
+ *  transceiver first: SLNT low while the pad still shows the recessive latch,
+ *  so the controller's first frame goes out. */
 static void txPadAttach() {
+    slntSet(false);
     esp_rom_gpio_connect_out_signal(CAN_TX_GPIO, TWAI_TX_IDX, false, false);
     s_txLive = true;
 }
@@ -2876,6 +2923,7 @@ static void txRecessiveForSleep() {
     if (!Cfg.txRecessiveHold) return;
     txPadRecessive();
     gpio_hold_en((gpio_num_t)CAN_TX_GPIO);    // latch it high for the whole sleep
+    slntHold();                               // and the transceiver silent
     gpio_deep_sleep_hold_en();
 }
 
@@ -2906,6 +2954,14 @@ extern "C" void IRAM_ATTR __attribute__((noreturn)) __wrap_esp_restart_noos(void
     esp_rom_gpio_connect_out_signal(CAN_TX_GPIO, SIG_GPIO_OUT_IDX, false, false); // pad from the latch (ROM)
     REG_WRITE(GPIO_ENABLE_W1TS_REG, BIT(CAN_TX_GPIO));                         // as an output
     if (s_txHoldOnReset) SET_PERI_REG_MASK(RTC_CNTL_PAD_HOLD_REG, BIT(CAN_TX_GPIO));
+    // The CAN Pal's SLNT silent too (a GPIO output already: slntBoot), latched
+    // likewise; can_slnt is GPIO 0-21, so one bit of each register.
+    const int slnt = s_slntPin;
+    if (slnt >= 0 && slnt <= 21) {
+        REG_WRITE(GPIO_OUT_W1TS_REG, BIT(slnt));
+        REG_WRITE(GPIO_ENABLE_W1TS_REG, BIT(slnt));
+        if (s_txHoldOnReset) SET_PERI_REG_MASK(RTC_CNTL_PAD_HOLD_REG, BIT(slnt));
+    }
     __real_esp_restart_noos();
 }
 #endif
@@ -4424,6 +4480,11 @@ void masterEventLogClear() {
     portEXIT_CRITICAL(&s_evMux);
 }
 
+int masterSlntState() {
+    if (s_slntPin < 0) return -1;
+    return s_slntHigh ? 1 : 0;
+}
+
 void masterBeforeRestart() {
     Cfg.serviceSave();               // a save another task asked for
     evSaveNow();                     // and the evidence log's last few seconds
@@ -4437,7 +4498,10 @@ void masterBeforeRestart() {
     rawRecFlush();                   // a raw recording's last frames
     rawRecBeforeSleep();             // a held black box: PSRAM does not outlast the restart
     elmStop();
-    if (Cfg.txRecessiveHold) gpio_hold_en((gpio_num_t)CAN_TX_GPIO);
+    if (Cfg.txRecessiveHold) {
+        gpio_hold_en((gpio_num_t)CAN_TX_GPIO);
+        slntHold();                  // the CAN Pal's transmitter off through it too
+    }
 }
 
 void masterPlannedRestart(void (*answer)()) {
@@ -4652,6 +4716,7 @@ void setup() {
     // decided from it during the bring-up that follows.
     Cfg.begin();
     s_txHoldOnReset = Cfg.txRecessiveHold;
+    slntBoot();                      // the CAN Pal silent until the controller is live
     analogReadResolution(12);
 
     // The evidence log lives beside the config on the filesystem, so it survives

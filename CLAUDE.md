@@ -498,6 +498,24 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   215 ms, under 4 KB so internal RAM). Anything new in the receive task must
   not wait on a lock another task can hold for long (the verifier's rare
   `setSignalMode()` still does, within the queue's room).
+- **The CAN transceiver board** (`can_xcvr`, `can_slnt`; portal Settings >
+  CAN connection, both reboot settings; `/api/live` `bus.xcvr`, `bus.slnt`;
+  BRINGUP.md): 0, the default, the SN65HVD230 - no pin of its own, nothing
+  changes. 1, the Adafruit CAN Pal (TJA1051T/3): its SLNT (high: the
+  transmitter off, the bus recessive, still receiving) on a free GPIO 1, 2,
+  7-18 or 21 (`MasterConfig::slntPinFree`: the RTC pad hold covers 0-21; never
+  an HC-05 pin, and the HC-05 never takes it). SLNT follows the TX pad:
+  `txPadRecessive()` drives it high, `txPadAttach()` low - so high from
+  `slntBoot()` (right after the settings load) through the settle wait,
+  listen-only, every TEC write, and latched with the pad before a restart
+  (`masterBeforeRestart()`, the `__wrap_esp_restart_noos` hook) and a sleep
+  (with `tx_hold`). Safe bus settings keep it (it is wiring, not behaviour);
+  a factory reset does not. The simulator models the transceiver
+  (`sim::xcvrSlntPin`: a frame handed over while SLNT is high is a SIM-BUG
+  and a bit error; `slntLowOffBus` counts SLNT low with the pad off the
+  controller) - `xcvr_can_pal`, `xcvr_can_pal_sleep`, `xcvr_default_and_pins`.
+  The board's Termination switch must be OFF on the car (a third 120 ohm
+  load, as the old board's fitted one was). Not tried on the board.
 - **Safe bus settings** (portal Settings > Device, `/api/bus_defaults`,
   `MasterConfig::loadBusDefaults()`, which `loadDefaults()` starts from): the
   bus behaviour alone back to the defaults that transmit, receive and cannot
