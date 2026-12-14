@@ -482,6 +482,8 @@ void WebPortal::setupRoutes() {
         b["err_idle"] = st.errIdle;
         b["lom_tec"] = st.lomTecRead;
         b["lom_rp"]  = st.lomRepins;
+        b["xcvr"]    = Cfg.canXcvr;
+        b["slnt"]    = masterSlntState();
         {
             // What the controller says the errors are: code, mode, count.
             ErrKindView ek[6];

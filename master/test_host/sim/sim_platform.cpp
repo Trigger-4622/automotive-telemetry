@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "Arduino.h"
+#include "CanDecoderConfig.h"
 #include "LittleFS.h"
 #include <algorithm>
 #include <cstring>
@@ -406,32 +407,71 @@ TimingView timing = {};
 
 esp_reset_reason_t esp_reset_reason() { return (esp_reset_reason_t)sim::resetReason; }
 
+/*
+ * Pins other than CAN TX (the CAN Pal's SLNT): their driven level, -1 never
+ * driven, and the pad hold, which freezes the level until released.
+ */
+namespace sim {
+std::map<int, int> gpioLevel;
+std::map<int, bool> gpioHeld;
+uint64_t otherPinWrites = 0;
+int xcvrSlntPin = -1;
+}
+static bool isTxPin(int pin) { return pin == CAN_TX_GPIO; }
+static void otherLevel(int pin, int level) {
+    sim::otherPinWrites++;
+    if (!sim::gpioHeld[pin]) sim::gpioLevel[pin] = level ? 1 : 0;
+}
+int sim::pinLevel(int pin) {
+    const auto it = gpioLevel.find(pin);
+    return it == gpioLevel.end() ? -1 : it->second;
+}
+
 // The pad hold is on or off, not counted: a second gpio_hold_en() changes nothing.
-esp_err_t gpio_hold_en(gpio_num_t)  { sim::gpioHoldEnabled = 1; sim::txHoldChanged(true);  return ESP_OK; }
-esp_err_t gpio_hold_dis(gpio_num_t) { sim::gpioHoldEnabled = 0; sim::txHoldChanged(false); return ESP_OK; }
+esp_err_t gpio_hold_en(gpio_num_t pin) {
+    if (!isTxPin(pin)) { sim::gpioHeld[pin] = true; return ESP_OK; }
+    sim::gpioHoldEnabled = 1; sim::txHoldChanged(true);  return ESP_OK;
+}
+esp_err_t gpio_hold_dis(gpio_num_t pin) {
+    if (!isTxPin(pin)) { sim::gpioHeld[pin] = false; return ESP_OK; }
+    sim::gpioHoldEnabled = 0; sim::txHoldChanged(false); return ESP_OK;
+}
 void      gpio_deep_sleep_hold_en()  {}
 void      gpio_deep_sleep_hold_dis() {}
 esp_err_t gpio_pullup_en(gpio_num_t) { return ESP_OK; }
 
-void pinMode(uint8_t, uint8_t mode) {
+void pinMode(uint8_t pin, uint8_t mode) {
+    if (!isTxPin(pin)) return;
     if (mode == OUTPUT) { sim::txConfiguredOut = true; sim::txPadFromGpio(); }
 }
-esp_err_t gpio_set_level(gpio_num_t, uint32_t level) { sim::txDrivenHigh = level != 0; return ESP_OK; }
+esp_err_t gpio_set_level(gpio_num_t pin, uint32_t level) {
+    if (!isTxPin(pin)) { otherLevel(pin, (int)level); return ESP_OK; }
+    sim::txDrivenHigh = level != 0;
+    return ESP_OK;
+}
 esp_err_t esp_wifi_set_max_tx_power(int8_t power) { sim::radioQdbm = power; return ESP_OK; }
 esp_err_t esp_wifi_config_espnow_rate(wifi_interface_t, wifi_phy_rate_t rate) {
     sim::espnowPhyRate = (int)rate;
     return ESP_OK;
 }
-esp_err_t gpio_set_direction(gpio_num_t, gpio_mode_t mode) {
+esp_err_t gpio_set_direction(gpio_num_t pin, gpio_mode_t mode) {
+    if (!isTxPin(pin)) return ESP_OK;
     if (mode & GPIO_MODE_OUTPUT) { sim::txConfiguredOut = true; sim::txPadFromGpio(); }
     return ESP_OK;
 }
-void digitalWrite(uint8_t, uint8_t val) { sim::txDrivenHigh = (val == HIGH); }
+void digitalWrite(uint8_t pin, uint8_t val) {
+    if (!isTxPin(pin)) { otherLevel(pin, val == HIGH); return; }
+    sim::txDrivenHigh = (val == HIGH);
+}
 int gpio_get_level(gpio_num_t pin) {
     if (pin == 0) return sim::bootButtonDown ? 0 : 1;   // pulled up, pressed = low
+    if (!isTxPin(pin)) return sim::pinLevel(pin) > 0 ? 1 : 0;
     return sim::txDrivenHigh ? 1 : 0;
 }
-int  digitalRead(uint8_t) { return sim::txDrivenHigh ? HIGH : LOW; }
+int  digitalRead(uint8_t pin) {
+    if (!isTxPin(pin)) return sim::pinLevel(pin) > 0 ? HIGH : LOW;
+    return sim::txDrivenHigh ? HIGH : LOW;
+}
 
 /* ═════════════════════════════ LittleFS ═════════════════════════════════ */
 

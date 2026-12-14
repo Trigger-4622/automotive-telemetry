@@ -317,6 +317,18 @@ void injectFrame(const twai_message_t &m);
 void txPadFromGpio();
 /** Is the controller's TX signal routed to the pad (what twai_driver_install does)? */
 bool txPadOnController();
+/** @name The CAN Pal (TJA1051T/3) and its silent pin
+ *  @{ */
+extern int xcvrSlntPin;          ///< The GPIO its SLNT is wired to (-1: not this transceiver).
+/** A pin's level as last driven (-1: never driven; a held pin keeps its level). */
+int pinLevel(int pin);
+extern std::map<int, bool> gpioHeld;   ///< Pins other than CAN TX latched by the pad hold.
+extern uint64_t otherPinWrites;  ///< Levels driven onto pins other than CAN TX.
+/** The transceiver is silent: SLNT driven high - its transmitter off. */
+bool xcvrSilentNow();
+extern uint64_t txIntoSilentXcvr;  ///< Frames handed over while it was silent (a bug).
+extern uint64_t slntLowOffBus;     ///< Bus ticks with SLNT low and the TX pad off the controller.
+/** @} */
 
 struct CtrlView { bool installed; twai_mode_t mode; twai_state_t state; uint32_t tec, rec; size_t rxLen; };
 CtrlView controller();

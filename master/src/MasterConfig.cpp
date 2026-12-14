@@ -237,6 +237,7 @@ void MasterConfig::loadDefaults() {
     strlcpy(elmName, "OBDII", sizeof(elmName));
     elmFastMs = 100; elmSlowMs = 1000;
     elmLink = 0; elmRxPin = 18; elmTxPin = 17; elmBaud = 9600; elmKeyPin = -1; elmStatePin = -1;
+    canXcvr = XCVR_SN65HVD230; canSlntPin = -1;
 
     unlock();
     reseedPids();
@@ -650,6 +651,8 @@ void MasterConfig::toJson(JsonDocument &doc) const {
     doc["elm_baud"]     = elmBaud;
     doc["elm_key"]      = elmKeyPin;
     doc["elm_state"]    = elmStatePin;
+    doc["can_xcvr"]     = canXcvr;
+    doc["can_slnt"]     = canSlntPin;
     JsonArray li = doc["log_ids"].to<JsonArray>();
     for (uint16_t id : logIds) li.add(id);
     JsonArray ra = doc["reads"].to<JsonArray>();
@@ -736,6 +739,10 @@ void MasterConfig::toJson(JsonDocument &doc) const {
 /** @brief A whole number from JSON, clamped into [lo, hi]. Read wide and
  *         clamped, so an out-of-range entry cannot wrap round into another
  *         value (a 70000 ms period would otherwise become 4464 ms). */
+/** A GPIO SLNT may have: one the HC-05 may have (elmPinFree) that the RTC pad
+ *  hold reaches - GPIO 0-21 - for the restart and sleep latches. */
+bool MasterConfig::slntPinFree(int pin) { return pin <= 21 && elmPinFree(pin); }
+
 /** A GPIO the HC-05 may have: not the CAN pair, BOOT or the light sensor, not
  *  a strapping pin (3, 45, 46), the USB pair (19, 20), the flash (26-32) or
  *  octal PSRAM (33-37). */
@@ -908,6 +915,8 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
         bool ok = elmPinFree(rx) && elmPinFree(tx) && (key < 0 || elmPinFree(key)) &&
                   (st < 0 || elmPinFree(st));
         for (int i = 0; ok && i < 4; i++)
+            if (pins[i] >= 0 && pins[i] == canSlntPin) ok = false;    // the CAN Pal's SLNT
+        for (int i = 0; ok && i < 4; i++)
             for (int j = i + 1; ok && j < 4; j++)
                 if (pins[i] >= 0 && pins[i] == pins[j]) ok = false;
         if (ok) {
@@ -916,6 +925,19 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
             log_w("config: HC-05 pins %d/%d/%d/%d not taken - free, different GPIOs only "
                   "(1, 2, 7-18, 21, 38-42, 47, 48)", rx, tx, key, st);
         }
+    }
+    canXcvr = (uint8_t)jint(v["can_xcvr"], canXcvr, 0, 1);
+    {
+        // SLNT: a free RTC GPIO (the restart latch holds it), none of the
+        // HC-05's; else as it was. A wrong pin here would drive the CAN
+        // transceiver's own TX or RX, or the flash.
+        const int p = jint(v["can_slnt"], canSlntPin, -1, 48);
+        const bool ok = p < 0 || (slntPinFree(p) && p != elmRxPin && p != elmTxPin &&
+                                  p != elmKeyPin && p != elmStatePin);
+        if (ok) canSlntPin = (int8_t)p;
+        else if (p != canSlntPin)
+            log_w("config: CAN Pal SLNT on GPIO %d not taken - a free GPIO 1, 2, 7-18 or 21, "
+                  "not one of the HC-05's", p);
     }
     {
         const int b = jint(v["elm_baud"], (int)elmBaud, 1200, 1382400);

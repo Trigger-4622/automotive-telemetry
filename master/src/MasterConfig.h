@@ -60,6 +60,12 @@
 #define ELM_LINK_HC05     1   /**< An HC-05 module on a UART: Bluetooth Classic. */
 /** @} */
 
+/** @name The CAN transceiver board (MasterConfig::canXcvr)
+ *  @{ */
+#define XCVR_SN65HVD230   0   /**< SN65HVD230 (or another with no control pin). */
+#define XCVR_TJA1051      1   /**< TJA1051T/3, the Adafruit CAN Pal: a silent pin. */
+/** @} */
+
 /** @brief Most raw signals the master decodes. Hand-mapped and learned ones
  *  share it; the learner stops proposing when it is reached. */
 static constexpr size_t MAX_RT_SIGNALS = 96;
@@ -486,6 +492,16 @@ public:
     int8_t   elmStatePin = -1;
     /** @return true for a GPIO the HC-05 may be wired to (MasterConfig.cpp). */
     static bool elmPinFree(int pin);
+    /** The CAN transceiver board (XCVR_*, read at boot). The SN65HVD230 has
+     *  nothing for the master to drive; the TJA1051T/3 (Adafruit CAN Pal) has
+     *  a silent pin, SLNT: high, its transmitter is off and the bus pins are
+     *  left recessive whatever its TX input does, while it still receives. */
+    uint8_t  canXcvr     = XCVR_SN65HVD230;
+    /** The CAN Pal's SLNT on a master GPIO, -1 = not wired. Only an RTC GPIO
+     *  (0-21): the restart and sleep latches hold it with the RTC pad hold. */
+    int8_t   canSlntPin  = -1;
+    /** @return true for a GPIO SLNT may be wired to (MasterConfig.cpp). */
+    static bool slntPinFree(int pin);
     /** @brief What a drive log records out of the box: enough to compare
      *         SI-Drive modes (boost against its target, load, timing). */
     static void defaultLogIds(std::vector<uint16_t> &ids);

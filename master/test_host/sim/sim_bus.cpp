@@ -124,6 +124,13 @@ void sim::txHoldChanged(bool held) {
 }
 bool sim::txPadOnController() { return C.txAttached; }
 
+uint64_t sim::txIntoSilentXcvr = 0;
+uint64_t sim::slntLowOffBus = 0;
+bool sim::xcvrSilentNow() { return xcvrSlntPin >= 0 && pinLevel(xcvrSlntPin) == 1; }
+/** The master's controller drives the bus: its pad routed to it, and the
+ *  transceiver not silent (the CAN Pal's SLNT low, or another transceiver). */
+static bool masterDrives() { return C.txAttached && !sim::xcvrSilentNow(); }
+
 CtrlView sim::controller() { return { C.installed, C.mode, C.state, C.tec, C.rec, C.rxLen }; }
 
 static void raiseAlert(uint32_t a) {
@@ -360,7 +367,7 @@ TcmView sim::tcm() {
 /** Would the master's controller put an ACTIVE (dominant) error flag on the
  *  wire for an error it detected in a frame it only receives? */
 static bool masterFlagsActive() {
-    if (!C.installed || C.state != TWAI_STATE_RUNNING || C.inReset || !C.txAttached) return false;
+    if (!C.installed || C.state != TWAI_STATE_RUNNING || C.inReset || !masterDrives()) return false;
     if (C.rec >= 128 || C.tec >= 128) return false;      // error-passive: recessive flags only
     // NORMAL: as the standard says. LISTEN_ONLY: the erratum - it flags anyway.
     return C.mode == TWAI_MODE_NORMAL || C.mode == TWAI_MODE_LISTEN_ONLY;
@@ -1430,6 +1437,21 @@ esp_err_t twai_transmit(const twai_message_t *m, TickType_t) {
         C.txq.push_back(*m);
         return ESP_OK;
     }
+    if (sim::xcvrSilentNow()) {
+        // The CAN Pal's transmitter is off (SLNT high): the controller sends,
+        // the transceiver drives nothing, and the start bit reads back
+        // recessive - a bit error, the frame lost. The master must never get
+        // here: SLNT is low whenever the pad is live.
+        sim::txIntoSilentXcvr++;
+        simLog('E', "SIM-BUG: frame 0x%03X handed over with the CAN Pal silent (SLNT high)",
+               (unsigned)m->identifier);
+        C.busErrors++;
+        C.tec += 8;
+        eccLatch(0, 0, 0x03, C.tec > 255);                 // bit error, sending, start of frame
+        raiseAlert(TWAI_ALERT_BUS_ERROR);
+        if (C.tec > 255) { C.tec = 128; C.state = TWAI_STATE_BUS_OFF; raiseAlert(TWAI_ALERT_BUS_OFF); }
+        return ESP_OK;
+    }
     if (faults.nobodyAcks) {                             // nobody to acknowledge it
         transmitted.push_back({simrtos::nowUs(), *m});
         C.txPending = true;
@@ -1534,6 +1556,10 @@ static void busTask(void *) {
     uint64_t lastIdle = 0;
     for (;;) {
         const uint64_t now = simrtos::nowUs();
+        // The CAN Pal: SLNT goes high with the TX pad off the controller, and
+        // low only with it on (txPadRecessive / txPadAttach).
+        if (sim::xcvrSlntPin >= 0 && C.installed && !C.txAttached && sim::pinLevel(sim::xcvrSlntPin) == 0)
+            sim::slntLowOffBus++;
         while (!s_pending.empty() && s_pending.begin()->first <= now) {
             const twai_message_t m = s_pending.begin()->second;
             s_pending.erase(s_pending.begin());
@@ -1631,6 +1657,8 @@ void twai_ll_exit_reset_mode(twai_dev_t *)  {
  * twai_driver_install() does it (gpio_config, then this call with the TWAI TX
  * signal). The master uses it once the controller is in its bus state.
  */
+void esp_rom_gpio_pad_select_gpio(uint32_t) {}
+
 void esp_rom_gpio_connect_out_signal(uint32_t gpio, uint32_t signal, bool outInv, bool oenInv) {
     if (gpio != CAN_TX_GPIO || signal != TWAI_TX_IDX || outInv || oenInv) {
         simLog('E', "SIM-BUG: unexpected GPIO routing (pad %u, signal %u, inv %d/%d)",
