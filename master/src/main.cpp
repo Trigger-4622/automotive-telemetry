@@ -38,6 +38,7 @@
 #include "driver/gpio.h"
 #include "hal/twai_ll.h"
 #include "esp_rom_gpio.h"
+#include <nvs.h>
 #include "soc/gpio_sig_map.h"
 #if defined(ESP_PLATFORM)
 #include "soc/gpio_reg.h"         // the restart latch (__wrap_esp_restart_noos)
@@ -2866,6 +2867,31 @@ static volatile bool s_txLive = false;
  * error flags, or a pad routed wrongly, cannot reach the car while it is high.
  * The SN65HVD230 (can_xcvr 0, the default) has nothing to drive: as before.
  */
+/*
+ * The CAN pair's pins (can_tx, can_rx; GPIO 5 and 4 unless moved). TX is
+ * driven recessive the instant setup() runs, before the settings are read,
+ * so its pin is also kept in NVS ("can"/"tx") - written only when it differs
+ * from what is there, an absent entry meaning GPIO 5: a master that never
+ * moved it boots exactly as before and never writes the entry.
+ */
+/** The TX pin for this boot, in internal RAM for the restart hook. */
+static DRAM_ATTR volatile int8_t s_txPin = CAN_TX_GPIO;
+static volatile int8_t s_rxPin = CAN_RX_GPIO;           /**< The RX pin for this boot. */
+/** @return The TX pin NVS remembers (-1: none remembered). */
+static int canTxPinStored() {
+    nvs_handle_t h;
+    int8_t v = -1;
+    if (nvs_open("can", NVS_READONLY, &h) != ESP_OK) return -1;
+    if (nvs_get_i8(h, "tx", &v) != ESP_OK) v = -1;
+    nvs_close(h);
+    return v;
+}
+/** The TX pin to drive before the settings are read. */
+static int canTxPinAtBoot() {
+    const int v = canTxPinStored();
+    return MasterConfig::canPinOk(v) ? v : CAN_TX_GPIO;
+}
+
 /** SLNT's GPIO for this boot (-1: none), in internal RAM for the restart hook. */
 static DRAM_ATTR volatile int8_t s_slntPin = -1;
 static volatile bool s_slntHigh = false;     /**< What SLNT was last driven to. */
@@ -2898,8 +2924,8 @@ static void slntHold() {
 
 static void txPadRecessive() {
     s_txLive = false;
-    gpio_set_level((gpio_num_t)CAN_TX_GPIO, 1);
-    gpio_set_direction((gpio_num_t)CAN_TX_GPIO, GPIO_MODE_OUTPUT);
+    gpio_set_level((gpio_num_t)s_txPin, 1);
+    gpio_set_direction((gpio_num_t)s_txPin, GPIO_MODE_OUTPUT);
     slntSet(true);                           // and the transceiver silent
 }
 /** Give the TX pad back to the controller: the very call twai_driver_install()
@@ -2908,7 +2934,7 @@ static void txPadRecessive() {
  *  so the controller's first frame goes out. */
 static void txPadAttach() {
     slntSet(false);
-    esp_rom_gpio_connect_out_signal(CAN_TX_GPIO, TWAI_TX_IDX, false, false);
+    esp_rom_gpio_connect_out_signal(s_txPin, TWAI_TX_IDX, false, false);
     s_txLive = true;
 }
 static void txRecessiveBoot() {
@@ -2916,13 +2942,37 @@ static void txRecessiveBoot() {
     // or a sleep keeps the pad recessive until the very moment the GPIO takes
     // over, instead of leaving it unconfigured in between.
     txPadRecessive();                         // recessive = bus idle
-    gpio_pullup_en((gpio_num_t)CAN_TX_GPIO);  // and pulled up should the pin float
-    gpio_hold_dis((gpio_num_t)CAN_TX_GPIO);   // release any latch from before
+    gpio_pullup_en((gpio_num_t)s_txPin);      // and pulled up should the pin float
+    gpio_hold_dis((gpio_num_t)s_txPin);       // release any latch from before
+}
+/** After the settings are read: the CAN pair they name. A TX pin moved since
+ *  the last boot is driven recessive first, then the old one let go (an input
+ *  with its pull-up, as at reset); NVS learns the new one for the next boot. */
+static void canPinsFromConfig() {
+    s_rxPin = Cfg.canRxPin;
+    const int was = s_txPin;
+    if (Cfg.canTxPin != was) {
+        s_txPin = Cfg.canTxPin;
+        txRecessiveBoot();
+        gpio_hold_dis((gpio_num_t)was);
+        gpio_reset_pin((gpio_num_t)was);
+    }
+    const int stored = canTxPinStored();
+    if (stored < 0 ? s_txPin != CAN_TX_GPIO : stored != s_txPin) {
+        nvs_handle_t h;
+        if (nvs_open("can", NVS_READWRITE, &h) == ESP_OK) {
+            nvs_set_i8(h, "tx", (int8_t)s_txPin);
+            nvs_commit(h);
+            nvs_close(h);
+        }
+    }
+    if (s_txPin != CAN_TX_GPIO || s_rxPin != CAN_RX_GPIO)
+        log_i("CAN pins: TX on GPIO %d, RX on GPIO %d", (int)s_txPin, (int)s_rxPin);
 }
 static void txRecessiveForSleep() {
     if (!Cfg.txRecessiveHold) return;
     txPadRecessive();
-    gpio_hold_en((gpio_num_t)CAN_TX_GPIO);    // latch it high for the whole sleep
+    gpio_hold_en((gpio_num_t)s_txPin);        // latch it high for the whole sleep
     slntHold();                               // and the transceiver silent
     gpio_deep_sleep_hold_en();
 }
@@ -2950,10 +3000,13 @@ static_assert(CAN_TX_GPIO >= 0 && CAN_TX_GPIO <= 21,
               "the restart latch uses the RTC pad hold: bit n of RTC_CNTL_PAD_HOLD_REG is GPIO n for 0-21");
 extern "C" void __real_esp_restart_noos(void) __attribute__((noreturn));
 extern "C" void IRAM_ATTR __attribute__((noreturn)) __wrap_esp_restart_noos(void) {
-    REG_WRITE(GPIO_OUT_W1TS_REG, BIT(CAN_TX_GPIO));                            // latch high: recessive
-    esp_rom_gpio_connect_out_signal(CAN_TX_GPIO, SIG_GPIO_OUT_IDX, false, false); // pad from the latch (ROM)
-    REG_WRITE(GPIO_ENABLE_W1TS_REG, BIT(CAN_TX_GPIO));                         // as an output
-    if (s_txHoldOnReset) SET_PERI_REG_MASK(RTC_CNTL_PAD_HOLD_REG, BIT(CAN_TX_GPIO));
+    const int tx = s_txPin;                                                    // can_tx: GPIO 0-21
+    if (tx >= 0 && tx <= 21) {
+        REG_WRITE(GPIO_OUT_W1TS_REG, BIT(tx));                                 // latch high: recessive
+        esp_rom_gpio_connect_out_signal(tx, SIG_GPIO_OUT_IDX, false, false);   // pad from the latch (ROM)
+        REG_WRITE(GPIO_ENABLE_W1TS_REG, BIT(tx));                              // as an output
+        if (s_txHoldOnReset) SET_PERI_REG_MASK(RTC_CNTL_PAD_HOLD_REG, BIT(tx));
+    }
     // The CAN Pal's SLNT silent too (a GPIO output already: slntBoot), latched
     // likewise; can_slnt is GPIO 0-21, so one bit of each register.
     const int slnt = s_slntPin;
@@ -3221,7 +3274,7 @@ static void listenOnlyErratumFix() {
  */
 static bool twaiGoLive(bool silent) {
     txPadRecessive();
-    gpio_hold_dis((gpio_num_t)CAN_TX_GPIO);   // setupTwai's latch: the pad is a recessive GPIO now
+    gpio_hold_dis((gpio_num_t)s_txPin);       // setupTwai's latch: the pad is a recessive GPIO now
     if (twai_start() != ESP_OK) return false;
     if (silent) {
         listenOnlyErratumFix();
@@ -4108,7 +4161,7 @@ static void enterDeepSleep() {
 
     // Wake when the receive pin is pulled low, i.e. the moment a dominant bit
     // appears. The pin must be RTC-capable for ext0 to watch it while asleep.
-    esp_sleep_enable_ext0_wakeup((gpio_num_t)CAN_RX_GPIO, 0);
+    esp_sleep_enable_ext0_wakeup((gpio_num_t)s_rxPin, 0);
     esp_deep_sleep_start();
 }
 
@@ -4480,6 +4533,8 @@ void masterEventLogClear() {
     portEXIT_CRITICAL(&s_evMux);
 }
 
+int masterCanTxPin() { return s_txPin; }
+int masterCanRxPin() { return s_rxPin; }
 int masterSlntState() {
     if (s_slntPin < 0) return -1;
     return s_slntHigh ? 1 : 0;
@@ -4499,7 +4554,7 @@ void masterBeforeRestart() {
     rawRecBeforeSleep();             // a held black box: PSRAM does not outlast the restart
     elmStop();
     if (Cfg.txRecessiveHold) {
-        gpio_hold_en((gpio_num_t)CAN_TX_GPIO);
+        gpio_hold_en((gpio_num_t)s_txPin);
         slntHold();                  // the CAN Pal's transmitter off through it too
     }
 }
@@ -4546,7 +4601,7 @@ void masterResetSignalVerify() {
  */
 static void setupTwai(bool silent) {
     twai_general_config_t g = TWAI_GENERAL_CONFIG_DEFAULT(
-        (gpio_num_t)CAN_TX_GPIO, (gpio_num_t)CAN_RX_GPIO,
+        (gpio_num_t)s_txPin, (gpio_num_t)s_rxPin,
         /*
          * SILENT MODE is simply neither transmitter enabled.
          *
@@ -4608,7 +4663,7 @@ static void setupTwai(bool silent) {
     // releases the latch with the pad a recessive GPIO. (A failed install
     // leaves it latched: there is no controller to give it to.)
     txPadRecessive();
-    if (Cfg.txRecessiveHold) gpio_hold_en((gpio_num_t)CAN_TX_GPIO);
+    if (Cfg.txRecessiveHold) gpio_hold_en((gpio_num_t)s_txPin);
     s_eccTail = s_eccHead;
     if (twai_driver_install(&g, &t, &f) != ESP_OK) {
         log_e("TWAI init failed — check CAN_TX/RX_GPIO wiring");
@@ -4700,7 +4755,8 @@ void setup() {
           TELEMETRY_PROTO_VERSION);
 
     // Put the CAN TX line into its recessive idle the instant we run, before the
-    // driver or anything else can leave it low.
+    // driver or anything else can leave it low - on the pin of the last boot.
+    s_txPin = (int8_t)canTxPinAtBoot();
     txRecessiveBoot();
 
     logWakeCause();
@@ -4716,6 +4772,7 @@ void setup() {
     // decided from it during the bring-up that follows.
     Cfg.begin();
     s_txHoldOnReset = Cfg.txRecessiveHold;
+    canPinsFromConfig();             // can_tx / can_rx (GPIO 5 and 4 unless moved)
     slntBoot();                      // the CAN Pal silent until the controller is live
     analogReadResolution(12);
 

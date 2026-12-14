@@ -1126,7 +1126,7 @@ async function save(andReboot){
 
 /* ───────────── settings: every one in one place ───────────── */
 /*<settings>*/
-const REBOOT_KEYS=['bitrate_kbps','wifi_channel','ap_ssid','ap_pass','portal_on','can_sp875','can_timing','bb_on','elm_on','elm_name','elm_link','elm_rx','elm_tx','elm_key','elm_state','elm_baud','can_xcvr','can_slnt'];
+const REBOOT_KEYS=['bitrate_kbps','wifi_channel','ap_ssid','ap_pass','portal_on','can_sp875','can_timing','bb_on','elm_on','elm_name','elm_link','elm_rx','elm_tx','elm_key','elm_state','elm_baud','can_xcvr','can_slnt','can_tx','can_rx'];
 const SET_MAIN=[
  ['Requests and learning',[
   ['diag_mode','What the master may ask','sel',[[0,'Auto: listen → OBD-II → SSM2'],[1,'SSM2 requests only'],[2,'OBD-II requests only'],[3,'Both, no preference'],[4,'Listen only - nothing is transmitted']],
@@ -1142,7 +1142,9 @@ const SET_MAIN=[
   ['bitrate_kbps','CAN bitrate','sel',[[125,'125 kbit/s'],[250,'250 kbit/s'],[500,'500 kbit/s'],[1000,'1 Mbit/s']],'500 kbit/s on the OBD port'],
   ['can_timing','CAN bit timing','sel',[[2,'87.5 %, triple sampling (recommended)'],[1,'87.5 %'],[0,'80 %, SJW 3 (ESP-IDF preset)']],'87.5 % with triple sampling rides out spikes; 80 % (SJW 3) gives extra resync margin on noisy buses'],
   ['can_xcvr','CAN transceiver board','sel',[[0,'SN65HVD230 (or another without a silent pin)'],[1,'TJA1051T/3 - Adafruit CAN Pal']],'CAN Pal: Vcc to 3V3, RX to GPIO 4, TX to GPIO 5, and its Termination switch OFF on a car (the car\'s bus is already terminated: a third 120 \u03a9 load is what the old board added)'],
-  ['can_slnt','CAN Pal SLNT to GPIO','num',[-1,21],'-1 = not wired · the master holds it high (transmitter off) whenever it is not sending: through the power-on wait, listen-only, restarts and sleep · a free GPIO: 1, 2, 7-18 or 21, not one of the HC-05\'s (17 and 18 out of the box)']]],
+  ['can_slnt','CAN Pal SLNT to GPIO','num',[-1,21],'-1 = not wired · the master holds it high (transmitter off) whenever it is not sending: through the power-on wait, listen-only, restarts and sleep · a free GPIO: 1, 2, 7-18 or 21, not one of the HC-05\'s (17 and 18 out of the box)'],
+  ['can_tx','CAN TX to GPIO','num',[1,21],'the master\'s transmit pin, to the transceiver\'s TX (CAN Pal) or CTX/TXD (SN65HVD230) · 5 unless moved · the master holds it high (recessive) through restarts and sleep'],
+  ['can_rx','CAN RX to GPIO','num',[1,21],'the master\'s receive pin, to the transceiver\'s RX or CRX/RXD · 4 unless moved · two different GPIOs of 1, 2, 4, 5, 7-18 or 21, not the HC-05\'s or SLNT\'s; a pin the master cannot take leaves both as they were']]],
  ['Displays',[
   ['night_source','Night mode from','sel',[[2,"The car's light switch"],[1,'Light sensor on GPIO'],[0,'Never']]],
   ['broadcast_ms','Update every','num',[20,1000],'ms'],
@@ -1504,7 +1506,7 @@ function renderBusTiles(){
  $('#bTx').textContent=RATES.tx.toFixed(0);
  $('#bErr').textContent=d.bus.err;$('#bErr').className='v '+(RATES.errs>0?'crit':d.bus.err?'warn':'ok');
  $('#bErrS').textContent=`TEC ${d.bus.tec} / REC ${d.bus.rec}`+(C.tx_passive&&!d.silent&&d.bus.tec>=128?' (passive ok)':'')+(d.bus.lom_rp?` · LOM ${d.bus.lom_rp}×`:'');
- $('#bXcvr').innerHTML=d.bus.xcvr===1?('CAN Pal (TJA1051)'+(d.bus.slnt===1?' · <span class="warn">SLNT high: transmitter off</span>':d.bus.slnt===0?' · <span class="ok">SLNT low: transmitting</span>':' · <span class="muted">SLNT not wired</span>')):'SN65HVD230';
+ $('#bXcvr').innerHTML=(d.bus.xcvr===1?('CAN Pal (TJA1051)'+(d.bus.slnt===1?' · <span class="warn">SLNT high: transmitter off</span>':d.bus.slnt===0?' · <span class="ok">SLNT low: transmitting</span>':' · <span class="muted">SLNT not wired</span>')):'SN65HVD230')+(d.bus.tx_pin!==undefined?` · TX GPIO ${d.bus.tx_pin}, RX GPIO ${d.bus.rx_pin}`:'');
  $('#bFps').textContent=(RATES.fps||0).toFixed(0)+'/s';$('#bIds').textContent=d.bus.ids+' unique IDs';
  let s;
  if(!d.bus.alive)s='<span class="crit">No CAN traffic.</span>';

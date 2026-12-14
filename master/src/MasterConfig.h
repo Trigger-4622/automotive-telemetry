@@ -502,6 +502,15 @@ public:
     int8_t   canSlntPin  = -1;
     /** @return true for a GPIO SLNT may be wired to (MasterConfig.cpp). */
     static bool slntPinFree(int pin);
+    /** The master's CAN transmit and receive pins (can_tx, can_rx), to the
+     *  transceiver's TX/CTX/TXD and RX/CRX/RXD: GPIO 5 and 4 unless moved
+     *  (CanDecoderConfig.h has the defaults). Read at boot. Only RTC GPIOs
+     *  (0-21): the restart and sleep latches hold TX with the RTC pad hold,
+     *  and deep sleep wakes on RX through ext0. */
+    int8_t   canTxPin    = CAN_TX_GPIO;
+    int8_t   canRxPin    = CAN_RX_GPIO;
+    /** @return true for a GPIO the CAN pair may be on: 1, 2, 4, 5, 7-18, 21. */
+    static bool canPinOk(int pin);
     /** @brief What a drive log records out of the box: enough to compare
      *         SI-Drive modes (boost against its target, load, timing). */
     static void defaultLogIds(std::vector<uint16_t> &ids);

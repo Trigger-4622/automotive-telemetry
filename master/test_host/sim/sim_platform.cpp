@@ -14,6 +14,7 @@
 
 #include "Arduino.h"
 #include "CanDecoderConfig.h"
+#include "nvs.h"
 #include "LittleFS.h"
 #include <algorithm>
 #include <cstring>
@@ -416,8 +417,37 @@ std::map<int, int> gpioLevel;
 std::map<int, bool> gpioHeld;
 uint64_t otherPinWrites = 0;
 int xcvrSlntPin = -1;
+int canTxPin = CAN_TX_GPIO;
+int canRxPin = CAN_RX_GPIO;
+std::map<std::string, int> nvs;
+uint64_t nvsWrites = 0;
 }
-static bool isTxPin(int pin) { return pin == CAN_TX_GPIO; }
+static bool isTxPin(int pin) { return pin == sim::canTxPin; }
+
+/* NVS: one handle per namespace, kept by name. A read-only open of a
+ * namespace that was never written fails, as on the chip. */
+static std::vector<std::string> s_nvsNs;
+esp_err_t nvs_open(const char *name, nvs_open_mode_t mode, nvs_handle_t *out) {
+    bool exists = false;
+    for (auto &kv : sim::nvs) if (kv.first.rfind(std::string(name) + "/", 0) == 0) exists = true;
+    if (mode == NVS_READONLY && !exists) return ESP_ERR_NVS_NOT_FOUND;
+    s_nvsNs.push_back(name);
+    *out = (nvs_handle_t)s_nvsNs.size();
+    return ESP_OK;
+}
+esp_err_t nvs_get_i8(nvs_handle_t h, const char *key, int8_t *out) {
+    const auto it = sim::nvs.find(s_nvsNs.at(h - 1) + "/" + key);
+    if (it == sim::nvs.end()) return ESP_ERR_NVS_NOT_FOUND;
+    *out = (int8_t)it->second;
+    return ESP_OK;
+}
+esp_err_t nvs_set_i8(nvs_handle_t h, const char *key, int8_t value) {
+    sim::nvs[s_nvsNs.at(h - 1) + "/" + key] = value;
+    sim::nvsWrites++;
+    return ESP_OK;
+}
+esp_err_t nvs_commit(nvs_handle_t) { return ESP_OK; }
+void      nvs_close(nvs_handle_t) {}
 static void otherLevel(int pin, int level) {
     sim::otherPinWrites++;
     if (!sim::gpioHeld[pin]) sim::gpioLevel[pin] = level ? 1 : 0;
@@ -431,6 +461,13 @@ int sim::pinLevel(int pin) {
 esp_err_t gpio_hold_en(gpio_num_t pin) {
     if (!isTxPin(pin)) { sim::gpioHeld[pin] = true; return ESP_OK; }
     sim::gpioHoldEnabled = 1; sim::txHoldChanged(true);  return ESP_OK;
+}
+/* Back to reset's state: an input with its pull-up, no latch level driven. */
+esp_err_t gpio_reset_pin(gpio_num_t pin) {
+    if (isTxPin(pin)) { simLog('E', "SIM-BUG: the wired CAN TX pin reset to an input"); return ESP_OK; }
+    sim::gpioHeld[pin] = false;
+    sim::gpioLevel.erase(pin);
+    return ESP_OK;
 }
 esp_err_t gpio_hold_dis(gpio_num_t pin) {
     if (!isTxPin(pin)) { sim::gpioHeld[pin] = false; return ESP_OK; }

@@ -243,6 +243,9 @@ struct StackView {
 /** @brief The CAN Pal's SLNT (can_xcvr 1): 1 silent (its transmitter off),
  *         0 normal, -1 not in use (another transceiver, or not wired). */
 int masterSlntState();
+/** @brief The CAN transmit and receive GPIOs this boot runs on (can_tx, can_rx). */
+int masterCanTxPin();
+int masterCanRxPin();
 
 /** @brief Every watched task's stack headroom. */
 size_t masterStacks(StackView *out, size_t max);

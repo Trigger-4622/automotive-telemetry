@@ -516,6 +516,20 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   controller) - `xcvr_can_pal`, `xcvr_can_pal_sleep`, `xcvr_default_and_pins`.
   The board's Termination switch must be OFF on the car (a third 120 ohm
   load, as the old board's fitted one was). Not tried on the board.
+- **The CAN pins** (`can_tx`, `can_rx`; portal Settings > CAN connection,
+  reboot settings; `/api/live` `bus.tx_pin`, `bus.rx_pin`): GPIO 5 and 4
+  (`CAN_TX_GPIO`/`CAN_RX_GPIO`) unless moved, to two different GPIOs of 1,
+  2, 4, 5, 7-18 or 21 (`MasterConfig::canPinOk`: RTC pins for the TX latch
+  and the ext0 wake-up on RX; not the HC-05's or SLNT's, and those cannot
+  take them). TX is driven before the settings load, so its pin is also in
+  NVS ("can"/"tx", `canTxPinAtBoot()`): written by `canPinsFromConfig()` only
+  when it differs, an absent entry meaning GPIO 5 - a master that never moved
+  it boots as before and never writes NVS. A boot whose settings moved TX
+  drives the new pin recessive, then lets the old one go (`gpio_reset_pin`).
+  Everything that held GPIO 5 holds `s_txPin` (the restart hook, sleep,
+  installs). The simulator wires its transceiver to `sim::canTxPin`/`canRxPin`
+  (installing TWAI on other pins is a SIM-BUG) - `can_pins_moved`,
+  `can_pins_next_boot`, `can_pins_rules`. Not tried on the board.
 - **Safe bus settings** (portal Settings > Device, `/api/bus_defaults`,
   `MasterConfig::loadBusDefaults()`, which `loadDefaults()` starts from): the
   bus behaviour alone back to the defaults that transmit, receive and cannot

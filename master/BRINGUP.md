@@ -157,6 +157,13 @@ transceiver cannot transmit) from the moment it boots, through the power-on
 wait, listen-only, every restart and sleep (latched with *Hold the CAN TX line
 recessive*), and lets it low only while the controller is live in normal mode.
 The Bus tab's *Transceiver* line shows which board and what SLNT is doing.
+
+Either board can be on other GPIOs: *CAN TX to GPIO* and *CAN RX to GPIO* in
+the same card (5 and 4 unless changed; two different GPIOs of 1, 2, 4, 5,
+7-18 or 21). Save, let it restart, then rewire with the power off - the
+master holds whatever pin is set as TX high through restarts and sleep, and
+from the next boot on drives it from the first moment (it keeps that pin in
+NVS for the start of boot).
 Adafruit's guide does not say what holds SLNT while nothing drives it: a
 10 kΩ pull-up from SLNT to 3V3 keeps the transmitter off during the reset
 window too.

@@ -10,6 +10,7 @@
 
 esp_err_t gpio_hold_en(gpio_num_t pin);
 esp_err_t gpio_hold_dis(gpio_num_t pin);
+esp_err_t gpio_reset_pin(gpio_num_t pin);
 void      gpio_deep_sleep_hold_en(void);
 void      gpio_deep_sleep_hold_dis(void);
 esp_err_t gpio_pullup_en(gpio_num_t pin);

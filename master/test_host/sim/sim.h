@@ -319,6 +319,10 @@ void txPadFromGpio();
 bool txPadOnController();
 /** @name The CAN Pal (TJA1051T/3) and its silent pin
  *  @{ */
+extern int canTxPin;            ///< The GPIO the transceiver's TX is wired to (CAN_TX_GPIO).
+extern int canRxPin;            ///< The GPIO the transceiver's RX is wired to (CAN_RX_GPIO).
+extern std::map<std::string, int> nvs;   ///< NVS entries, "namespace/key".
+extern uint64_t nvsWrites;      ///< nvs_set_* calls (each a flash write on the chip).
 extern int xcvrSlntPin;          ///< The GPIO its SLNT is wired to (-1: not this transceiver).
 /** A pin's level as last driven (-1: never driven; a held pin keeps its level). */
 int pinLevel(int pin);

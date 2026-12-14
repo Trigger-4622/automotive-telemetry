@@ -237,7 +237,7 @@ void MasterConfig::loadDefaults() {
     strlcpy(elmName, "OBDII", sizeof(elmName));
     elmFastMs = 100; elmSlowMs = 1000;
     elmLink = 0; elmRxPin = 18; elmTxPin = 17; elmBaud = 9600; elmKeyPin = -1; elmStatePin = -1;
-    canXcvr = XCVR_SN65HVD230; canSlntPin = -1;
+    canXcvr = XCVR_SN65HVD230; canSlntPin = -1; canTxPin = CAN_TX_GPIO; canRxPin = CAN_RX_GPIO;
 
     unlock();
     reseedPids();
@@ -653,6 +653,8 @@ void MasterConfig::toJson(JsonDocument &doc) const {
     doc["elm_state"]    = elmStatePin;
     doc["can_xcvr"]     = canXcvr;
     doc["can_slnt"]     = canSlntPin;
+    doc["can_tx"]       = canTxPin;
+    doc["can_rx"]       = canRxPin;
     JsonArray li = doc["log_ids"].to<JsonArray>();
     for (uint16_t id : logIds) li.add(id);
     JsonArray ra = doc["reads"].to<JsonArray>();
@@ -742,6 +744,13 @@ void MasterConfig::toJson(JsonDocument &doc) const {
 /** A GPIO SLNT may have: one the HC-05 may have (elmPinFree) that the RTC pad
  *  hold reaches - GPIO 0-21 - for the restart and sleep latches. */
 bool MasterConfig::slntPinFree(int pin) { return pin <= 21 && elmPinFree(pin); }
+
+/** A GPIO the CAN pair may have: an RTC GPIO (the TX latch, the RX wake-up)
+ *  that is not BOOT (0), a strapping pin (3), the light sensor (6) or USB
+ *  (19, 20). */
+bool MasterConfig::canPinOk(int pin) {
+    return pin == 1 || pin == 2 || pin == 4 || pin == 5 || (pin >= 7 && pin <= 18) || pin == 21;
+}
 
 /** A GPIO the HC-05 may have: not the CAN pair, BOOT or the light sensor, not
  *  a strapping pin (3, 45, 46), the USB pair (19, 20), the flash (26-32) or
@@ -903,6 +912,19 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
     elmSlowMs  = (uint16_t)jint(v["elm_slow_ms"], elmSlowMs, 100, 30000);
     elmLink    = (uint8_t)jint(v["elm_link"], elmLink, 0, 1);
     {
+        // The CAN pair: RTC GPIOs that may be (canPinOk), not the same pin,
+        // none of the HC-05's or the CAN Pal's SLNT; else both as they were.
+        const int tx = jint(v["can_tx"], canTxPin, 0, 48);
+        const int rx = jint(v["can_rx"], canRxPin, 0, 48);
+        bool ok = canPinOk(tx) && canPinOk(rx) && tx != rx;
+        for (int p : { (int)elmRxPin, (int)elmTxPin, (int)elmKeyPin, (int)elmStatePin, (int)canSlntPin })
+            if (p >= 0 && (p == tx || p == rx)) ok = false;
+        if (ok) { canTxPin = (int8_t)tx; canRxPin = (int8_t)rx; }
+        else if (tx != canTxPin || rx != canRxPin)
+            log_w("config: CAN TX on GPIO %d, RX on GPIO %d not taken - two different GPIOs of 1, 2, 4, 5, "
+                  "7-18 or 21, not the HC-05's or SLNT's", tx, rx);
+    }
+    {
         // The HC-05's pins: free GPIOs only (not the CAN pair, BOOT, the light
         // sensor, flash, octal PSRAM, USB or a strapping pin), all different;
         // else the pins as they were. A wrong pin here would drive the CAN
@@ -915,7 +937,8 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
         bool ok = elmPinFree(rx) && elmPinFree(tx) && (key < 0 || elmPinFree(key)) &&
                   (st < 0 || elmPinFree(st));
         for (int i = 0; ok && i < 4; i++)
-            if (pins[i] >= 0 && pins[i] == canSlntPin) ok = false;    // the CAN Pal's SLNT
+            if (pins[i] >= 0 && (pins[i] == canSlntPin || pins[i] == canTxPin || pins[i] == canRxPin))
+                ok = false;                                   // the CAN Pal's SLNT, the CAN pair
         for (int i = 0; ok && i < 4; i++)
             for (int j = i + 1; ok && j < 4; j++)
                 if (pins[i] >= 0 && pins[i] == pins[j]) ok = false;
@@ -932,7 +955,7 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
         // HC-05's; else as it was. A wrong pin here would drive the CAN
         // transceiver's own TX or RX, or the flash.
         const int p = jint(v["can_slnt"], canSlntPin, -1, 48);
-        const bool ok = p < 0 || (slntPinFree(p) && p != elmRxPin && p != elmTxPin &&
+        const bool ok = p < 0 || (slntPinFree(p) && p != canTxPin && p != canRxPin && p != elmRxPin && p != elmTxPin &&
                                   p != elmKeyPin && p != elmStatePin);
         if (ok) canSlntPin = (int8_t)p;
         else if (p != canSlntPin)

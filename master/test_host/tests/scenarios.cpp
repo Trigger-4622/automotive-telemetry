@@ -8158,6 +8158,84 @@ static void scXcvrDefaultAndPins() {
     commonChecks();
 }
 
+/* ── The CAN pair on other GPIOs (can_tx, can_rx) ────────────────────────── */
+
+/** Moved to GPIO 7 and 8: the first boot drives GPIO 5 recessive (no NVS
+ *  entry yet), then the configured pin, lets 5 go and remembers 7; the driver
+ *  gets 7/8 (the simulator's transceiver is wired there: any other pair is a
+ *  SIM-BUG); a restart latches 7. */
+static void scCanPinsMoved() {
+    sim::canTxPin = 7; sim::canRxPin = 8;
+    storedConfig(R"({"can_tx":7,"can_rx":8})");
+    boot();
+    check(Cfg.canTxPin == 7 && Cfg.canRxPin == 8, "the settings move the CAN pair to GPIO 7 and 8");
+    check(masterCanTxPin() == 7 && masterCanRxPin() == 8, "the master runs on them");
+    check(sim::nvs["can/tx"] == 7 && sim::nvsWrites == 1, "NVS remembers TX on 7 for the next boot's first moment",
+          fmt("%d, %llu writes", sim::nvs["can/tx"], (unsigned long long)sim::nvsWrites));
+    check(sim::pinLevel(5) == -1 && !sim::gpioHeld[5], "GPIO 5 let go (an input, as at reset)");
+    check(logHas("CAN pins: TX on GPIO 7, RX on GPIO 8"), "the boot log says so");
+    runUntil(30);
+    check(controller().mode == TWAI_MODE_NORMAL && txCount(isObdReq, 15, 30) > 0, "requests go out on GPIO 7");
+    std::string info;
+    check(freshNear(METRIC_ID_COOLANT_TEMP, truth().coolant, 3, info), "the answers come back on GPIO 8", info);
+    commonChecks();
+    sim::restartReturns = true;
+    masterBeforeRestart();
+    check(!sim::txPadOnController() && txDrivenHigh && gpioHoldEnabled > 0, "a restart latches GPIO 7 recessive");
+}
+
+/** The boot after: NVS has 7, so GPIO 7 is driven from the first moment and
+ *  GPIO 5 is never touched; nothing written to NVS again. Then a sleep. */
+static void scCanPinsNextBoot() {
+    sim::canTxPin = 7; sim::canRxPin = 8;
+    sim::nvs["can/tx"] = 7;
+    storedConfig(R"({"can_tx":7,"can_rx":8,"sleep_idle_s":20})");
+    boot();
+    check(sim::nvsWrites == 0, "NVS not written again");
+    check(sim::pinLevel(5) == -1 && sim::otherPinWrites == 0, "no pin but GPIO 7 driven",
+          fmt("%llu writes", (unsigned long long)sim::otherPinWrites));
+    runUntil(15);
+    check(controller().mode == TWAI_MODE_NORMAL && txCount(isObdReq, 5, 15) > 0, "requests from the start");
+    faults.silenceBus = true;
+    ecu.obdEnabled = ecu.ssmEnabled = ecu.tcmEnabled = false;
+    runUntil(60);
+    check(sleepEntered && txDrivenHigh && gpioHoldEnabled > 0, "asleep with GPIO 7 latched recessive");
+    commonChecks();
+}
+
+/** The pins the CAN pair may not have, and the default untouched. */
+static void scCanPinsRules() {
+    boot();
+    check(Cfg.canTxPin == CAN_TX_GPIO && Cfg.canRxPin == CAN_RX_GPIO && masterCanTxPin() == 5 && masterCanRxPin() == 4,
+          "a file without the keys: TX 5, RX 4");
+    check(sim::nvsWrites == 0 && sim::nvs.empty(), "nothing written to NVS for the default");
+    const int bad[][2] = {{0, 4}, {5, 3}, {6, 4}, {5, 19}, {20, 4}, {22, 4}, {5, 38}, {5, 5},
+                          {17, 4}, {5, 18}};               // BOOT, strapping, LDR, USB, not RTC, same, HC-05
+    for (const auto &b : bad) {
+        portalPost(fmt(R"({"can_tx":%d,"can_rx":%d})", b[0], b[1]).c_str());
+        check(Cfg.canTxPin == 5 && Cfg.canRxPin == 4, fmt("TX %d / RX %d refused", b[0], b[1]).c_str(),
+              fmt("took %d / %d", (int)Cfg.canTxPin, (int)Cfg.canRxPin));
+    }
+    portalPost(R"({"can_xcvr":1,"can_slnt":10})");
+    portalPost(R"({"can_tx":10,"can_rx":4})");
+    check(Cfg.canTxPin == 5, "not SLNT's pin");
+    portalPost(R"({"can_tx":4,"can_rx":5})");
+    check(Cfg.canTxPin == 4 && Cfg.canRxPin == 5, "swapped is taken (the wiring decides)");
+    portalPost(R"({"can_tx":7,"can_rx":8})");
+    check(Cfg.canTxPin == 7 && Cfg.canRxPin == 8, "7 and 8 taken");
+    check(masterCanTxPin() == 5, "...from the next boot (a reboot setting)");
+    portalPost(R"({"elm_link":1,"elm_rx":7})");
+    check(Cfg.elmRxPin != 7, "the HC-05 cannot take a CAN pin");
+    portalPost(R"({"can_slnt":8})");
+    check(Cfg.canSlntPin == 10, "nor can SLNT");
+    Cfg.loadBusDefaults();
+    check(Cfg.canTxPin == 7 && Cfg.canRxPin == 8, "Safe bus settings keep the pins (wiring)");
+    Cfg.loadDefaults();
+    check(Cfg.canTxPin == 5 && Cfg.canRxPin == 4, "a factory reset goes back to 5 and 4");
+    runUntil(5);
+    commonChecks();
+}
+
 static const Scenario SCENARIOS[] = {
     {"auto", scAuto, 0}, {"silent", scSilent, 0}, {"mode_switch", scModeSwitch, 0},
     {"guard", scGuard, 0}, {"guard_off", scGuardOff, 0}, {"idle_errors", scIdleErrors, 0},
@@ -8295,6 +8373,8 @@ static const Scenario SCENARIOS[] = {
     {"learn_signed_and_slow_poll", scLearnSignedAndSlowPoll, 0},
     {"xcvr_can_pal", scXcvrCanPal, 0}, {"xcvr_can_pal_sleep", scXcvrCanPalSleep, 0},
     {"xcvr_default_and_pins", scXcvrDefaultAndPins, 0},
+    {"can_pins_moved", scCanPinsMoved, 0}, {"can_pins_next_boot", scCanPinsNextBoot, 0},
+    {"can_pins_rules", scCanPinsRules, 0},
 };
 
 static const Scenario *s_sc = nullptr;
