@@ -141,6 +141,9 @@ static void raiseAlert(uint32_t a) {
 esp_err_t twai_driver_install(const twai_general_config_t *g, const twai_timing_config_t *t,
                               const twai_filter_config_t *) {
     if (C.installed) return ESP_ERR_INVALID_STATE;
+    if ((int)g->tx_io != sim::canTxPin || (int)g->rx_io != sim::canRxPin)
+        simLog('E', "SIM-BUG: TWAI installed on TX %d / RX %d, the transceiver is wired to %d / %d",
+               (int)g->tx_io, (int)g->rx_io, sim::canTxPin, sim::canRxPin);
     if (faults.installFailures > 0) {
         faults.installFailures--;
         return ESP_ERR_NO_MEM;
@@ -1660,7 +1663,7 @@ void twai_ll_exit_reset_mode(twai_dev_t *)  {
 void esp_rom_gpio_pad_select_gpio(uint32_t) {}
 
 void esp_rom_gpio_connect_out_signal(uint32_t gpio, uint32_t signal, bool outInv, bool oenInv) {
-    if (gpio != CAN_TX_GPIO || signal != TWAI_TX_IDX || outInv || oenInv) {
+    if ((int)gpio != sim::canTxPin || signal != TWAI_TX_IDX || outInv || oenInv) {
         simLog('E', "SIM-BUG: unexpected GPIO routing (pad %u, signal %u, inv %d/%d)",
                (unsigned)gpio, (unsigned)signal, outInv, oenInv);
         return;
