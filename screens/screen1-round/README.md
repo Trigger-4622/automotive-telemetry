@@ -101,6 +101,23 @@ wheels turned by the steering angle over `steer_ratio` (15), about a centre on
 the rear axle's line `wheelbase_mm` (2750, the Legacy BM's) behind the front
 one. A door the master does not know is drawn faint, never as shut. Layout
 version 6 adds it once.
+`horizon` is an aircraft's attitude indicator for the road: the horizon turns
+with the bank and moves with the slope (uphill the sky grows), with the slope
+in % and degrees and the bank in degrees with the side that is low, from the
+master's road pitch, bank and slope (0x1021-0x1023; the master works them out
+from the stability unit's accelerometers - level it once on the master's Car
+tab, *Level here*). `range` (20) is the slope at the dial's edge. Layout
+version 7 adds it once.
+
+`cvt` is the Lineartronic CVT at a glance: the lever's letter with the step
+beside it (the virtual 1-4 in D, M1-M6 in the manual gate with the shifts the
+gearbox will take), the mode, the pulley ratio on a bar from LOW to OD, the
+torque converter as OPEN / SLIP / LOCK with its slip, and the CVT fluid
+(amber from 110 °C, red from 120).
+
+**The CVT's manual gate.** With the lever in M the dash's gear box shows the
+manual gear (M1-M6, 0x1016) and, beside the digit, the shifts the gearbox will
+take (0x121A up, 0x121B down), as the car's cluster does.
 
 **Screens that come up by themselves.** Any screen can have conditions of its
 own (studio: *Show this screen by itself*): the gear, the speed or any metric,

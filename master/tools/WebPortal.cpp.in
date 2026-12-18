@@ -704,6 +704,14 @@ void WebPortal::setupRoutes() {
         if (masterOdometer(odo)) sv["odo"] = lroundf(odo);
         sv["every"] = Cfg.oilEveryKm;
         sv["at"]    = Cfg.oilAtKm;
+        // The road's slope and bank (the displays' attitude indicator).
+        JsonObject at = doc["att"].to<JsonObject>();
+        float av; uint32_t aage; uint8_t asrc;
+        if (metricLookup(METRIC_ID_ROAD_PITCH, av, aage, asrc) && aage < 3000) at["pitch"] = av;
+        if (metricLookup(METRIC_ID_ROAD_GRADE, av, aage, asrc) && aage < 3000) at["grade"] = av;
+        if (metricLookup(METRIC_ID_ROAD_ROLL, av, aage, asrc) && aage < 3000)  at["roll"]  = av;
+        at["p0"] = Cfg.attPitch0;
+        at["r0"] = Cfg.attRoll0;
         free(cs);
         sendJson(doc);
     });
@@ -715,6 +723,13 @@ void WebPortal::setupRoutes() {
         char why[80];
         const int slot = s_server.hasArg("slot") ? (int)s_server.arg("slot").toInt() : -1;
         if (codesRequestClearModule(slot, why, sizeof why)) { sendOk(); return; }
+        JsonDocument d(memJson());
+        d["error"] = (const char *)why;
+        sendJson(d, 409);
+    });
+    s_server.on("/api/attitude/level", HTTP_POST, []() {
+        char why[96];
+        if (masterAttitudeLevel(why, sizeof why)) { sendOk(); return; }
         JsonDocument d(memJson());
         d["error"] = (const char *)why;
         sendJson(d, 409);

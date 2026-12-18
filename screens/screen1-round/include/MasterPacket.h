@@ -127,6 +127,43 @@
 #define METRIC_ID_ATF_TEMP        0x1011  /**< Transmission fluid temp  [°C]  */
 #define METRIC_ID_TURBINE_RPM     0x1012  /**< Transmission input (turbine) speed [rpm] */
 
+/* ---- The engine's torque, the CVT, fuel and the road (0x10xx) -----------
+ * What the 2009-2014 Legacy (BM, EJ20 + TR690 Lineartronic) broadcasts beyond
+ * the basics, decoded from the car's own black boxes, and the road's slope
+ * and bank the master works out from the stability unit's accelerometers.
+ */
+#define METRIC_ID_TORQUE_NM       0x1013  /**< Engine torque (actual)   [Nm]  */
+#define METRIC_ID_TORQUE_REQ_NM   0x1014  /**< Driver-requested torque  [Nm]  */
+#define METRIC_ID_TORQUE_IND_NM   0x1015  /**< Indicated engine torque  [Nm]  */
+/** The gear the driver chose in the CVT's manual mode (M1-M6). The displays
+ *  show it in place of METRIC_ID_GEAR while the lever reads 'M'. */
+#define METRIC_ID_GEAR_MANUAL     0x1016  /**< Manual-mode gear         [-]   */
+#define METRIC_ID_GEAR_TARGET     0x1017  /**< Gear being shifted to    [-]   */
+#define METRIC_ID_CVT_RATIO       0x1018  /**< CVT pulley ratio         [-]   */
+/** 0 automatic, 1 manual, 2 neutral idle control (stopped in D, clutch
+ *  eased off), 3 engine off, 4 starting up. */
+#define METRIC_ID_CVT_MODE        0x1019  /**< CVT mode                 [-]   */
+/** 0 open, 1 slipping (locking up), 2 locked. */
+#define METRIC_ID_TC_STATE        0x101A  /**< Torque converter state   [-]   */
+#define METRIC_ID_REV_ENGAGE      0x101B  /**< Reverse clutch engagement[%]   */
+/** 1 released, 2 applied, 3 applying, 4 releasing. */
+#define METRIC_ID_EPB_STATE       0x101C  /**< Parking brake state      [-]   */
+#define METRIC_ID_FUEL_MAIN       0x101D  /**< Fuel tank main sender    [%]   */
+#define METRIC_ID_FUEL_SUB        0x101E  /**< Fuel tank sub sender     [%]   */
+#define METRIC_ID_FUEL_FILTERED   0x101F  /**< Fuel level, filtered     [%]   */
+#define METRIC_ID_FUEL_FLOW       0x1020  /**< Fuel flow (cluster)      [L/h] */
+/** The road's slope and bank under the car, as an aircraft's attitude
+ *  indicator shows them: the stability unit's accelerometers feel gravity
+ *  on a hill, the speed and yaw rate do not, and the difference is the
+ *  angle. Pitch: nose up +. Roll: right side low +. Grade: uphill +. */
+#define METRIC_ID_ROAD_PITCH      0x1021  /**< Road slope (pitch)       [°]   */
+#define METRIC_ID_ROAD_ROLL       0x1022  /**< Road bank (roll)         [°]   */
+#define METRIC_ID_ROAD_GRADE      0x1023  /**< Road grade               [%]   */
+#define METRIC_ID_FUEL_ECON       0x1024  /**< Consumption, this km     [L/100km] */
+#define METRIC_ID_FUEL_ECON_LAST  0x1025  /**< Consumption, last km     [L/100km] */
+#define METRIC_ID_POWER_KW        0x1026  /**< Engine power (torque)    [kW]  */
+#define METRIC_ID_TC_SLIP         0x1027  /**< Converter slip (eng-turb)[rpm] */
+
 /* ---- Body & chassis state from the bus (0x12xx) — 0 or 1 ---------------
  * Found by the portal's "teach by doing" mode: nothing requests these, the
  * car simply broadcasts them.
@@ -155,6 +192,14 @@
 #define METRIC_ID_VDC_OFF         0x1216  /**< VDC switched off               */
 #define METRIC_ID_SEATBELT_PASS   0x1217  /**< Passenger seatbelt unfastened  */
 #define METRIC_ID_TC_LOCKUP       0x1218  /**< Torque converter locked up     */
+#define METRIC_ID_FUEL_CUT        0x1219  /**< Fuel cut on the overrun        */
+#define METRIC_ID_SHIFT_UP_OK     0x121A  /**< Manual mode: upshift allowed   */
+#define METRIC_ID_SHIFT_DOWN_OK   0x121B  /**< Manual mode: downshift allowed */
+#define METRIC_ID_CVT_NIC         0x121C  /**< CVT neutral idle control       */
+#define METRIC_ID_ENGINE_COLD     0x121D  /**< Engine warming up (ECU flag)   */
+#define METRIC_ID_EPB_LAMP        0x121E  /**< Parking brake lamp (EPB)       */
+#define METRIC_ID_STOPPED         0x121F  /**< Car stopped (stability unit)   */
+#define METRIC_ID_DEFROST         0x1220  /**< Front defrost / high fan       */
 
 /* ---- Custom channels (0x30xx) -------------------------------------------
  * For anything found on the bus that has no standard ID. Name it on the

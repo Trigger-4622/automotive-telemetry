@@ -8236,6 +8236,172 @@ static void scCanPinsRules() {
     commonChecks();
 }
 
+/* ── The road's slope and bank (the attitude indicator) ───────────────────
+ * The stability unit's accelerometers feel gravity's share of the road; the
+ * speed's slope and speed x yaw do not. The simulated unit (sim::Vdc) is
+ * taught as the car's is: yaw rate, lateral and longitudinal G, and the
+ * speed from a broadcast frame. */
+
+static double s_attPhaseSpeed(double t) {
+    if (t < 30) return 0;                    // parked on a slope
+    if (t < 40) return (t - 30) * 5;         // 0-50 km/h in 10 s on the flat (0.14 g)
+    if (t < 80) return 50;                   // a banked downhill, then a hard bend
+    if (t < 85) return 50 - (t - 80) * 10;   // stop
+    return 0;
+}
+
+static void scRoadAttitude() {
+    sim::speedOverride = s_attPhaseSpeed;
+    vdc.enabled = true;
+    vdc.pitchDeg = 6;                        // nose up 6 deg (10.5 %)
+    vdc.rollDeg = -2;                        // left side low
+    boot();
+    runUntil(8);
+    check(!shown(METRIC_ID_ROAD_PITCH) && !shown(METRIC_ID_ROAD_ROLL),
+          "no slope or bank before the stability unit's G fields are taught (the derived G is kinematic only)");
+    portalPost(R"({"signals":[
+      {"name":"Speed","can_id":594,"start":23,"len":16,"be":true,"signed":false,"scale":0.05625,"offset":0,"metric":269,"mode":1},
+      {"name":"Yaw","can_id":212,"start":0,"len":16,"be":false,"signed":true,"scale":0.01,"offset":0,"metric":4110,"mode":1},
+      {"name":"Lat G","can_id":212,"start":16,"len":16,"be":false,"signed":true,"scale":0.001,"offset":0,"metric":4108,"mode":1},
+      {"name":"Lon G","can_id":212,"start":32,"len":16,"be":false,"signed":true,"scale":0.001,"offset":0,"metric":4109,"mode":1}]})");
+    runUntil(28);
+    const double grade6 = std::tan(6 * M_PI / 180) * 100;
+    check(std::fabs(shownValue(METRIC_ID_ROAD_PITCH) - 6) < 0.3, "parked on a 6 deg slope: pitch 6",
+          fmt("%.2f", shownValue(METRIC_ID_ROAD_PITCH)));
+    check(std::fabs(shownValue(METRIC_ID_ROAD_GRADE) - grade6) < 0.6, "...a 10.5 % grade",
+          fmt("%.2f %% (truth %.2f)", shownValue(METRIC_ID_ROAD_GRADE), grade6));
+    check(std::fabs(shownValue(METRIC_ID_ROAD_ROLL) + 2) < 0.3, "...and the left side 2 deg low",
+          fmt("%.2f", shownValue(METRIC_ID_ROAD_ROLL)));
+
+    vdc.pitchDeg = 0; vdc.rollDeg = 0;       // drive off onto the flat
+    runUntil(39);
+    check(std::fabs(shownValue(METRIC_ID_ROAD_PITCH)) < 1.0,
+          "speeding up at 0.14 g on the flat: no slope (the speed's slope is taken off)",
+          fmt("%.2f deg", shownValue(METRIC_ID_ROAD_PITCH)));
+
+    vdc.pitchDeg = -3; vdc.rollDeg = 4;      // a banked downhill
+    runUntil(58);
+    check(std::fabs(shownValue(METRIC_ID_ROAD_PITCH) + 3) < 0.4 && std::fabs(shownValue(METRIC_ID_ROAD_ROLL) - 4) < 0.4,
+          "at 50 km/h down a 3 deg hill banked 4 deg right-low",
+          fmt("pitch %.2f, roll %.2f", shownValue(METRIC_ID_ROAD_PITCH), shownValue(METRIC_ID_ROAD_ROLL)));
+
+    vdc.pitchDeg = 0; vdc.rollDeg = 0;
+    vdc.yawDegS = 12;                        // 0.30 g left-hand bend on the flat
+    runUntil(78);
+    check(std::fabs(shownValue(METRIC_ID_ROAD_ROLL)) < 1.0,
+          "a 0.30 g bend on the flat: no bank (speed x yaw is taken off)",
+          fmt("%.2f deg", shownValue(METRIC_ID_ROAD_ROLL)));
+    char why[96] = "";
+    check(!masterAttitudeLevel(why, sizeof why) && strstr(why, "standing"), "Level here refused while moving", why);
+    vdc.yawDegS = 0;
+
+    vdc.pitchDeg = 1.5; vdc.rollDeg = -1;    // stopped where the ground is (believed) level
+    runUntil(95);
+    check(masterAttitudeLevel(why, sizeof why), "Level here, standing", why);
+    check(std::fabs(Cfg.attPitch0 - 1.5f) < 0.2f && std::fabs(Cfg.attRoll0 + 1.0f) < 0.2f,
+          "...takes what the car reads there as level", fmt("%.2f / %.2f", Cfg.attPitch0, Cfg.attRoll0));
+    runUntil(100);
+    check(std::fabs(shownValue(METRIC_ID_ROAD_PITCH)) < 0.2 && std::fabs(shownValue(METRIC_ID_ROAD_ROLL)) < 0.2,
+          "...and reads 0 there from then on",
+          fmt("pitch %.2f, roll %.2f", shownValue(METRIC_ID_ROAD_PITCH), shownValue(METRIC_ID_ROAD_ROLL)));
+    check(simfs::files["/config.json"].find("\"att_pitch0\":1.") != std::string::npos,
+          "...saved (att_pitch0)", "");
+    commonChecks();
+}
+
+/** A raw reading that means "not available" publishes nothing ("na"). */
+static void scSignalNa() {
+    boot();
+    // 0x332 byte 2 is always 0 on the simulated bus: with 0 marked as
+    // "not available" it never publishes, beside the same byte without.
+    portalPost(R"({"signals":[
+      {"name":"NA zero","can_id":818,"start":16,"len":8,"scale":1,"offset":0,"metric":12289,"mode":1,"na":[0,255]},
+      {"name":"Plain","can_id":818,"start":16,"len":8,"scale":1,"offset":0,"metric":12290,"mode":1},
+      {"name":"NA one","can_id":818,"start":16,"len":8,"scale":1,"offset":0,"metric":12291,"mode":1,"na":7}]})");
+    runUntil(10);
+    check(!shown(METRIC_ID_CUSTOM_1), "a field reading its 'not available' value publishes nothing");
+    check(shown(METRIC_ID_CUSTOM_2) && shownValue(METRIC_ID_CUSTOM_2) == 0, "the same field without it: 0");
+    check(shown(METRIC_ID_CUSTOM_3), "a field with another 'not available' value publishes");
+    JsonDocument d;
+    Cfg.toJson(d);
+    bool listed = false, single = false;
+    for (JsonObjectConst o : d["signals"].as<JsonArrayConst>()) {
+        if (!strcmp(o["name"] | "", "NA zero")) listed = o["na"].size() == 2 && o["na"][1] == 255;
+        if (!strcmp(o["name"] | "", "NA one"))  single = o["na"].size() == 1 && o["na"][0] == 7;
+    }
+    check(listed && single, "kept in the settings as a list (\"na\")");
+    commonChecks();
+}
+
+/** A requested value whose row says "learn": false is never looked for on
+ *  the bus; the rest are, as before. */
+static void scLearnFlagOff() {
+    storedConfig(R"({"pids":[{"pid":12,"enabled":true,"period":50,"learn":false},
+                             {"pid":13,"enabled":true,"period":100}]})");
+    boot();
+    runUntil(90);
+    check(!learnedFor(METRIC_ID_RPM).found, "engine speed (PID 0C, learn off) not learned",
+          learnedFor(METRIC_ID_RPM).found ? sigStr(learnedFor(METRIC_ID_RPM)).c_str() : "");
+    check(learnedFor(METRIC_ID_SPEED).found, "road speed (PID 0D) still learned from the bus");
+    check(sourceOf(METRIC_ID_RPM) == SRC_OBD, "engine speed still requested", fmt("source %d", sourceOf(METRIC_ID_RPM)));
+    JsonDocument d;
+    Cfg.toJson(d);
+    bool off = false, onOmitted = false;
+    for (JsonObjectConst o : d["pids"].as<JsonArrayConst>()) {
+        if (o["pid"] == 12) off = o["learn"].is<bool>() && !o["learn"].as<bool>();
+        if (o["pid"] == 13) onOmitted = o["learn"].isNull();
+    }
+    check(off && onOmitted, "saved as \"learn\": false on its row only");
+    commonChecks();
+}
+
+/** A switch byte listed in ssm_removed is never read; the others still are. */
+static void scSsmSwitchRemoved() {
+    storedConfig(R"({"diag_mode":3,"ssm_removed":[289]})");
+    boot();
+    runUntil(40);
+    check(sim::ssmAddrReads[0x121] == 0, "0x121 (brake, stop light, clutch) never read",
+          fmt("%llu", (unsigned long long)sim::ssmAddrReads[0x121]));
+    check(sim::ssmAddrReads[0x62] > 20, "the other switch bytes still are",
+          fmt("0x62 read %llu times", (unsigned long long)sim::ssmAddrReads[0x62]));
+    commonChecks();
+}
+
+/* Power from the engine's own torque figure (0x231's, kW = Nm x rpm / 9549)
+ * and the torque converter's slip (engine speed less the CVT's input speed),
+ * worked out by the master for the displays; neither without fresh inputs. */
+static void scDerivedPowerSlip() {
+    storedConfig(R"({"start_delay_s":0})");
+    boot();
+    runUntil(2.0);
+    const double t0 = simrtos::nowUs() / 1e6;
+    for (double t = t0; t < t0 + 2.0; t += 0.05) {
+        publishMetric(METRIC_ID_RPM, 3000.0f, SRC_RAW);
+        publishMetric(METRIC_ID_TORQUE_NM, 150.0f, SRC_RAW);
+        publishMetric(METRIC_ID_TURBINE_RPM, 2880.0f, SRC_RAW);
+        runUntil(t);
+    }
+    check(std::fabs(shownValue(METRIC_ID_POWER_KW) - 47.1) < 0.3, "150 Nm at 3000 rpm: 47.1 kW",
+          fmt("%.2f", shownValue(METRIC_ID_POWER_KW)));
+    check(std::fabs(shownValue(METRIC_ID_TC_SLIP) - 120) < 1, "engine 3000, turbine 2880: 120 rpm of slip",
+          fmt("%.1f", shownValue(METRIC_ID_TC_SLIP)));
+    // On the overrun the engine's torque is negative, and so is its power.
+    for (double t = t0 + 2.0; t < t0 + 3.0; t += 0.05) {
+        publishMetric(METRIC_ID_RPM, 2000.0f, SRC_RAW);
+        publishMetric(METRIC_ID_TORQUE_NM, -4.0f, SRC_RAW);
+        publishMetric(METRIC_ID_TURBINE_RPM, 2000.0f, SRC_RAW);
+        runUntil(t);
+    }
+    check(shownValue(METRIC_ID_POWER_KW) < 0 && std::fabs(shownValue(METRIC_ID_TC_SLIP)) < 0.5,
+          "overrun, locked: power below 0, no slip",
+          fmt("%.2f kW, %.1f rpm", shownValue(METRIC_ID_POWER_KW), shownValue(METRIC_ID_TC_SLIP)));
+    // Torque and turbine gone: no power or slip made up from old figures.
+    runUntil(t0 + 6.0);
+    check(std::isnan(shownValue(METRIC_ID_POWER_KW)) && std::isnan(shownValue(METRIC_ID_TC_SLIP)),
+          "inputs gone: power and slip not published", fmt("%.2f / %.2f", shownValue(METRIC_ID_POWER_KW),
+                                                           shownValue(METRIC_ID_TC_SLIP)));
+}
+
 static const Scenario SCENARIOS[] = {
     {"auto", scAuto, 0}, {"silent", scSilent, 0}, {"mode_switch", scModeSwitch, 0},
     {"guard", scGuard, 0}, {"guard_off", scGuardOff, 0}, {"idle_errors", scIdleErrors, 0},
@@ -8375,6 +8541,9 @@ static const Scenario SCENARIOS[] = {
     {"xcvr_default_and_pins", scXcvrDefaultAndPins, 0},
     {"can_pins_moved", scCanPinsMoved, 0}, {"can_pins_next_boot", scCanPinsNextBoot, 0},
     {"can_pins_rules", scCanPinsRules, 0},
+    {"road_attitude", scRoadAttitude, 0}, {"signal_na", scSignalNa, 0},
+    {"learn_flag_off", scLearnFlagOff, 0}, {"ssm_switch_removed", scSsmSwitchRemoved, 0},
+    {"derived_power_slip", scDerivedPowerSlip, 0},
 };
 
 static const Scenario *s_sc = nullptr;

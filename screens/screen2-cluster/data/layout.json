@@ -1,6 +1,6 @@
 {
   "_doc": "Dash cluster layout schema v1 — 480x272 LANDSCAPE. Keys starting with '_' are documentation only. Edit via the Gauge Studio web portal (5s hold on screen) or by hand; or POST it to /api/layout - never 'pio run -t uploadfs', which replaces the layout and the touch calibration stored on the display. This is the SAME schema as the 1.28in round display, plus the landscape-only screen types 'cluster' and 'bars' and a wider grid — a layout written for the round board loads here unchanged, it just will not use the extra room.",
-  "version": 6,
+  "version": 7,
 
   "global": {
     "_doc": "smoothing_alpha: EMA coefficient 0-1 applied at packet rate (higher = snappier, lower = smoother). lerp_speed: fraction moved toward target per UI tick (needle glide). stale_timeout_ms: metric age before it renders as '--'.",
@@ -266,7 +266,14 @@
       "back_now_when": [ { "gear": "P" }, { "metric_id": "0x010D", "op": ">", "value": 15 } ]
     },
     {
-      "_doc": "SCREEN 11 — Diagnostics: link rate, drops, heap, uptime and the live GPIO scan for identifying the side button.",
+      "_doc": "SCREEN 11 — Attitude indicator, as an aircraft's: road slope and bank from the master (0x1021 road pitch, 0x1022 road bank, 0x1023 slope in %) - the stability unit's accelerometers less what the car's own speeding up and cornering explain. The horizon turns with the bank and moves with the slope (uphill the sky grows); range is the slope at the dial's edge. Level it once, parked on level ground: the master's Car tab, Level here.",
+      "id": "horizon",
+      "type": "horizon",
+      "label": "ATTITUDE",
+      "range": 20
+    },
+    {
+      "_doc": "SCREEN 12 — Diagnostics: link rate, drops, heap, uptime and the live GPIO scan for identifying the side button.",
       "id": "diag",
       "type": "diag"
     }

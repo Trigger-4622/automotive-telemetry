@@ -27,6 +27,7 @@ std::vector<TxRecord> transmitted;
 bool keepDelivered = false;
 std::vector<TxRecord> delivered;
 uint64_t obdRequests = 0, ssmRequests = 0, ssmReadsWithBad = 0;
+std::map<uint32_t, uint64_t> ssmAddrReads;
 int reinstalls = 0, bugUninstallWhileWaiting = 0;
 uint64_t deadBusTxUs = 0;
 int txInReset = 0;
@@ -603,7 +604,8 @@ static void vdcFrame(uint64_t now) {
     const double t = elapsedS(), v = truth().speed / 3.6;
     const double dv = (truth().speed - (speedOverride ? speedOverride(t - 0.05)
                                                       : truth().speed)) / 3.6 / 0.05;
-    const double lon = dv / 9.80665, lat = v * vdc.yawDegS * M_PI / 180.0 / 9.80665;
+    const double lon = dv / 9.80665 + std::sin(vdc.pitchDeg * M_PI / 180.0),
+                 lat = v * vdc.yawDegS * M_PI / 180.0 / 9.80665 + std::sin(vdc.rollDeg * M_PI / 180.0);
     const int16_t y = (int16_t)std::lround(vdc.yawDegS * 100), la = (int16_t)std::lround(lat * 1000),
                   lo = (int16_t)std::lround(lon * 1000);
     const twai_message_t m = frame(0x0D4, {(uint8_t)y, (uint8_t)(y >> 8), (uint8_t)la, (uint8_t)(la >> 8),
@@ -971,6 +973,7 @@ static void ssmHandle(const std::vector<uint8_t> &req) {
         std::vector<uint8_t> r = {0xE8};
         for (size_t i = 0; i < n; i++) {
             const uint32_t a = (uint32_t)req[2 + 3 * i] << 16 | req[3 + 3 * i] << 8 | req[4 + 3 * i];
+            sim::ssmAddrReads[a]++;
             if (ecu.ssmBadAddress && a == ecu.ssmBadAddress) bad = true;
             r.push_back(ssmByte(a));
         }

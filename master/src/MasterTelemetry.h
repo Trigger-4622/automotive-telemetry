@@ -243,6 +243,12 @@ struct StackView {
 /** @brief The CAN Pal's SLNT (can_xcvr 1): 1 silent (its transmitter off),
  *         0 normal, -1 not in use (another transceiver, or not wired). */
 int masterSlntState();
+/**
+ * @brief "Level here": what the car reads standing where it stands becomes the
+ *        attitude indicator's 0 (att_pitch0 / att_roll0), and is saved.
+ * @param why Out: why not, when it returns false (moving, nothing to read).
+ */
+bool masterAttitudeLevel(char *why, size_t cap);
 /** @brief The CAN transmit and receive GPIOs this boot runs on (can_tx, can_rx). */
 int masterCanTxPin();
 int masterCanRxPin();

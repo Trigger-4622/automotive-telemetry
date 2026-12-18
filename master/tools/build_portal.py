@@ -17,10 +17,10 @@ for m in re.finditer(r"#define\s+METRIC_ID_\w+\s+(0x[0-9A-Fa-f]{4})\s*/\*\*<(.*?
     units[int(m.group(1), 16)] = u.group(1).strip() if u else ""
 
 UNITS = {"g", "°/s", "°C", "%", "kPa", "rpm", "km/h", "°", "g/s", "V", "A", "W", "bar", "ms", "mA",
-         "L/h", "s", "km", "min", "Pa", "Nm", "MPa", "λ", "/s"}
+         "L/h", "s", "km", "min", "Pa", "Nm", "MPa", "λ", "/s", "L/100km", "kW"}
 DEC = {"g": 2, "°/s": 1, "rpm": 0, "km/h": 0, "°C": 0, "%": 1, "kPa": 0, "V": 2, "λ": 3, "bar": 2, "g/s": 1,
        "°": 1, "ms": 2, "mA": 1, "A": 1, "L/h": 1, "s": 0, "km": 0, "min": 0, "Pa": 0,
-       "Nm": 0, "MPa": 2, "W": 0, "/s": 0, "": 0, "AFR": 1}
+       "Nm": 0, "MPa": 2, "W": 0, "/s": 0, "": 0, "AFR": 1, "L/100km": 1, "kW": 0}
 
 def group(i, name, unit):
     if i & 0xFF00 == 0x1F00: return "System"
@@ -31,7 +31,8 @@ def group(i, name, unit):
         return "Status & switches"
     if unit == "°C": return "Temperatures"
     if i & 0xFF00 == 0x1100 or re.search(r"Batt|Alternator|12V|EPS|pump A", name): return "Electrical"
-    if re.search(r"Speed|Gear|Steering|Brake|Odometer|Dist|Run time|Time |Warm|SI-Drive|Cruise", name):
+    if re.search(r"Speed|Gear|Steering|Brake|Odometer|Dist|Run time|Time |Warm|SI-Drive|Cruise|CVT|Converter|"
+                 r"Reverse|Road|gear", name):
         return "Driving"
     if re.search(r"O2|λ|Lambda|A/F|AFR|STFT|LTFT|trim|Inj|Fuel|Evap|EGR|CPC|Ethanol|WB ", name):
         return "Fuel & mixture"
@@ -49,6 +50,7 @@ for i, full in NAMES.items():
     if i == 0x1002: unit = "AFR"
     dec = DEC.get(unit, 2)
     if i in (0x1005, 0x100F, 0x0301, 0x0101, 0x0103) or i & 0xFF00 in (0x2100, 0x1200, 0x0400): dec = 0
+    if i == 0x1018: dec = 2                        # the CVT's ratio, 3.58 to 0.57
     meta[i] = [name, unit, group(i, name, unit), dec]
 
 js = "{" + ",".join(f"{i}:{json.dumps(v, ensure_ascii=False)}" for i, v in sorted(meta.items())) + "}"

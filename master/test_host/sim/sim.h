@@ -197,6 +197,7 @@ extern std::vector<TxRecord> transmitted;      ///< Every frame the master sent.
 extern bool keepDelivered;
 extern std::vector<TxRecord> delivered;
 extern uint64_t obdRequests, ssmRequests;      ///< Requests the ECU received.
+extern std::map<uint32_t, uint64_t> ssmAddrReads;  ///< SSM2 A8 reads of each address.
 extern uint64_t ssmReadsWithBad;               ///< SSM reads refused for the bad address.
 
 struct Shown { float value; uint8_t flags; uint64_t tUs; };
@@ -459,7 +460,13 @@ extern Gearbox gearbox;
  * own, consistent with its speed: longitudinal from the speed's rate of
  * change, lateral = speed x yaw. ISO 8855 signs: left and speeding up positive.
  */
-struct Vdc { bool enabled = false; double yawDegS = 0; };
+struct Vdc {
+    bool   enabled = false;
+    double yawDegS = 0;
+    /** The road under the car [deg]: nose up +, right side low +. Its
+     *  accelerometers feel gravity's share of it, as the car's do. */
+    double pitchDeg = 0, rollDeg = 0;
+};
 extern Vdc vdc;
 
 /** The left turn lamp as the car sends it now (for counting its flashes). */

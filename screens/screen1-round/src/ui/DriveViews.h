@@ -3,8 +3,9 @@
  * @brief The driving screens: the G-meter (a friction-circle dot), the
  *        performance timers (0-100, 80-120, quarter mile), the parking
  *        screen (the steering wheel as the driver has it turned, or the car
- *        from above with its path) and the car seen from above (what is open,
- *        the lights, and the path it is about to take).
+ *        from above with its path), the car seen from above (what is open,
+ *        the lights, and the path it is about to take) and the attitude
+ *        indicator (the road's slope and bank, as an aircraft's).
  *
  * Shared by both displays (identical, scripts/check_sync.py): each lays out
  * in whatever area its UIBuilder gives it - the round board's circle, the
@@ -13,6 +14,7 @@
  */
 #pragma once
 #include <lvgl.h>
+#include <math.h>
 #include <stdint.h>
 
 #include "PerfTimer.h"
@@ -65,6 +67,91 @@ void perfBuild(PerfView &v, lv_obj_t *parent, int w, int h, const char *title = 
  * @param speedKnown A speed is arriving at all.
  */
 void perfUpdate(PerfView &v, const PerfTimer &p, uint32_t masterNow, bool speedKnown);
+
+/* ═══════════════════════ the attitude indicator ═══════════════════════ */
+
+/** @brief What the attitude indicator draws: on the LVGL heap, for its draw
+ *         callback (the views themselves live in vectors that may move). */
+struct HorizonDraw {
+    int16_t r = 0;               /**< The dial's radius; its centre is the object's. */
+    float   ppd = 5;             /**< Pixels a degree of pitch.                      */
+    float   pitch = 0, roll = 0; /**< Degrees: nose up +, right side low +.         */
+    bool    ok = false;          /**< Known; else drawn level and dimmed.           */
+};
+
+/**
+ * @brief The road's slope and bank, as an aircraft's attitude indicator shows
+ *        them: sky over ground, the horizon moving down the dial as the nose
+ *        goes up and turning against the bank, the pitch ladder every 5
+ *        degrees, the bank scale (10 20 30 45 60) with the pointer that turns
+ *        with the horizon, and the car as the fixed aircraft symbol in the
+ *        middle. The slope in % and the bank in degrees are read out beside it.
+ *        One custom-drawn object: a few hundred bytes of LVGL heap.
+ */
+struct HorizonView {
+    lv_obj_t    *face = nullptr;      /**< The dial (custom drawn).            */
+    HorizonDraw *draw = nullptr;      /**< Its state, on the LVGL heap.        */
+    lv_obj_t    *grade = nullptr, *bank = nullptr;  /**< The two readouts.     */
+    lv_obj_t    *gradeSub = nullptr, *bankSub = nullptr;  /**< Under them.     */
+    int16_t      lastP = INT16_MIN, lastR = INT16_MIN;
+    int8_t       lastOk = -1;
+    char         lastGrade[20] = "", lastBank[20] = "", lastGSub[24] = "", lastBSub[24] = "";
+};
+
+/**
+ * @brief Build the attitude indicator in @p parent (w x h px).
+ * @param rangeDeg Degrees of slope from the centre to the dial's edge.
+ */
+void horizonBuild(HorizonView &v, lv_obj_t *parent, int w, int h, float rangeDeg,
+                  const char *title = nullptr);
+/**
+ * @brief Move the horizon. Signs as the master sends them: pitch nose up +,
+ *        roll right side low +, grade uphill +.
+ */
+void horizonUpdate(HorizonView &v, float pitchDeg, bool pitchOk, float rollDeg, bool rollOk,
+                   float gradePct, bool gradeOk);
+
+/* ═══════════════════════════════ the CVT ═══════════════════════════════ */
+
+/** @brief What the CVT screen shows; each "unknown" while the bus has not got it. */
+struct CvtState {
+    int8_t mode = -1;     /**< CVT_MODE: 0 auto, 1 manual, 2 neutral idle, 3 off, 4 key on. */
+    char   lever = 0;     /**< P R N D M as the gear readout has it; 0 unknown.        */
+    int8_t gear = 0;      /**< The step: M1-M6 in the manual gate, 1-4 in D; 0 none.   */
+    int8_t arrows = -1;   /**< Shifts allowed in the manual gate: bit 0 up, 1 down.    */
+    float  ratio = NAN;   /**< Pulley ratio, 3.58 (low) to 0.57 (overdrive).           */
+    int8_t tc = -1;       /**< Torque converter: 0 open, 1 slipping, 2 locked.         */
+    float  slip = NAN;    /**< Converter slip, engine less turbine [rpm].              */
+    float  atf = NAN;     /**< CVT fluid [deg C].                                      */
+};
+
+/** CVT fluid colours: amber from, red from [deg C] (the TR690 runs at 70-90). */
+static constexpr float CVT_ATF_WARN = 110.0f, CVT_ATF_CRIT = 120.0f;
+/** The ratio bar's ends: the TR690's lowest and highest ratios. */
+static constexpr float CVT_RATIO_LOW = 3.6f, CVT_RATIO_OD = 0.55f;
+
+/**
+ * @brief The Lineartronic CVT at a glance: the lever's letter with the step
+ *        beside it (M1-M6 in the manual gate, the virtual 1-4 in D) and the
+ *        shifts the gearbox will take, the mode (AUTO, MANUAL, NEUTRAL IDLE),
+ *        the pulley ratio on a bar from LOW to OD, the torque converter as
+ *        OPEN / SLIP / LOCK with its slip, and the CVT fluid's temperature.
+ *        Labels and one bar: about 2.5 KB of LVGL heap on the round board.
+ */
+struct CvtView {
+    lv_obj_t *mode = nullptr, *gear = nullptr, *step = nullptr, *arrows = nullptr;
+    lv_obj_t *bar = nullptr, *ratio = nullptr, *tc[3] = {}, *atf = nullptr, *slip = nullptr;
+    char      lastMode[16] = "", lastGear[4] = "", lastStep[4] = "", lastArrows[12] = "";
+    char      lastRatio[16] = "", lastAtf[24] = "", lastSlip[24] = "";
+    int16_t   lastBar = INT16_MIN;
+    int8_t    lastTc = -2;
+    uint32_t  lastAtfRgb = 0;
+};
+
+/** @brief Build the CVT screen in @p parent (w x h px). */
+void cvtBuild(CvtView &v, lv_obj_t *parent, int w, int h, const char *title = nullptr);
+/** @brief Show @p s; unknown parts read "--" (the converter's boxes all dim). */
+void cvtUpdate(CvtView &v, const CvtState &s);
 
 /* ══════════════════════════ the car from above ══════════════════════════ */
 

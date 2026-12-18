@@ -45,6 +45,23 @@ Shared with the round board: `arc_gauge`, `meter_gauge`, `quad`, `text_list`,
   what is open listed beside it. Offered in the studio; layout version 6 adds
   it to the round board's layout only: with it, this board's layout would
   leave less than the 8 KB of LVGL heap kept spare (it costs about 6 KB).
+- **`horizon`** — an aircraft's attitude indicator for the road between two
+  columns: SLOPE (in %, UP/DOWN and degrees) and BANK (degrees, the side that
+  is low). The horizon turns with the bank and moves with the slope, from the
+  master's road pitch, bank and slope (0x1021-0x1023, worked out from the
+  stability unit's accelerometers; level it once on the master's Car tab).
+  `range` (20) is the slope at the dial's edge; `label` its title (ATTITUDE).
+  Layout version 7 adds it once, before `diag`.
+
+- **`cvt`** — the Lineartronic CVT: the gear big on the left with its step
+  (the virtual 1-4 in D, M1-M6 in the manual gate with the shifts allowed)
+  and the mode under it; on the right the pulley ratio on a bar from LOW to
+  OD, the torque converter as OPEN / SLIP / LOCK, the CVT fluid (amber from
+  110 °C, red from 120) and the converter's slip. `label` is its title.
+
+In the CVT's manual gate (the lever reading M) a gear readout shows the manual
+gear (M1-M6, 0x1016); the dash shows the shifts the gearbox will take beside
+it (0x121A up, 0x121B down) and the CVT and gear cards in their corner badge.
 
 Layout version 3 adds the first two to an existing layout once, before `diag`,
 version 4 the parking screen; deleted in the studio, they stay deleted. The

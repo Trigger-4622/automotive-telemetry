@@ -471,7 +471,7 @@ SCENARIO(migrate_v1_layout) {
     const size_t before = s.size();
     boot(d);
 
-    CHECK((Config.layout()["version"] | 0) == 6, "version not bumped");
+    CHECK((Config.layout()["version"] | 0) == 7, "version not bumped");
     CHECK(Config.layout()["screens"].size() == before + 1, "dash not added");
     CHECK(!strcmp(Config.layout()["screens"][0]["type"] | "", "dash"), "dash not first");
     CHECK(Config.layout()["warnings"].is<JsonObject>(), "warnings block not added");
@@ -479,7 +479,7 @@ SCENARIO(migrate_v1_layout) {
     // Saved, so the next boot sees version 4 already.
     JsonDocument saved;
     deserializeJson(saved, hostfs::files["/layout.json"]);
-    CHECK((saved["version"] | 0) == 6, "migration not saved");
+    CHECK((saved["version"] | 0) == 7, "migration not saved");
     CHECK(!hostfs::files.count("/layout.tmp"), "temporary file left behind");
 
     // The user deletes the dash; a reboot must not bring it back.
@@ -504,8 +504,10 @@ SCENARIO(default_layout) {
     UI.begin();
     run(500);
     CHECK(!strcmp(Config.layout()["screens"][0]["type"] | "", "dash"), "default has no dash");
-    CHECK((Config.layout()["version"] | 0) == 6, "default is not version 6");
-    CHECK(UI._screens.size() == 7, "default built %zu screens", UI._screens.size());
+    CHECK((Config.layout()["version"] | 0) == 7, "default is not version 7");
+    CHECK(UI._screens.size() == 8, "default built %zu screens", UI._screens.size());
+    CHECK(screenOf("horizon") >= 0 && UI._screens[screenOf("horizon")].horizon >= 0,
+          "default has no attitude indicator");
     CHECK(screenOf("car") >= 0 && UI._screens[screenOf("car")].car >= 0, "default has no car screen");
     CHECK(screenOf("park") >= 0 && UI._screens[screenOf("park")].park >= 0, "default has no parking screen");
     shot("default_dash");
@@ -1060,6 +1062,101 @@ SCENARIO(gear_lever) {
     CHECK(text() == "2", "the gear again once the lever is gone: '%s'", text().c_str());
 }
 
+/* The CVT's manual gate (the 2010 Legacy's TR690, 0x253): the manual gear
+   (M1-M6) from its own signal over the gear in use, and the shifts the
+   gearbox will take beside it, as the car's cluster shows them (bits 35 up
+   and 34 down). Screen rules read the gear the readout shows. */
+SCENARIO(gear_manual_gate) {
+    engineOn();
+    car.set(METRIC_ID_GEAR_LEVER, 'D');
+    car.set(METRIC_ID_GEAR, 2);                              // the gear in use
+    JsonDocument d = noAutoScreens();
+    boot(d);
+    gotoType("dash");
+    GaugeBinding *g = nullptr;
+    for (auto &b : UI._screens[UI._active].bindings)
+        if (b.fmt == ValueFmt::Gear) g = &b;
+    CHECK(g != nullptr && UI._screens[UI._active].dash >= 0, "dash has no gear binding");
+    if (!g || UI._screens[UI._active].dash < 0) return;
+    DashView &dv = UI._dash[(size_t)UI._screens[UI._active].dash];
+    CHECK(dv.arrows != nullptr, "dash has no shift arrows");
+    if (!dv.arrows) return;
+    auto text = [&] { return std::string(lv_label_get_text(g->valueLabel)); };
+    auto arrows = [&] { return std::string(lv_label_get_text(dv.arrows)); };
+    ScreenCond four;
+    four.gear = '4';
+    four.op = ScreenCond::EQ;
+
+    car.set(METRIC_ID_GEAR_MANUAL, 4);
+    car.set(METRIC_ID_SHIFT_UP_OK, 1);
+    car.set(METRIC_ID_SHIFT_DOWN_OK, 1);
+    run(300);
+    CHECK(text() == "D" && arrows().empty(), "in D: the lever, no arrows: '%s' '%s'",
+          text().c_str(), arrows().c_str());
+    CHECK(!UI.condHolds(four), "in D a rule for gear 4 held");
+
+    car.set(METRIC_ID_GEAR_LEVER, 'M');
+    run(300);
+    CHECK(text() == "4", "manual gate: the manual gear, not the gear in use: '%s'", text().c_str());
+    CHECK(arrows() == LV_SYMBOL_UP "\n" LV_SYMBOL_DOWN, "both shifts allowed: '%s'", arrows().c_str());
+    CHECK(UI.condHolds(four), "in M4 a rule for gear 4 did not hold");
+    shot("gear_manual_both");
+
+    car.set(METRIC_ID_GEAR_MANUAL, 6);
+    car.set(METRIC_ID_SHIFT_UP_OK, 0);
+    run(300);
+    CHECK(text() == "6" && arrows() == " \n" LV_SYMBOL_DOWN, "M6: down only: '%s' '%s'",
+          text().c_str(), arrows().c_str());
+    shot("gear_manual_top");
+
+    car.set(METRIC_ID_GEAR_MANUAL, 1);
+    car.set(METRIC_ID_SHIFT_UP_OK, 1);
+    car.set(METRIC_ID_SHIFT_DOWN_OK, 0);
+    run(300);
+    CHECK(text() == "1" && arrows() == LV_SYMBOL_UP "\n ", "M1: up only: '%s' '%s'",
+          text().c_str(), arrows().c_str());
+
+    // Without them on the bus: the gear in use, as before, and no arrows.
+    car.drop(METRIC_ID_SHIFT_UP_OK);
+    car.drop(METRIC_ID_SHIFT_DOWN_OK);
+    car.drop(METRIC_ID_GEAR_MANUAL);
+    run(2500);
+    CHECK(text() == "2" && arrows().empty(), "no manual signals: the gear in use, no arrows: '%s' '%s'",
+          text().c_str(), arrows().c_str());
+
+    // The reverse switch over everything, and the lever's letter back in D.
+    car.set(METRIC_ID_GEAR_MANUAL, 3);
+    car.set(METRIC_ID_SHIFT_UP_OK, 1);
+    car.set(METRIC_ID_REVERSE, 1);
+    run(300);
+    CHECK(text() == "R" && arrows().empty(), "the reverse switch wins in the manual gate: '%s' '%s'",
+          text().c_str(), arrows().c_str());
+    car.set(METRIC_ID_REVERSE, 0);
+    car.set(METRIC_ID_GEAR_LEVER, 'D');
+    run(300);
+    CHECK(text() == "D" && arrows().empty(), "back in D: '%s' '%s'", text().c_str(), arrows().c_str());
+#if LCD_WIDTH != LCD_HEIGHT
+    // The race dash's CVT card: the arrows in its corner badge, else "M".
+    gotoType("race_dash");
+    GaugeBinding *c = nullptr;
+    for (auto &b : UI._screens[UI._active].bindings)
+        if (b.fmt == ValueFmt::Gear && b.subBadge) c = &b;
+    CHECK(c != nullptr, "race dash has no CVT badge");
+    if (!c) return;
+    auto badge = [&] { return std::string(lv_label_get_text(c->subBadge)); };
+    car.set(METRIC_ID_GEAR_LEVER, 'M');
+    car.set(METRIC_ID_SHIFT_DOWN_OK, 1);
+    run(300);
+    CHECK(std::string(lv_label_get_text(c->valueLabel)) == "3" && badge() == LV_SYMBOL_UP LV_SYMBOL_DOWN,
+          "CVT card in M3: '%s' '%s'", lv_label_get_text(c->valueLabel), badge().c_str());
+    shot("gear_manual_race_dash");
+    car.drop(METRIC_ID_SHIFT_UP_OK);
+    car.drop(METRIC_ID_SHIFT_DOWN_OK);
+    run(2500);
+    CHECK(badge() == "M", "manual gear with no arrows on the bus: '%s'", badge().c_str());
+#endif
+}
+
 /* One sample per metric per tick, however many screens bind it. */
 SCENARIO(sample_once_per_tick) {
     engineOn();
@@ -1437,7 +1534,7 @@ SCENARIO(migrate_v2_layout) {
     const size_t before = s.size();
     boot(d);
     JsonArray now = Config.layout()["screens"].as<JsonArray>();
-    CHECK((Config.layout()["version"] | 0) == 6, "version not bumped");
+    CHECK((Config.layout()["version"] | 0) == 7, "version not bumped");
     CHECK(now.size() == before + 2, "screens: %zu, want %zu", now.size(), before + 2);
     const int g = screenOf("gmeter"), p = screenOf("perf"), dg = screenOf("diag");
     CHECK(g >= 0 && p == g + 1 && dg == p + 1, "G-meter %d, timers %d, diagnostics %d", g, p, dg);
@@ -1867,7 +1964,7 @@ SCENARIO(migrate_v4_layout) {
     off["id"] = "park2"; off["type"] = "park"; off["auto_reverse"] = false;
     boot(d);
     JsonArray now = Config.layout()["screens"].as<JsonArray>();
-    CHECK((Config.layout()["version"] | 0) == 6, "version not bumped");
+    CHECK((Config.layout()["version"] | 0) == 7, "version not bumped");
     const int k = screenOf("park");
     JsonObject a = now[k], b = now[now.size() - 1];
     CHECK(!strcmp(a["show_when"][0]["gear"] | "", "R") && (a["back_after_s"] | 0) == 10 &&
@@ -1889,7 +1986,7 @@ SCENARIO(migrate_v5_layout) {
     const size_t before = s.size();
     boot(d);
     JsonArray now = Config.layout()["screens"].as<JsonArray>();
-    CHECK((Config.layout()["version"] | 0) == 6, "version not bumped");
+    CHECK((Config.layout()["version"] | 0) == 7, "version not bumped");
     if (!ROUND) {
         // Offered in the studio, not added: no room for it in the LVGL heap
         // beside a layout like the example one.
@@ -1900,6 +1997,38 @@ SCENARIO(migrate_v5_layout) {
     const int c = screenOf("car"), dg = screenOf("diag");
     CHECK(c >= 0 && dg == c + 1 && UI._screens[c].car >= 0, "car %d, diagnostics %d", c, dg);
     now.remove((size_t)c);
+    Config.persistLayout();
+    Config.begin();
+    CHECK(Config.layout()["screens"].size() == before, "came back after being deleted");
+    CHECK(!Config.migrateLayout(), "migration ran twice");
+}
+
+/* A version 6 layout - the owner's displays - gains the attitude indicator
+ * once, before diagnostics; deleted in the studio, it stays deleted. What
+ * the owner took out under version 6 stays out: the car from above, and the
+ * parking screen's reverse rule (version 5's step runs only below 5). */
+SCENARIO(migrate_v6_layout) {
+    JsonDocument d = shippedLayout();
+    d["version"] = 6;
+    JsonArray s = d["screens"].as<JsonArray>();
+    for (size_t i = s.size(); i-- > 0;)
+        if (!strcmp(s[i]["type"] | "", "horizon") || !strcmp(s[i]["type"] | "", "car")) s.remove(i);
+    for (JsonObject sc : s)
+        if (!strcmp(sc["type"] | "", "park")) {
+            sc.remove("show_when"); sc.remove("back_after_s"); sc.remove("back_now_when");
+        }
+    const size_t before = s.size();
+    boot(d);
+    JsonArray now = Config.layout()["screens"].as<JsonArray>();
+    CHECK((Config.layout()["version"] | 0) == 7, "version not bumped");
+    CHECK(now.size() == before + 1, "screens: %zu, want %zu", now.size(), before + 1);
+    const int h = screenOf("horizon"), dg = screenOf("diag");
+    CHECK(h >= 0 && dg == h + 1 && UI._screens[h].horizon >= 0, "attitude %d, diagnostics %d", h, dg);
+    CHECK(screenOf("car") < 0, "the car from above came back");
+    const int k = screenOf("park");
+    CHECK(k >= 0 && now[k]["show_when"].isNull() && UI._auto.rules() == 0,
+          "the parking screen's reverse rule came back");
+    now.remove((size_t)h);
     Config.persistLayout();
     Config.begin();
     CHECK(Config.layout()["screens"].size() == before, "came back after being deleted");
@@ -1917,7 +2046,7 @@ SCENARIO(migrate_v3_layout) {
     const size_t before = s.size();
     boot(d);
     JsonArray now = Config.layout()["screens"].as<JsonArray>();
-    CHECK((Config.layout()["version"] | 0) == 6, "version not bumped");
+    CHECK((Config.layout()["version"] | 0) == 7, "version not bumped");
     CHECK(now.size() == before + 1, "screens: %zu, want %zu", now.size(), before + 1);
     const int k = screenOf("park"), dg = screenOf("diag");
     CHECK(k >= 0 && dg == k + 1, "parking %d, diagnostics %d", k, dg);
@@ -1934,6 +2063,132 @@ SCENARIO(migrate_v3_layout) {
 /** The car body's top and bottom edges on screen. */
 static int carYTop(const CarView &v) { return lv_obj_get_y(v.body); }
 static int carYBottom(const CarView &v) { return lv_obj_get_y(v.body) + lv_obj_get_height(v.body); }
+
+/* ───────────────────────── the attitude indicator ──────────────────────── */
+
+/** The shipped layout with an attitude indicator at the front. */
+static JsonDocument withHorizon() {
+    JsonDocument d = noAutoScreens();
+    JsonArray s = d["screens"].as<JsonArray>();
+    JsonDocument old;
+    old.set(s);
+    s.clear();
+    JsonObject h = s.add<JsonObject>();
+    h["id"] = "horizon"; h["type"] = "horizon";
+    for (JsonVariantConst v : old.as<JsonArrayConst>()) s.add(v);
+    return d;
+}
+
+/* The road's slope and bank, as an aircraft's attitude indicator: the horizon
+ * moves down the dial as the nose goes up and turns against the bank; the
+ * readouts say it in % and degrees, and which side is low. Nothing known: the
+ * dial drawn level and dimmed, dashes. */
+SCENARIO(horizon_screen) {
+    engineOn();
+    JsonDocument d = withHorizon();
+    boot(d);
+    gotoType("horizon");
+    run(500);
+    CHECK(UI._screens[UI._active].horizon == 0, "not on the attitude indicator");
+    HorizonView &v = UI._horizons[0];
+    auto txt = [](lv_obj_t *l) { return std::string(lv_label_get_text(l)); };
+    CHECK(txt(v.grade) == "--" && txt(v.bank) == "--" && !v.draw->ok, "nothing known: '%s' '%s'",
+          txt(v.grade).c_str(), txt(v.bank).c_str());
+    shot("horizon_nothing");
+
+    car.set(METRIC_ID_ROAD_PITCH, 0); car.set(METRIC_ID_ROAD_GRADE, 0); car.set(METRIC_ID_ROAD_ROLL, 0);
+    run(1500);
+    CHECK(v.draw->ok && txt(v.grade) == "0.0%" && txt(v.gradeSub) == "LEVEL" && txt(v.bankSub) == "LEVEL",
+          "level: '%s' '%s'", txt(v.grade).c_str(), txt(v.bankSub).c_str());
+    shot("horizon_level");
+
+    car.set(METRIC_ID_ROAD_PITCH, 6.0f); car.set(METRIC_ID_ROAD_GRADE, 10.5f); car.set(METRIC_ID_ROAD_ROLL, 4.0f);
+    run(3000);         // the readouts glide, as every value on the screens
+    CHECK(txt(v.grade) == "+10.5%" && txt(v.gradeSub) == "UP 6.0\xC2\xB0", "uphill: '%s' '%s'",
+          txt(v.grade).c_str(), txt(v.gradeSub).c_str());
+    CHECK(txt(v.bank) == "4.0\xC2\xB0" && txt(v.bankSub) == "RIGHT LOW", "right side low: '%s' '%s'",
+          txt(v.bank).c_str(), txt(v.bankSub).c_str());
+    CHECK(std::fabs(v.draw->pitch - 6.0f) < 0.05f && std::fabs(v.draw->roll - 4.0f) < 0.05f,
+          "drawn at 6 / 4 deg: %.2f / %.2f", v.draw->pitch, v.draw->roll);
+    shot("horizon_uphill_right_low");
+
+    car.set(METRIC_ID_ROAD_PITCH, -8.0f); car.set(METRIC_ID_ROAD_GRADE, -14.1f); car.set(METRIC_ID_ROAD_ROLL, -12.0f);
+    run(3000);         // the readouts glide, as every value on the screens
+    CHECK(txt(v.grade) == "-14.1%" && txt(v.gradeSub) == "DOWN 8.0\xC2\xB0" && txt(v.bankSub) == "LEFT LOW",
+          "downhill, left low: '%s' '%s' '%s'", txt(v.grade).c_str(), txt(v.gradeSub).c_str(), txt(v.bankSub).c_str());
+    shot("horizon_downhill_left_low");
+}
+
+/* The Lineartronic CVT on one screen: the lever's letter with the step
+ * beside it (the virtual gear in D, M1-M6 in the manual gate with the shifts
+ * allowed), the mode, the pulley ratio on its bar, the torque converter
+ * (OPEN / SLIP / LOCK, one box lit) with its slip, and the CVT fluid - amber
+ * from 110, red from 120 degrees. Nothing known: dashes, no box lit. */
+SCENARIO(cvt_screen) {
+    engineOn();
+    JsonDocument d = noAutoScreens();
+    {
+        JsonArray s = d["screens"].as<JsonArray>();
+        JsonDocument old;
+        old.set(s);
+        s.clear();
+        JsonObject c = s.add<JsonObject>();
+        c["id"] = "cvt"; c["type"] = "cvt";
+        for (JsonVariantConst v : old.as<JsonArrayConst>()) s.add(v);
+    }
+    boot(d);
+    gotoType("cvt");
+    run(400);
+    CHECK(UI._screens[UI._active].cvt == 0, "not on the CVT screen");
+    CvtView &v = UI._cvts[0];
+    auto txt = [](lv_obj_t *l) { return std::string(lv_label_get_text(l)); };
+    auto lit = [&](int i) {
+        return lv_obj_get_style_bg_color(v.tc[i], 0).full == lv_color_hex(uiAccent()).full;
+    };
+    CHECK(txt(v.gear) == "--" && txt(v.ratio) == "--" && !lit(0) && !lit(1) && !lit(2),
+          "nothing known: '%s' '%s'", txt(v.gear).c_str(), txt(v.ratio).c_str());
+    shot("cvt_nothing");
+
+    car.set(METRIC_ID_GEAR_LEVER, 'D');
+    car.set(METRIC_ID_GEAR, 2);
+    car.set(METRIC_ID_CVT_MODE, 0);
+    car.set(METRIC_ID_CVT_RATIO, 1.95f);
+    car.set(METRIC_ID_TC_STATE, 1);
+    car.set(METRIC_ID_TC_SLIP, 140);
+    car.set(METRIC_ID_ATF_TEMP, 78);
+    run(600);
+    CHECK(txt(v.gear) == "D" && txt(v.step) == "2" && txt(v.mode) == "AUTO" && txt(v.ratio) == "1.95 : 1",
+          "D2: '%s' '%s' '%s' '%s'", txt(v.gear).c_str(), txt(v.step).c_str(), txt(v.mode).c_str(),
+          txt(v.ratio).c_str());
+    CHECK(lit(1) && !lit(0) && !lit(2) && txt(v.slip) == "SLIP 140 rpm", "slipping: box %d%d%d, '%s'",
+          lit(0), lit(1), lit(2), txt(v.slip).c_str());
+    CHECK(lv_bar_get_value(v.bar) > 500 && lv_bar_get_value(v.bar) < 600, "ratio 1.95 on the bar: %d",
+          (int)lv_bar_get_value(v.bar));
+    shot("cvt_drive");
+
+    car.set(METRIC_ID_GEAR_LEVER, 'M');
+    car.set(METRIC_ID_CVT_MODE, 1);
+    car.set(METRIC_ID_GEAR_MANUAL, 4);
+    car.set(METRIC_ID_SHIFT_UP_OK, 1);
+    car.set(METRIC_ID_SHIFT_DOWN_OK, 1);
+    car.set(METRIC_ID_TC_STATE, 2);
+    car.set(METRIC_ID_TC_SLIP, 0);
+    car.set(METRIC_ID_CVT_RATIO, 1.15f);
+    car.set(METRIC_ID_ATF_TEMP, 112);
+    run(600);
+    CHECK(txt(v.gear) == "M" && txt(v.step) == "4" && txt(v.mode) == "MANUAL" &&
+          txt(v.arrows) == LV_SYMBOL_UP "\n" LV_SYMBOL_DOWN, "M4: '%s' '%s' '%s' '%s'", txt(v.gear).c_str(),
+          txt(v.step).c_str(), txt(v.mode).c_str(), txt(v.arrows).c_str());
+    CHECK(lit(2) && !lit(1) && v.lastAtfRgb == uiWarn(), "locked, fluid 112: amber (%06X)", (unsigned)v.lastAtfRgb);
+    shot("cvt_manual");
+    car.set(METRIC_ID_ATF_TEMP, 121);
+    car.set(METRIC_ID_CVT_MODE, 2);
+    car.set(METRIC_ID_GEAR_LEVER, 'D');
+    car.set(METRIC_ID_GEAR, 6);
+    run(600);
+    CHECK(v.lastAtfRgb == uiCrit() && txt(v.mode) == "NEUTRAL IDLE" && txt(v.step).empty() && txt(v.arrows).empty(),
+          "neutral idle, fluid 121: red, no step or arrows: '%s' '%s'", txt(v.mode).c_str(), txt(v.step).c_str());
+}
 
 /* ──────────────────────────── the car from above ───────────────────────── */
 
@@ -2092,7 +2347,7 @@ SCENARIO(backlight_levels) {
 SCENARIO(rule_only_screens) {
     engineOn();
     JsonDocument d;
-    deserializeJson(d, R"({"version":6,"screens":[
+    deserializeJson(d, R"({"version":7,"screens":[
       {"id":"rev","type":"arc_gauge","metric_id":"0x010D","label":"REV","swipe":false,"show_when":[{"gear":"R"}],"back_after_s":2},
       {"id":"a","type":"arc_gauge","metric_id":"0x010C","label":"A"},
       {"id":"c","type":"arc_gauge","metric_id":"0x0105","label":"C"},
@@ -2148,6 +2403,8 @@ static void addHeavyScreens(JsonArray s) {
     JsonObject m = s.add<JsonObject>();
     m["type"] = "meter_gauge"; m["metric_id"] = "0x010C"; m["min"] = 0; m["max"] = 8000; m["major_tick_every"] = 1e-6;
     s.add<JsonObject>()["type"] = "car";
+    s.add<JsonObject>()["type"] = "horizon";
+    s.add<JsonObject>()["type"] = "cvt";
     JsonObject p = s.add<JsonObject>();
     p["type"] = "park"; p["view"] = "path";
     s.add<JsonObject>()["type"] = "dash";
@@ -2277,27 +2534,49 @@ static void layoutBoots(const char *name, JsonDocument &d) {
     for (auto &l : host::logs) CHECK(l[0] != 'E' && l[0] != 'W', "%s: %s", name, l.c_str());
 }
 
-/* Each board's two layouts (layouts/daily.json, layouts/race.json), one a
- * scenario: each boots within the LVGL heap with nothing to warn about, and
- * its rules do what its note says. The daily one: the car from above only
- * when it helps - in R with its path (held 300 ms, so passing through R on
- * the gate shows nothing), in P or with a door open (match "any", gone by
- * itself after 8 s so idling in Park never traps the screen; a door opening
- * later brings it back) - and neither in the swipe order. The race one
- * (below): no watchdog card ever, RPM and coolant over on the lamp strip and
- * bringing their screens up, the timers at a launch, the G-meter braking. */
+/** The index of the screen with this "id" in the layout, or -1. */
+static int screenId(const char *id) {
+    JsonArray s = Config.layout()["screens"].as<JsonArray>();
+    for (size_t i = 0; i < s.size(); i++)
+        if (!strcmp(s[i]["id"] | "", id)) return (int)i;
+    return -1;
+}
+
+/* Each board's two layouts (layouts/daily.json, layouts/race.json) for the
+ * 2010 Legacy BM 2.0 CVT, one a scenario: each boots within the LVGL heap with
+ * nothing to warn about, and its rules do what its note says - the same rules
+ * on both boards. The daily one: the car from above only when it helps - in R
+ * with its path (held 300 ms, so passing through R on the gate shows nothing),
+ * in P or with a door open (match "any", gone by itself after 8 s so idling in
+ * Park never traps the screen; a door opening later brings it back) - the CVT
+ * screen in the manual gate, the attitude indicator on a steep road (held 3 s),
+ * the cylinders' roughness on a misfire; the car views and the roughness out
+ * of the swipe order; ICE RISK at 3 degrees outside, knock from the fine knock
+ * correction (the one this ECU answers). In the car the round daily layout is the regular
+ * screen in the driver's sight (the dash at home, the cards), the round race
+ * one the other (below), and the rectangle's race layout is out of sight on
+ * the console: the rest of the information, no rule, no card. */
 SCENARIO(layout_daily) {
     JsonDocument d;
     CHECK(layoutFile("daily.json", d), "layouts/daily.json does not read");
     engineOn();
     car.set(METRIC_ID_COOLANT_TEMP, 88);
     car.set(METRIC_ID_GEAR_LEVER, 'D');
+    car.set(METRIC_ID_ROAD_GRADE, 0);
+    car.set(METRIC_ID_AMBIENT_TEMP, 12);
+    car.set(METRIC_ID_SSM_ROUGH_C1, 0);
     layoutBoots("daily", d);
-    const int parked = screenOf("car"), reversing = screenOf("park");
-    CHECK(!UI._screens[parked].inSwipe && !UI._screens[reversing].inSwipe, "daily: car views in the swipe order");
-    for (int i = 0; i < 12; i++) {
+    const int parked = screenOf("car"), reversing = screenOf("park"), cvt = screenOf("cvt"),
+              horizon = screenOf("horizon"), rough = screenId("rough");
+    CHECK(parked >= 0 && reversing >= 0 && cvt >= 0 && horizon >= 0 && rough >= 0,
+          "daily: a screen missing (%d %d %d %d %d)", parked, reversing, cvt, horizon, rough);
+    if (parked < 0 || reversing < 0 || cvt < 0 || horizon < 0 || rough < 0) return;
+    CHECK(!UI._screens[parked].inSwipe && !UI._screens[reversing].inSwipe && !UI._screens[rough].inSwipe,
+          "daily: a rule-only screen in the swipe order");
+    for (int i = 0; i < 14; i++) {
         UI.nextScreen(); run(300);
-        CHECK((int)UI._active != parked && (int)UI._active != reversing, "daily: swiped onto a car view (%zu)", UI._active);
+        CHECK((int)UI._active != parked && (int)UI._active != reversing && (int)UI._active != rough,
+              "daily: swiped onto a rule-only screen (%zu)", UI._active);
     }
     gotoScreen(0);
     shot("daily_dash");
@@ -2338,64 +2617,237 @@ SCENARIO(layout_daily) {
     car.set(METRIC_ID_SPEED, 20);
     run(1500);
     CHECK((int)UI._active == 0, "daily: driving off, on %zu, want the dash", UI._active);
+
+#if LCD_WIDTH == LCD_HEIGHT
+    // The regular round in the car: only the car's own faults bring a screen
+    // up - the manual gate and a steep road are the race round's.
+    car.set(METRIC_ID_SPEED, 50);
+    car.set(METRIC_ID_GEAR_MANUAL, 3);
+    car.set(METRIC_ID_GEAR_LEVER, 'M');
+    car.set(METRIC_ID_ROAD_GRADE, 15);
+    run(4000);
+    CHECK((int)UI._active == 0, "daily: M or a steep road moved the regular round to %zu", UI._active);
+    car.set(METRIC_ID_GEAR_LEVER, 'D');
+    car.set(METRIC_ID_ROAD_GRADE, 0);
+    run(500);
+
+    // The engine hot: temperatures; the CVT fluid hot: the CVT; fuel low: economy.
+    car.set(METRIC_ID_COOLANT_TEMP, 108);
+    run(1500);
+    CHECK((int)UI._active == screenId("temps"), "daily: coolant 108, on %zu, want the temperatures %d",
+          UI._active, screenId("temps"));
+    shot("daily_hot");
+    car.set(METRIC_ID_COOLANT_TEMP, 90);
+    run(800);
+    CHECK((int)UI._active == 0, "daily: cooled, on %zu", UI._active);
+    car.set(METRIC_ID_ATF_TEMP, 118);
+    run(2600);
+    CHECK((int)UI._active == cvt, "daily: CVT fluid 118, on %zu, want the CVT %d", UI._active, cvt);
+    car.set(METRIC_ID_ATF_TEMP, 90);
+    run(800);
+    CHECK((int)UI._active == 0, "daily: CVT cooled, on %zu", UI._active);
+    car.set(METRIC_ID_FUEL_LEVEL, 8);
+    run(5600);
+    CHECK((int)UI._active == screenId("economy"), "daily: fuel 8 %%, on %zu, want economy %d", UI._active,
+          screenId("economy"));
+    run(10000);
+    CHECK((int)UI._active == 0, "daily: fuel low 15 s, on %zu, want the dash back", UI._active);
+    car.set(METRIC_ID_FUEL_LEVEL, 50);
+    run(14000);                                            // the cards those raised time out
+#else
+    // The manual gate: the CVT screen while it is used, back 3 s after.
+    car.set(METRIC_ID_SPEED, 50);
+    car.set(METRIC_ID_GEAR_MANUAL, 3);
+    car.set(METRIC_ID_GEAR_LEVER, 'M');
+    run(800);
+    CHECK((int)UI._active == cvt, "daily: in M on %zu, want the CVT %d", UI._active, cvt);
+    run(5000);
+    CHECK((int)UI._active == cvt, "daily: the CVT screen went while still in M (%zu)", UI._active);
+    shot("daily_manual");
+    car.set(METRIC_ID_GEAR_LEVER, 'D');
+    run(3800);
+    CHECK((int)UI._active == 0, "daily: back in D 3.8 s, on %zu, want the dash", UI._active);
+
+    // A steep road: the attitude indicator after 3 s at 12 % or more, not before.
+    car.set(METRIC_ID_ROAD_GRADE, 15);
+    run(2000);
+    CHECK((int)UI._active == 0, "daily: the attitude indicator before its 3 s (%zu)", UI._active);
+    run(1800);
+    CHECK((int)UI._active == horizon, "daily: 15 %% for 3.8 s, on %zu, want the attitude %d", UI._active, horizon);
+    car.set(METRIC_ID_ROAD_GRADE, 2);
+    run(5800);
+    CHECK((int)UI._active == 0, "daily: back on the level, on %zu, want the dash", UI._active);
+
+#endif
+
+    // A misfire on cylinder 1 (this engine's roughness reads 0): its screen.
+    car.set(METRIC_ID_SSM_ROUGH_C1, 22);
+    run(900);
+    CHECK((int)UI._active == rough, "daily: misfire, on %zu, want the roughness %d", UI._active, rough);
+    shot("daily_misfire");
+    car.set(METRIC_ID_SSM_ROUGH_C1, 0);
+    run(10600);
+    CHECK((int)UI._active == 0, "daily: misfire gone 10.6 s, on %zu, want the dash", UI._active);
+
+    // Knock from the fine knock correction; ice risk at 3 degrees outside.
+    car.set(METRIC_ID_SSM_FINE_KNOCK, -3.5f);
+    run(1200);
+    CHECK(lampOn("knock"), "daily: knock -3.5 degrees, no knock lamp");
+    car.set(METRIC_ID_SSM_FINE_KNOCK, 0);
+    car.set(METRIC_ID_AMBIENT_TEMP, 1);
+    run(11000);
+    CHECK(lampOn("custom_1"), "daily: 1 degree outside, no ICE RISK lamp");
     for (auto &l : host::logs) CHECK(l[0] != 'E', "daily: error logged: %s", l.c_str());
 }
 
+#if LCD_WIDTH == LCD_HEIGHT
+/* The round race layout, in the driver's sight: RPM at home, and the screen an
+ * event needs comes up by itself - sharp G, a launch, a steep road, heat, a
+ * misfire - with the lamps on the strip and never a card (the regular round
+ * carries those). */
 SCENARIO(layout_race) {
     JsonDocument r;
     CHECK(layoutFile("race.json", r), "layouts/race.json does not read");
     engineOn();
     car.set(METRIC_ID_COOLANT_TEMP, 90);
+    car.set(METRIC_ID_ATF_TEMP, 85);
     car.set(METRIC_ID_GEAR_LEVER, 'D');
     car.set(METRIC_ID_SPEED, 80);
     car.set(METRIC_ID_RPM, 4000);
+    car.set(METRIC_ID_ROAD_GRADE, 0);
+    car.set(METRIC_ID_LAT_ACCEL, 0);
+    car.set(METRIC_ID_LON_ACCEL, 0);
+    car.set(METRIC_ID_SSM_ROUGH_C1, 0);
     layoutBoots("race", r);
-    CHECK(!UI._watchPopups && UI._watch.size() == 2, "race: watchdog %s, %zu items",
-          UI._watchPopups ? "draws its card" : "silent", UI._watch.size());
-    shot("race_dash");
-    car.set(METRIC_ID_COOLANT_TEMP, 108);
-    run(3000);
-    CHECK(!alertShown(), "race: a card over the screen at 108 degrees");
-    CHECK(lampOn("coolant_hot"), "race: ENGINE HOT not on the strip at 108 degrees");
-    CHECK((int)UI._active == screenOf("arc_gauge"), "race: hot, on %zu, want the coolant gauge", UI._active);
-    shot("race_hot");
-    car.set(METRIC_ID_COOLANT_TEMP, 95);
-    run(12000);
-    CHECK((int)UI._active == 0, "race: cooled down, on %zu, want the dash again", UI._active);
-    car.set(METRIC_ID_RPM, 6300);
-    run(600);
-    CHECK(lampOn("custom_1") && !lampOn("custom_2") && (int)UI._active == 0, "race: SHIFT at 6300 rpm, still the dash");
-    car.set(METRIC_ID_RPM, 6600);
+    CHECK(screenOf("meter_gauge") == 0 && !UI._lamps.popups() && !UI._watchPopups, "race: home %d, cards %d/%d",
+          screenOf("meter_gauge"), UI._lamps.popups(), UI._watchPopups);
     run(800);
-    CHECK(lampOn("custom_2") && !alertShown(), "race: OVER-REV on the strip, no card");
-    CHECK((int)UI._active == screenOf("meter_gauge"), "race: over-rev, on %zu, want the big tach", UI._active);
-    shot("race_overrev");
+    shot("race_rpm");
+
+    car.set(METRIC_ID_RPM, 6600);                          // RPM is home: over-rev on the strip
+    run(2000);
+    CHECK((int)UI._active == 0 && lampOn("custom_2") && !alertShown(), "race: over-rev, on %zu", UI._active);
     car.set(METRIC_ID_RPM, 4000);
-    run(4000);
-    car.set(METRIC_ID_SPEED, 0);
+
+    car.set(METRIC_ID_LON_ACCEL, -0.9f);                   // sharp G: braking, then a corner
+    run(600);
+    CHECK((int)UI._active == screenOf("gmeter"), "race: braking, on %zu, want the G-meter", UI._active);
+    shot("race_braking");
+    car.set(METRIC_ID_LON_ACCEL, 0);
+    run(4600);
+    CHECK((int)UI._active == 0, "race: 4.6 s after braking, on %zu", UI._active);
+    car.set(METRIC_ID_LAT_ACCEL, -0.8f);
+    run(600);
+    CHECK((int)UI._active == screenOf("gmeter"), "race: cornering, on %zu, want the G-meter", UI._active);
+    car.set(METRIC_ID_LAT_ACCEL, 0);
+    run(4600);
+    CHECK((int)UI._active == 0, "race: 4.6 s after the corner, on %zu", UI._active);
+
+    car.set(METRIC_ID_SPEED, 0);                           // a launch
     car.set(METRIC_ID_RPM, 3500);
     run(800);
     CHECK((int)UI._active == screenOf("perf"), "race: a launch, on %zu, want the timers", UI._active);
     car.set(METRIC_ID_SPEED, 60);
     car.set(METRIC_ID_RPM, 5000);
-    run(26000);
+    run(23000);
+    CHECK((int)UI._active == 0, "race: 23 s after the launch, on %zu", UI._active);
+
+    car.set(METRIC_ID_ROAD_GRADE, -14);                    // a steep road
+    run(3800);
+    CHECK((int)UI._active == screenOf("horizon"), "race: 14 %% down, on %zu, want the attitude", UI._active);
+    shot("race_steep");
+    car.set(METRIC_ID_ROAD_GRADE, 0);
+    run(5800);
+    CHECK((int)UI._active == 0, "race: level again, on %zu", UI._active);
+
+    car.set(METRIC_ID_GEAR_MANUAL, 4);                     // the manual gate: the CVT
+    car.set(METRIC_ID_GEAR_LEVER, 'M');
+    run(800);
+    CHECK((int)UI._active == screenOf("cvt"), "race: in M, on %zu, want the CVT", UI._active);
+    car.set(METRIC_ID_GEAR_LEVER, 'D');
+    run(3800);
+    CHECK((int)UI._active == 0, "race: back in D, on %zu", UI._active);
+
+    // The car's own faults are the regular round's: lamps here, the tach stays.
+    car.set(METRIC_ID_COOLANT_TEMP, 108);
+    car.set(METRIC_ID_ATF_TEMP, 118);
+    car.set(METRIC_ID_SSM_ROUGH_C1, 18);
+    run(3000);
+    CHECK((int)UI._active == 0 && lampOn("coolant_hot") && !alertShown(), "race: a fault moved it to %zu, card %d",
+          UI._active, alertShown());
+    for (auto &l : host::logs) CHECK(l[0] != 'E', "race: error logged: %s", l.c_str());
+}
+#else
+/* The rectangle's race layout, on the console out of the driver's sight: the
+ * rest of the information - nothing comes up by itself and no card, the two
+ * round screens in sight carry the alerts; the lamps ride its strip. */
+SCENARIO(layout_race) {
+    JsonDocument r;
+    CHECK(layoutFile("race.json", r), "layouts/race.json does not read");
+    engineOn();
+    car.set(METRIC_ID_COOLANT_TEMP, 90);
+    car.set(METRIC_ID_ATF_TEMP, 85);
+    car.set(METRIC_ID_GEAR_LEVER, 'D');
+    car.set(METRIC_ID_SPEED, 80);
+    car.set(METRIC_ID_RPM, 4000);
+    car.set(METRIC_ID_SSM_ROUGH_C1, 0);
+    car.set(METRIC_ID_SSM_FINE_KNOCK, 0);
+    layoutBoots("race", r);
+    CHECK(!UI._watchEnabled && UI._lamps.strip() && !UI._lamps.popups(), "race: watchdog %d, strip %d, cards %d",
+          UI._watchEnabled, UI._lamps.strip(), UI._lamps.popups());
+    for (auto &s : UI._screens) CHECK(s.inSwipe, "race: a screen out of the swipe order");
+    for (JsonObject s : r["screens"].as<JsonArray>())
+        CHECK(s["show_when"].isNull(), "race: '%s' comes up by itself", s["id"] | "?");
+    run(800);
+    shot("race_dash");
+
+    auto stays = [](const char *what) {
+        CHECK((int)UI._active == 0 && !alertShown(), "race: %s - on %zu, card %d", what, UI._active, alertShown());
+    };
+    car.set(METRIC_ID_COOLANT_TEMP, 108);
+    run(3000);
+    stays("coolant 108");
+    CHECK(lampOn("coolant_hot"), "race: ENGINE HOT not on the strip at 108 degrees");
+    shot("race_hot");
+    car.set(METRIC_ID_COOLANT_TEMP, 92);
+    car.set(METRIC_ID_RPM, 6600);
+    run(800);
+    stays("over-rev");
+    CHECK(lampOn("custom_2"), "race: OVER-REV not on the strip");
+    car.set(METRIC_ID_RPM, 4000);
     car.set(METRIC_ID_LON_ACCEL, -0.9f);
     run(800);
-    CHECK((int)UI._active == screenOf("gmeter"), "race: hard braking, on %zu, want the G-meter", UI._active);
-    shot("race_braking");
-    car.set(METRIC_ID_LON_ACCEL, 0.3f);                    // back on the throttle: back at once
-    run(600);
-    CHECK((int)UI._active == 0, "race: off the brakes, on %zu, want the dash", UI._active);
-
-    // Running hot for good: the gauge comes up, then gives the dash back
-    // after max_s 15 while ENGINE HOT stays lit on the strip.
-    car.set(METRIC_ID_COOLANT_TEMP, 109);
-    run(1500);
-    CHECK((int)UI._active == screenOf("arc_gauge"), "race: hot again, on %zu, want the coolant gauge", UI._active);
-    run(15000);
-    CHECK((int)UI._active == 0 && lampOn("coolant_hot"), "race: 15 s hot, on %zu, want the dash with the lamp lit",
-          UI._active);
+    stays("hard braking");
+    car.set(METRIC_ID_LON_ACCEL, 0);
+    car.set(METRIC_ID_ATF_TEMP, 118);
+    run(3000);
+    stays("CVT fluid 118");
+    CHECK(lampOn("custom_1"), "race: CVT HOT not on the strip");
+    shot("race_cvt_hot");
+    car.set(METRIC_ID_ATF_TEMP, 90);
+    car.set(METRIC_ID_SSM_ROUGH_C1, 18);
+    car.set(METRIC_ID_SSM_FINE_KNOCK, -3.5f);
+    run(1200);
+    stays("misfire and knock");
+    CHECK(lampOn("knock"), "race: knock not on the strip");
+    car.set(METRIC_ID_SSM_ROUGH_C1, 0);
+    car.set(METRIC_ID_SSM_FINE_KNOCK, 0);
+    car.set(METRIC_ID_SEATBELT, 1);
+    run(3000);
+    stays("belt unfastened");
+    CHECK(lampOn("seatbelt"), "race: the belt lamp not on the strip");
+    car.set(METRIC_ID_SEATBELT, 0);
+    car.set(METRIC_ID_SPEED, 0);
+    car.set(METRIC_ID_RPM, 3500);
+    run(1000);
+    stays("a launch");
+    car.set(METRIC_ID_RPM, 800);
+    car.set(METRIC_ID_GEAR_LEVER, 'R');
+    run(1000);
+    stays("reverse");
+    for (auto &l : host::logs) CHECK(l[0] != 'E', "race: error logged: %s", l.c_str());
 }
+#endif
 
 #if LCD_WIDTH != LCD_HEIGHT
 /* Motorsport themes (Race, Night, Subaru WR Blue, MoTeC Classic, Daylight,
