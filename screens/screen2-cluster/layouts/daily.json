@@ -1,5 +1,5 @@
 {
- "_doc": "DAILY (480x272) for the 2010 Legacy BM 2.0 CVT - only what its master publishes. Swipe: the BM's digital dash (coolant, CVT fluid, outside, battery left; this km's and the last km's consumption, torque and fuel right), the analog dash, economy (consumption, flow, fuel, odometer, oil change due, outside, battery), the CVT, attitude, G-meter, timers, diagnostics. By themselves, as on the round daily layout: the CVT screen in the manual gate or with its fluid at 115 C, the attitude indicator on a steep road, the cylinders' roughness on a misfire, the car with its path in R and the car from above in P or with a door open.",
+ "_doc": "DAILY (480x272) for the 2010 Legacy BM 2.0 CVT - only what its master publishes. Swipe: the BM's digital dash (coolant, CVT fluid, outside, battery left; this km's and the last km's consumption, torque and fuel right), the analog dash, economy (consumption, flow, fuel, odometer, oil change due, outside, battery), the CVT, attitude, G-meter, timers, diagnostics. By themselves: the CVT screen in the manual gate or with its fluid at 115 C, the attitude indicator on a steep road, the cylinders' roughness on a misfire, the car with its path in R and the car from above in P or with a door open.",
  "version": 7,
  "global": {
   "smoothing_alpha": 0.35,

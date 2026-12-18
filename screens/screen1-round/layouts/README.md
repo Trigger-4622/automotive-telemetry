@@ -14,10 +14,38 @@ not answer the coarse one the knock lamp watched), consumption from the
 cluster's own figures over each kilometre (0x1024 this km, 0x1025 the last),
 power and converter slip worked out on the master (0x1026, 0x1027).
 
+## The three in the car
+
+The owner's car has three displays at once: this board with `daily.json` (the
+**regular** round), a second one with `race.json` (the **race** round), and the
+rectangle with its `race.json`. Each has its own job and each event one owner,
+so nothing makes all three jump at once:
+
+| Event | Rectangle (race) | Race round | Regular round |
+|---|---|---|---|
+| always | speed, RPM, shift lights, gear, coolant, CVT fluid, IAT, battery, knock, torque, throttle, brake | the G-meter | economy (this km, last km, fuel, outside) |
+| the car's lamps (belt, doors, MIL, charging...) | on its strip | - | strip and card |
+| coolant 105 °C | ENGINE HOT lamp | coolant gauge | the watchdog's card |
+| CVT fluid 115 °C | CVT HOT lamp | the CVT screen (held 2 s) | CVT HOT card (once) |
+| over-rev 6500 rpm | OVER-REV lamp, shift bar | - | - |
+| hard braking | - | the G-meter (home) | - |
+| a launch (standing, 2500 rpm) | - | the timers | - |
+| knock -2.5° | knock lamp | the engine figures (knock, timing, lambda, IAT) | knock lamp |
+| a misfire | - | the cylinders' roughness | - |
+| M on the gate | M and its arrows on the gear | - | the CVT screen |
+| a steep road (12 %, 3 s) | - | - | the attitude indicator |
+| R | - | the steering wheel | the car with its path |
+| P, a door, boot or bonnet open | - | - | the car from above (8 s) |
+| 3 °C outside | - | - | ICE RISK card (once) |
+
+The rectangle's track dash never leaves by itself and no card covers it; the
+race round shows no strip and no card; only the regular round speaks up.
+
 | File | For | What it does |
 |---|---|---|
-| `daily.json` | every day | Swipe: the dash; **economy** (this km, last km, fuel flow, fuel level); the **CVT** (gear and step, ratio, converter, CVT fluid); **temperatures** (coolant, CVT fluid, outside, battery); the **trip** (odometer, oil change due, torque); attitude; G-meter; diagnostics. By themselves: the CVT screen in the **manual gate** (held 300 ms; stays while M is used, back 3 s after) or with the CVT fluid at 115 °C; the attitude indicator on a **steep road** (12 % either way, held 3 s, at most 15 s); the cylinders' **roughness on a misfire** (any cylinder at 10 for 0.5 s - this engine reads 0; not in the swipe order); in **R** (held 300 ms, so passing through R on the gate never flashes it) the car with its path, back 5 s after or at once in P or above 10 km/h; in **P** or with a door, boot or bonnet open (`match: "any"`, `max_s: 8`) the car from above, back 2 s after. Lamps: **ICE RISK** at 3 °C outside (once), **CVT HOT** at 115 °C, knock at -2.5°. Watchdog: coolant, CVT fluid. No network block. |
-| `race.json` | the track | Swipe: the race dash (shift light 5000-6200 rpm, tach to 7000); **power** (torque, power, throttle, knock); **temperatures** (coolant, CVT fluid, IAT, battery); the cylinders' **roughness**; the **CVT**; the big tach; coolant; G-meter; timers; attitude; diagnostics. Never a card over the screen: the watchdog (RPM 6200 / 6500, coolant 105 / 112, CVT fluid 110 / 120) and the lamps (SHIFT, OVER-REV, CVT HOT, knock, ENGINE HOT) show on the strip, which stays up, and the screens come up by themselves: the big tach at **over-rev** (6500, `hold_ms: 150`, back below 5500), coolant when **hot** (105 °C, `max_s: 15`, back at 98), the CVT screen when its **fluid is hot** (115 °C held 2 s, `max_s: 15`, back at 105), the timers at a **launch** (standing at 2500 rpm), the G-meter **braking** at -0.7 g (back on the throttle), the roughness on a **misfire**. Its AP is named `Telemetry-Gauge-Race`. |
+| `daily.json` | the regular round | Home: **economy** (this km, last km, fuel level, outside). Swipe: the **trip** (odometer, oil change due, fuel flow); the **CVT** (gear and step, ratio, converter, CVT fluid); attitude; the classic dash; diagnostics. By themselves: the CVT screen in the **manual gate** (held 300 ms; stays while M is used, back 3 s after); the attitude indicator on a **steep road** (12 % either way, held 3 s, at most 15 s); in **R** (held 300 ms, so passing through R on the gate never flashes it) the car with its path, back 5 s after or at once in P or above 10 km/h; in **P** or with a door, boot or bonnet open (`match: "any"`, `max_s: 8`) the car from above, back 2 s after. The only one of the three that pops a card: the lamps (belt, repeating; doors, parking brake, low fuel, check engine, charging...), **ICE RISK** at 3 °C outside (once), **CVT HOT** at 115 °C (once), and the watchdog's coolant (105 / 112) and CVT fluid (110 / 120) with their figures; knock lights its lamp without a card. No network block: the display keeps its own AP name. |
+| `race.json` | the race round | Home: the **G-meter** (1 g). Swipe: **power** (torque, power, throttle, brake); **engine** (knock, timing, lambda, IAT); the cylinders' **roughness**; the **CVT**; coolant; timers; diagnostics. By themselves: the timers at a **launch** (standing at 2500 rpm, back 22 s after); the coolant gauge when **hot** (105 °C, `max_s: 15`, back at once at 98); the CVT screen when its **fluid is hot** (115 °C held 2 s, `max_s: 15`, back at 105); the roughness on a **misfire** (any cylinder at 10 for 0.5 s - this engine reads 0); the engine figures on **knock** (-2.5° held 300 ms, `max_s: 10`, back 6 s after); the steering wheel in **R** (not in the swipe order). No lamp strip, no cards, no watchdog (`"warnings": {"enabled": false}`): the rectangle and the regular round carry those. Its AP is named `Telemetry-Gauge-Race`. |
 
 The screen harness boots both (`layout_daily`, `layout_race`) and drives every
-rule above: LVGL heap ~47.6 and ~45.8 KB of 56 KB.
+rule above, and that the regular round says what the race round only shows:
+LVGL heap ~36.4 and ~37.6 KB of 56 KB.

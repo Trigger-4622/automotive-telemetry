@@ -1,5 +1,5 @@
 {
- "_doc": "RACE (480x272) for the 2010 Legacy BM 2.0 CVT - only what its master publishes. Swipe: the track dash (15-LED shift bar 4200-6200, speed, RPM, the CVT gear with M and its arrows; coolant, CVT fluid, IAT, battery left; knock, torque, throttle and brake bars right), powertrain (torque asked and made, power, throttle, pedal, MAF, timing, lambda), chassis (the four wheels, lateral and longitudinal G, steering, brake), the cylinders' roughness with knock and lambda, driver inputs (pedal, throttle, brake over 30 s), the CVT, the big tach, coolant, G-meter, timers, attitude, diagnostics. Never a card: the watchdog (RPM, coolant, CVT fluid) and the lamps (SHIFT, OVER-REV, CVT HOT, knock) on the strip, and the same rules as the round race layout bring their screens up.",
+ "_doc": "RACE rectangle (480x272) - the instrument of three displays in the 2010 Legacy BM 2.0 CVT (with the race round and the regular round). The track dash (15-LED shift bar 4200-6200, RPM strip to 7000, speed, RPM, the CVT gear with M and its arrows; coolant, CVT fluid, IAT, battery left; knock, torque, throttle and brake right) never leaves by itself and is never covered by a card; the car's warning lamps ride its strip (knock on the fine knock correction, CVT HOT, OVER-REV). Swipe for powertrain, chassis (the four wheels, G, steering, brake), the roughness bars, driver inputs over 30 s, the CVT, attitude, diagnostics. The race round brings up what an event needs; the regular round says it.",
  "version": 7,
  "global": {
   "smoothing_alpha": 0.5,
@@ -463,33 +463,7 @@
       }
      }
     }
-   ],
-   "match": "any",
-   "hold_ms": 500,
-   "max_s": 20,
-   "show_when": [
-    {
-     "metric_id": "0x202D",
-     "op": ">=",
-     "value": 10
-    },
-    {
-     "metric_id": "0x202E",
-     "op": ">=",
-     "value": 10
-    },
-    {
-     "metric_id": "0x202F",
-     "op": ">=",
-     "value": 10
-    },
-    {
-     "metric_id": "0x2030",
-     "op": ">=",
-     "value": 10
-    }
-   ],
-   "back_after_s": 10
+   ]
   },
   {
    "id": "inputs",
@@ -526,176 +500,7 @@
   {
    "id": "cvt",
    "type": "cvt",
-   "label": "CVT",
-   "hold_ms": 2000,
-   "max_s": 15,
-   "show_when": [
-    {
-     "metric_id": "0x1011",
-     "op": ">=",
-     "value": 115
-    }
-   ],
-   "back_after_s": 8,
-   "back_now_when": [
-    {
-     "metric_id": "0x1011",
-     "op": "<=",
-     "value": 105
-    }
-   ]
-  },
-  {
-   "id": "shift",
-   "type": "meter_gauge",
-   "dial_face": false,
-   "metric_id": "0x010C",
-   "label": "RPM",
-   "units": "x1000",
-   "decimals": 0,
-   "min": 0,
-   "max": 7000,
-   "major_tick_every": 1000,
-   "tick_label_div": 1000,
-   "value_font": 40,
-   "arc": {
-    "start_angle": 135,
-    "end_angle": 45,
-    "color": "#FF2D16"
-   },
-   "thresholds": {
-    "warning": {
-     "value": 6200,
-     "hysteresis": 150,
-     "color": "#FF9E00"
-    },
-    "critical": {
-     "value": 6500,
-     "hysteresis": 150,
-     "color": "#FF2D16",
-     "overlay_text": "OVER-REV"
-    }
-   },
-   "hold_ms": 150,
-   "show_when": [
-    {
-     "metric_id": "0x010C",
-     "op": ">=",
-     "value": 6500
-    }
-   ],
-   "back_after_s": 3,
-   "back_now_when": [
-    {
-     "metric_id": "0x010C",
-     "op": "<",
-     "value": 5500
-    }
-   ]
-  },
-  {
-   "id": "coolant",
-   "type": "arc_gauge",
-   "dial_face": false,
-   "metric_id": "0x0105",
-   "label": "COOLANT",
-   "units": "°C",
-   "decimals": 0,
-   "min": 40,
-   "max": 130,
-   "value_font": 48,
-   "arc": {
-    "start_angle": 135,
-    "end_angle": 45,
-    "width": 14,
-    "color": "#00E5FF",
-    "bg_color": "#15171B",
-    "rounded": false
-   },
-   "thresholds": {
-    "warning": {
-     "value": 105,
-     "hysteresis": 3,
-     "color": "#FF9E00"
-    },
-    "critical": {
-     "value": 112,
-     "hysteresis": 3,
-     "color": "#FF2D16",
-     "overlay_text": "OVERHEAT"
-    }
-   },
-   "hold_ms": 800,
-   "max_s": 15,
-   "show_when": [
-    {
-     "metric_id": "0x0105",
-     "op": ">=",
-     "value": 105
-    }
-   ],
-   "back_after_s": 8,
-   "back_now_when": [
-    {
-     "metric_id": "0x0105",
-     "op": "<=",
-     "value": 98
-    }
-   ]
-  },
-  {
-   "id": "gmeter",
-   "type": "gmeter",
-   "label": "G-METER",
-   "max_g": 1.2,
-   "hold_ms": 200,
-   "show_when": [
-    {
-     "metric_id": "0x100D",
-     "op": "<=",
-     "value": -0.7
-    }
-   ],
-   "back_after_s": 4,
-   "back_now_when": [
-    {
-     "metric_id": "0x100D",
-     "op": ">",
-     "value": 0.15
-    }
-   ]
-  },
-  {
-   "id": "perf",
-   "type": "perf",
-   "label": "TIMERS",
-   "hold_ms": 300,
-   "show_when": [
-    {
-     "metric_id": "0x010D",
-     "op": "<",
-     "value": 3
-    },
-    {
-     "metric_id": "0x010C",
-     "op": ">=",
-     "value": 2500
-    }
-   ],
-   "back_after_s": 22,
-   "back_now_when": [
-    {
-     "gear": "P"
-    },
-    {
-     "gear": "R"
-    },
-    {
-     "metric_id": "0x010C",
-     "op": "<",
-     "value": 1100
-    }
-   ]
+   "label": "CVT"
   },
   {
    "id": "horizon",
@@ -713,36 +518,28 @@
   "strip": true,
   "strip_position": "bottom",
   "strip_mode": "always",
-  "popups": true,
+  "popups": false,
   "lamps": {
-   "seatbelt": {
-    "popup": "off"
-   },
-   "door": {
-    "popup": "off"
-   },
    "coolant_hot": {
     "threshold": 105,
-    "hysteresis": 3,
-    "popup": "off"
+    "hysteresis": 3
    },
    "knock": {
     "metric_id": "0x2002",
     "threshold": -2.5,
-    "hysteresis": 0.5,
-    "popup": "off"
+    "hysteresis": 0.5
    },
    "custom_1": {
     "enabled": true,
-    "metric_id": "0x010C",
+    "metric_id": "0x1011",
     "rule": "above",
-    "threshold": 6200,
-    "hysteresis": 150,
-    "engine": true,
-    "tone": "amber",
+    "threshold": 115,
+    "hysteresis": 5,
+    "tone": "red",
     "icon": "warn",
-    "title": "SHIFT",
-    "units": "rpm",
+    "title": "CVT HOT",
+    "detail": "EASE OFF, LET IT COOL",
+    "units": "°C",
     "popup": "off"
    },
    "custom_2": {
@@ -758,78 +555,10 @@
     "units": "rpm",
     "popup": "off",
     "critical": true
-   },
-   "custom_3": {
-    "enabled": true,
-    "metric_id": "0x1011",
-    "rule": "above",
-    "threshold": 115,
-    "hysteresis": 5,
-    "tone": "red",
-    "icon": "warn",
-    "title": "CVT HOT",
-    "detail": "EASE OFF, LET IT COOL",
-    "units": "°C",
-    "popup": "off"
    }
   }
  },
  "watchdog": {
-  "enabled": true,
-  "show_popup": false,
-  "alert_style": "bar",
-  "items": [
-   {
-    "metric_id": "0x010C",
-    "label": "RPM",
-    "units": "rpm",
-    "decimals": 0,
-    "warning": {
-     "value": 6200,
-     "hysteresis": 150,
-     "color": "#FF9E00"
-    },
-    "critical": {
-     "value": 6500,
-     "hysteresis": 150,
-     "color": "#FF2D16",
-     "overlay_text": "OVER-REV"
-    }
-   },
-   {
-    "metric_id": "0x0105",
-    "label": "COOLANT",
-    "units": "°C",
-    "decimals": 0,
-    "warning": {
-     "value": 105,
-     "hysteresis": 3,
-     "color": "#FF9E00"
-    },
-    "critical": {
-     "value": 112,
-     "hysteresis": 3,
-     "color": "#FF2D16",
-     "overlay_text": "OVERHEAT"
-    }
-   },
-   {
-    "metric_id": "0x1011",
-    "label": "CVTF",
-    "units": "°C",
-    "decimals": 0,
-    "warning": {
-     "value": 110,
-     "hysteresis": 3,
-     "color": "#FF9E00"
-    },
-    "critical": {
-     "value": 120,
-     "hysteresis": 3,
-     "color": "#FF2D16",
-     "overlay_text": "CVT HOT"
-    }
-   }
-  ]
+  "enabled": false
  }
 }
