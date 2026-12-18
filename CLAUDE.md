@@ -1225,16 +1225,14 @@ when it does not (`lamp_hazard_switch`).
 (2026-12-18): the two round ones are in the driver's sight and carry every
 alert, the rectangle is on the centre console, out of sight. Regular round
 (`daily.json`): the dash at home; economy, the CVT, temperatures, the trip,
-attitude, G-meter to swipe; by themselves the CVT screen in the manual gate
-or with the CVT fluid at 115 °C, the attitude indicator on a 12 % road (held
-3 s), the roughness on a misfire (not in the swipe order), the car with its
-path in R, the car from above in P or with a door open; the only cards (the
-lamps, ICE RISK, CVT HOT, the watchdog's coolant and CVT fluid). Race round
-(`race.json`): the RPM tach at home; by themselves the G-meter on sharp G
-(-0.7 braking, 0.5 accelerating, 0.7 either way across), the timers at a
-launch, the attitude on a 12 % road, coolant at 105, the CVT with its fluid
-at 115 (2 s), the roughness on a misfire; lamps and watchdog on the strip,
-never a card. Rectangle (`race.json`): the rest of the information to swipe
+attitude, G-meter to swipe; by itself only for the car's own condition -
+temperatures at 105 °C coolant, the CVT with its fluid at 115, the roughness
+on a misfire, economy at 10 % fuel - and the car in R, P or with a door open;
+the only cards. Race round (`race.json`): the RPM tach at home; by itself
+only for the road and the driving - the G-meter on sharp G (-0.7 braking,
+0.5 accelerating, 0.7 either way across), the timers at a launch, the
+attitude on a 12 % road, the CVT in the manual gate; lamps and watchdog on
+the strip, never a card. Rectangle (`race.json`): the rest of the information to swipe
 (track dash, car info, powertrain, chassis, roughness, inputs, CVT, attitude,
 G-meter, timers) - no rule, no card, lamps on its strip; its `daily.json` (a
 rectangle on its own) keeps the round daily's rules. `layout_daily` and

@@ -1,5 +1,5 @@
 {
- "_doc": "RACE round for the 2010 Legacy BM 2.0 CVT - in the driver's sight beside the regular round. Home: the RPM tach (to 7000, amber 6200, OVER-REV 6500). Swipe: the race dash (speed, gear, shift light 5000-6200), power, temperatures, the cylinders' roughness, the CVT, coolant, G-meter, timers, attitude, diagnostics. By itself: the G-meter on sharp G (braking -0.7 g, accelerating 0.5 g, cornering 0.7 g either way; back 4 s after), the timers at a launch (standing at 2500 rpm), the attitude indicator on a steep road (12 %, held 3 s), coolant at 105 C, the CVT screen with its fluid at 115 C (2 s), the roughness on a misfire. Lamps and the watchdog (RPM, coolant, CVT fluid) on the strip, never a card: the regular round carries the cards.",
+ "_doc": "RACE round for the 2010 Legacy BM 2.0 CVT - in the driver's sight beside the regular round. Home: the RPM tach (to 7000, amber 6200, OVER-REV 6500). Swipe: the race dash, power, temperatures, the roughness, the CVT, coolant, G-meter, timers, attitude, diagnostics. It comes up by itself only for the road and the driving (the regular round has the car's own faults): the G-meter on sharp G (braking -0.7 g, accelerating 0.5 g, cornering 0.7 g either way), the timers at a launch (standing at 2500 rpm), the attitude indicator on a steep road (12 %, held 3 s), the CVT screen in the manual gate. Lamps and the watchdog on the strip, never a card.",
  "version": 7,
  "global": {
   "smoothing_alpha": 0.5,
@@ -319,53 +319,25 @@
     }
    ],
    "dial_face": false,
-   "texture": "gt",
-   "match": "any",
-   "hold_ms": 500,
-   "max_s": 20,
-   "show_when": [
-    {
-     "metric_id": "0x202D",
-     "op": ">=",
-     "value": 10
-    },
-    {
-     "metric_id": "0x202E",
-     "op": ">=",
-     "value": 10
-    },
-    {
-     "metric_id": "0x202F",
-     "op": ">=",
-     "value": 10
-    },
-    {
-     "metric_id": "0x2030",
-     "op": ">=",
-     "value": 10
-    }
-   ],
-   "back_after_s": 10
+   "texture": "gt"
   },
   {
    "id": "cvt",
    "type": "cvt",
    "label": "CVT",
-   "hold_ms": 2000,
-   "max_s": 15,
+   "hold_ms": 300,
    "show_when": [
     {
-     "metric_id": "0x1011",
-     "op": ">=",
-     "value": 115
+     "gear": "M"
     }
    ],
-   "back_after_s": 8,
+   "back_after_s": 3,
    "back_now_when": [
     {
-     "metric_id": "0x1011",
-     "op": "<=",
-     "value": 105
+     "gear": "P"
+    },
+    {
+     "gear": "R"
     }
    ]
   },
@@ -401,24 +373,7 @@
      "color": "#FF2D16",
      "overlay_text": "OVERHEAT"
     }
-   },
-   "hold_ms": 800,
-   "max_s": 15,
-   "show_when": [
-    {
-     "metric_id": "0x0105",
-     "op": ">=",
-     "value": 105
-    }
-   ],
-   "back_after_s": 8,
-   "back_now_when": [
-    {
-     "metric_id": "0x0105",
-     "op": "<=",
-     "value": 98
-    }
-   ]
+   }
   },
   {
    "id": "gmeter",

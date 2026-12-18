@@ -2618,6 +2618,43 @@ SCENARIO(layout_daily) {
     run(1500);
     CHECK((int)UI._active == 0, "daily: driving off, on %zu, want the dash", UI._active);
 
+#if LCD_WIDTH == LCD_HEIGHT
+    // The regular round in the car: only the car's own faults bring a screen
+    // up - the manual gate and a steep road are the race round's.
+    car.set(METRIC_ID_SPEED, 50);
+    car.set(METRIC_ID_GEAR_MANUAL, 3);
+    car.set(METRIC_ID_GEAR_LEVER, 'M');
+    car.set(METRIC_ID_ROAD_GRADE, 15);
+    run(4000);
+    CHECK((int)UI._active == 0, "daily: M or a steep road moved the regular round to %zu", UI._active);
+    car.set(METRIC_ID_GEAR_LEVER, 'D');
+    car.set(METRIC_ID_ROAD_GRADE, 0);
+    run(500);
+
+    // The engine hot: temperatures; the CVT fluid hot: the CVT; fuel low: economy.
+    car.set(METRIC_ID_COOLANT_TEMP, 108);
+    run(1500);
+    CHECK((int)UI._active == screenId("temps"), "daily: coolant 108, on %zu, want the temperatures %d",
+          UI._active, screenId("temps"));
+    shot("daily_hot");
+    car.set(METRIC_ID_COOLANT_TEMP, 90);
+    run(800);
+    CHECK((int)UI._active == 0, "daily: cooled, on %zu", UI._active);
+    car.set(METRIC_ID_ATF_TEMP, 118);
+    run(2600);
+    CHECK((int)UI._active == cvt, "daily: CVT fluid 118, on %zu, want the CVT %d", UI._active, cvt);
+    car.set(METRIC_ID_ATF_TEMP, 90);
+    run(800);
+    CHECK((int)UI._active == 0, "daily: CVT cooled, on %zu", UI._active);
+    car.set(METRIC_ID_FUEL_LEVEL, 8);
+    run(5600);
+    CHECK((int)UI._active == screenId("economy"), "daily: fuel 8 %%, on %zu, want economy %d", UI._active,
+          screenId("economy"));
+    run(10000);
+    CHECK((int)UI._active == 0, "daily: fuel low 15 s, on %zu, want the dash back", UI._active);
+    car.set(METRIC_ID_FUEL_LEVEL, 50);
+    run(14000);                                            // the cards those raised time out
+#else
     // The manual gate: the CVT screen while it is used, back 3 s after.
     car.set(METRIC_ID_SPEED, 50);
     car.set(METRIC_ID_GEAR_MANUAL, 3);
@@ -2640,6 +2677,8 @@ SCENARIO(layout_daily) {
     car.set(METRIC_ID_ROAD_GRADE, 2);
     run(5800);
     CHECK((int)UI._active == 0, "daily: back on the level, on %zu, want the dash", UI._active);
+
+#endif
 
     // A misfire on cylinder 1 (this engine's roughness reads 0): its screen.
     car.set(METRIC_ID_SSM_ROUGH_C1, 22);
@@ -2721,27 +2760,21 @@ SCENARIO(layout_race) {
     run(5800);
     CHECK((int)UI._active == 0, "race: level again, on %zu", UI._active);
 
+    car.set(METRIC_ID_GEAR_MANUAL, 4);                     // the manual gate: the CVT
+    car.set(METRIC_ID_GEAR_LEVER, 'M');
+    run(800);
+    CHECK((int)UI._active == screenOf("cvt"), "race: in M, on %zu, want the CVT", UI._active);
+    car.set(METRIC_ID_GEAR_LEVER, 'D');
+    run(3800);
+    CHECK((int)UI._active == 0, "race: back in D, on %zu", UI._active);
+
+    // The car's own faults are the regular round's: lamps here, the tach stays.
     car.set(METRIC_ID_COOLANT_TEMP, 108);
-    run(3000);
-    CHECK((int)UI._active == screenOf("arc_gauge") && lampOn("coolant_hot") && !alertShown(),
-          "race: hot, on %zu, card %d", UI._active, alertShown());
-    car.set(METRIC_ID_COOLANT_TEMP, 95);
-    run(800);
-    CHECK((int)UI._active == 0, "race: cooled, on %zu", UI._active);
-
     car.set(METRIC_ID_ATF_TEMP, 118);
-    run(2600);
-    CHECK((int)UI._active == screenOf("cvt") && !alertShown(), "race: CVT fluid 118, on %zu", UI._active);
-    car.set(METRIC_ID_ATF_TEMP, 100);
-    run(800);
-    CHECK((int)UI._active == 0, "race: CVT cooled, on %zu", UI._active);
-
     car.set(METRIC_ID_SSM_ROUGH_C1, 18);
-    run(900);
-    CHECK((int)UI._active == screenId("rough"), "race: misfire, on %zu", UI._active);
-    car.set(METRIC_ID_SSM_ROUGH_C1, 0);
-    run(10600);
-    CHECK((int)UI._active == 0, "race: misfire gone, on %zu", UI._active);
+    run(3000);
+    CHECK((int)UI._active == 0 && lampOn("coolant_hot") && !alertShown(), "race: a fault moved it to %zu, card %d",
+          UI._active, alertShown());
     for (auto &l : host::logs) CHECK(l[0] != 'E', "race: error logged: %s", l.c_str());
 }
 #else

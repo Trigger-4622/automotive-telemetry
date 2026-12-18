@@ -1,5 +1,5 @@
 {
- "_doc": "DAILY (round) for the 2010 Legacy BM 2.0 CVT - only what its master publishes. Swipe: the dash, fuel economy (this km and the last, the cluster's own figures, flow and level), the CVT, temperatures (coolant, CVT fluid, outside, battery), the trip (odometer, oil change due, torque), attitude, G-meter, diagnostics (the timers are on the race layout). By themselves: the CVT screen in the manual gate (held 300 ms, back 3 s after) or with its fluid at 115 C; the attitude indicator on a steep road (12 %, held 3 s, at most 15 s); the cylinders' roughness on a misfire (not in the swipe order); in R the car with its path (back 5 s after, at once in P or above 10 km/h); in P or with a door, boot or bonnet open the car from above (at most 8 s). Lamps: ICE RISK at 3 C outside, CVT HOT, knock on the fine knock correction.",
+ "_doc": "REGULAR round for the 2010 Legacy BM 2.0 CVT - in the driver's sight beside the race round. Home: the dash. Swipe: economy, the CVT, temperatures, the trip, attitude, G-meter, diagnostics. It comes up by itself only for the car itself (the race round has the road and the driving): temperatures with the coolant at 105 C, the CVT screen with its fluid at 115 C (2 s), the cylinders' roughness on a misfire, economy with the fuel at 10 % (once, 10 s), the car with its path in R, the car from above in P or with a door open. Cards: the lamps (low fuel, charging, check engine, belt, doors...), ICE RISK, CVT HOT, the watchdog's coolant and CVT fluid.",
  "version": 7,
  "global": {
   "smoothing_alpha": 0.35,
@@ -162,31 +162,37 @@
     }
    ],
    "dial_face": false,
-   "texture": "gt"
+   "texture": "gt",
+   "hold_ms": 5000,
+   "max_s": 10,
+   "show_when": [
+    {
+     "metric_id": "0x012F",
+     "op": "<=",
+     "value": 10
+    }
+   ],
+   "back_after_s": 3
   },
   {
    "id": "cvt",
    "type": "cvt",
    "label": "CVT",
-   "match": "any",
-   "hold_ms": 300,
+   "hold_ms": 2000,
+   "max_s": 15,
    "show_when": [
-    {
-     "gear": "M"
-    },
     {
      "metric_id": "0x1011",
      "op": ">=",
      "value": 115
     }
    ],
-   "back_after_s": 3,
+   "back_after_s": 8,
    "back_now_when": [
     {
-     "gear": "P"
-    },
-    {
-     "gear": "R"
+     "metric_id": "0x1011",
+     "op": "<=",
+     "value": 105
     }
    ]
   },
@@ -269,7 +275,25 @@
     }
    ],
    "dial_face": false,
-   "texture": "gt"
+   "texture": "gt",
+   "hold_ms": 800,
+   "max_s": 15,
+   "back_after_s": 8,
+   "back_now_when": [
+    {
+     "metric_id": "0x0105",
+     "op": "<=",
+     "value": 98
+    }
+   ],
+   "match": "any",
+   "show_when": [
+    {
+     "metric_id": "0x0105",
+     "op": ">=",
+     "value": 105
+    }
+   ]
   },
   {
    "id": "trip",
@@ -320,23 +344,7 @@
    "id": "horizon",
    "type": "horizon",
    "label": "ATTITUDE",
-   "range": 20,
-   "match": "any",
-   "hold_ms": 3000,
-   "max_s": 15,
-   "show_when": [
-    {
-     "metric_id": "0x1023",
-     "op": ">=",
-     "value": 12
-    },
-    {
-     "metric_id": "0x1023",
-     "op": "<=",
-     "value": -12
-    }
-   ],
-   "back_after_s": 5
+   "range": 20
   },
   {
    "id": "gmeter",
