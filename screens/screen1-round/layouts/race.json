@@ -1,5 +1,5 @@
 {
- "_doc": "RACE round - one of three displays in the 2010 Legacy BM 2.0 CVT (with the regular round and the race rectangle, which carries speed, RPM, the shift lights, the gear and the lamp strip). G and engine health: the G-meter at home; power (torque, power, throttle, brake), engine (knock, timing, lambda, IAT), the cylinders' roughness, the CVT, coolant, timers, diagnostics. By itself: the timers at a launch (standing at 2500 rpm), the coolant gauge at 105 C, the CVT screen with its fluid at 115 C (held 2 s), the roughness on a misfire (any cylinder at 10 for 0.5 s), the engine figures on knock (-2.5 deg, at most 10 s), the steering wheel in R. No lamp strip, no cards, no watchdog: the rectangle and the regular round carry those. Its AP: Telemetry-Gauge-Race (the regular round keeps its own).",
+ "_doc": "RACE round for the 2010 Legacy BM 2.0 CVT - in the driver's sight beside the regular round. Home: the RPM tach (to 7000, amber 6200, OVER-REV 6500). Swipe: the race dash (speed, gear, shift light 5000-6200), power, temperatures, the cylinders' roughness, the CVT, coolant, G-meter, timers, attitude, diagnostics. By itself: the G-meter on sharp G (braking -0.7 g, accelerating 0.5 g, cornering 0.7 g either way; back 4 s after), the timers at a launch (standing at 2500 rpm), the attitude indicator on a steep road (12 %, held 3 s), coolant at 105 C, the CVT screen with its fluid at 115 C (2 s), the roughness on a misfire. Lamps and the watchdog (RPM, coolant, CVT fluid) on the strip, never a card: the regular round carries the cards.",
  "version": 7,
  "global": {
   "smoothing_alpha": 0.5,
@@ -20,10 +20,88 @@
  },
  "screens": [
   {
-   "id": "gmeter",
-   "type": "gmeter",
-   "label": "G",
-   "max_g": 1.0
+   "id": "rpm",
+   "type": "meter_gauge",
+   "dial_face": false,
+   "texture": "gt_dial",
+   "metric_id": "0x010C",
+   "label": "RPM",
+   "units": "rpm",
+   "decimals": 0,
+   "min": 0,
+   "max": 7000,
+   "major_tick_every": 1000,
+   "tick_label_div": 1000,
+   "value_font": 40,
+   "arc": {
+    "start_angle": 135,
+    "end_angle": 45,
+    "color": "#FF2D16"
+   },
+   "thresholds": {
+    "warning": {
+     "value": 6200,
+     "hysteresis": 150,
+     "color": "#FF9E00"
+    },
+    "critical": {
+     "value": 6500,
+     "hysteresis": 150,
+     "color": "#FF2D16",
+     "overlay_text": "OVER-REV"
+    }
+   }
+  },
+  {
+   "id": "dash",
+   "type": "dash",
+   "label": "RACE",
+   "tach": {
+    "metric_id": "0x010C",
+    "label": "RPM",
+    "max": 7000,
+    "redline": 6500
+   },
+   "speed": {
+    "metric_id": "0x010D",
+    "units": "km/h",
+    "max": 260
+   },
+   "gear": {
+    "metric_id": "0x1005"
+   },
+   "fuel": {
+    "metric_id": "0x012F",
+    "units": "%",
+    "thresholds": {
+     "warning": {
+      "value": 12,
+      "hysteresis": 3,
+      "direction": "below"
+     }
+    }
+   },
+   "temp": {
+    "metric_id": "0x0105",
+    "min": 40,
+    "max": 130,
+    "thresholds": {
+     "warning": {
+      "value": 105,
+      "hysteresis": 3
+     },
+     "critical": {
+      "value": 112,
+      "hysteresis": 3
+     }
+    }
+   },
+   "shift_light": {
+    "rpm": 6200,
+    "start": 5000
+   },
+   "lamps": true,
+   "ghost_lamps": false
   },
   {
    "id": "power",
@@ -55,23 +133,6 @@
      "max": 100
     },
     {
-     "metric_id": "0x1007",
-     "label": "BRAKE",
-     "units": "",
-     "decimals": 0,
-     "min": 0,
-     "max": 60
-    }
-   ],
-   "dial_face": false,
-   "texture": "gt"
-  },
-  {
-   "id": "engine",
-   "type": "quad",
-   "label": "ENGINE",
-   "cells": [
-    {
      "metric_id": "0x2002",
      "label": "KNOCK",
      "units": "°",
@@ -90,30 +151,50 @@
        "direction": "below"
       }
      }
-    },
+    }
+   ],
+   "dial_face": false,
+   "texture": "gt"
+  },
+  {
+   "id": "temps",
+   "type": "quad",
+   "label": "TEMPS",
+   "cells": [
     {
-     "metric_id": "0x010E",
-     "label": "TIMING",
-     "units": "°",
-     "decimals": 1,
-     "min": -10,
-     "max": 50
-    },
-    {
-     "metric_id": "0x2023",
-     "label": "LAMBDA",
-     "units": "",
-     "decimals": 2,
-     "min": 0.7,
-     "max": 1.3,
+     "metric_id": "0x0105",
+     "label": "COOLANT",
+     "units": "°C",
+     "decimals": 0,
+     "min": 40,
+     "max": 130,
      "thresholds": {
       "warning": {
-       "value": 1.08,
-       "hysteresis": 0.02
+       "value": 105,
+       "hysteresis": 3
       },
       "critical": {
-       "value": 1.15,
-       "hysteresis": 0.02
+       "value": 112,
+       "hysteresis": 3,
+       "overlay_text": "OVERHEAT"
+      }
+     }
+    },
+    {
+     "metric_id": "0x1011",
+     "label": "CVTF",
+     "units": "°C",
+     "decimals": 0,
+     "min": 20,
+     "max": 135,
+     "thresholds": {
+      "warning": {
+       "value": 110,
+       "hysteresis": 3
+      },
+      "critical": {
+       "value": 120,
+       "hysteresis": 3
       }
      }
     },
@@ -134,20 +215,30 @@
        "hysteresis": 3
       }
      }
+    },
+    {
+     "metric_id": "0x0142",
+     "label": "BATT",
+     "units": "V",
+     "decimals": 1,
+     "min": 8,
+     "max": 16,
+     "thresholds": {
+      "warning": {
+       "value": 12.2,
+       "hysteresis": 0.2,
+       "direction": "below"
+      },
+      "critical": {
+       "value": 11.6,
+       "hysteresis": 0.2,
+       "direction": "below"
+      }
+     }
     }
    ],
    "dial_face": false,
-   "texture": "gt",
-   "hold_ms": 300,
-   "max_s": 10,
-   "show_when": [
-    {
-     "metric_id": "0x2002",
-     "op": "<=",
-     "value": -2.5
-    }
-   ],
-   "back_after_s": 6
+   "texture": "gt"
   },
   {
    "id": "rough",
@@ -330,6 +421,37 @@
    ]
   },
   {
+   "id": "gmeter",
+   "type": "gmeter",
+   "label": "G",
+   "max_g": 1.2,
+   "match": "any",
+   "hold_ms": 200,
+   "show_when": [
+    {
+     "metric_id": "0x100D",
+     "op": "<=",
+     "value": -0.7
+    },
+    {
+     "metric_id": "0x100D",
+     "op": ">=",
+     "value": 0.5
+    },
+    {
+     "metric_id": "0x100C",
+     "op": ">=",
+     "value": 0.7
+    },
+    {
+     "metric_id": "0x100C",
+     "op": "<=",
+     "value": -0.7
+    }
+   ],
+   "back_after_s": 4
+  },
+  {
    "id": "perf",
    "type": "perf",
    "label": "PERF",
@@ -362,31 +484,26 @@
    ]
   },
   {
-   "id": "wheel",
-   "type": "park",
-   "label": "STEER",
-   "view": "wheel",
-   "metric_id": "0x1006",
-   "steer_ratio": 15,
-   "wheelbase_mm": 2750,
-   "hold_ms": 300,
+   "id": "horizon",
+   "type": "horizon",
+   "label": "ATTITUDE",
+   "range": 20,
+   "match": "any",
+   "hold_ms": 3000,
+   "max_s": 15,
    "show_when": [
     {
-     "gear": "R"
-    }
-   ],
-   "back_after_s": 5,
-   "back_now_when": [
-    {
-     "gear": "P"
+     "metric_id": "0x1023",
+     "op": ">=",
+     "value": 12
     },
     {
-     "metric_id": "0x010D",
-     "op": ">",
-     "value": 10
+     "metric_id": "0x1023",
+     "op": "<=",
+     "value": -12
     }
    ],
-   "swipe": false
+   "back_after_s": 5
   },
   {
    "id": "diag",
@@ -394,9 +511,126 @@
   }
  ],
  "warnings": {
-  "enabled": false
+  "enabled": true,
+  "strip": true,
+  "strip_position": "bottom",
+  "strip_mode": "always",
+  "popups": false,
+  "lamps": {
+   "seatbelt": {
+    "popup": "off"
+   },
+   "door": {
+    "popup": "off"
+   },
+   "coolant_hot": {
+    "threshold": 105,
+    "hysteresis": 3,
+    "popup": "off"
+   },
+   "knock": {
+    "metric_id": "0x2002",
+    "threshold": -2.5,
+    "hysteresis": 0.5,
+    "popup": "off"
+   },
+   "custom_1": {
+    "enabled": true,
+    "metric_id": "0x010C",
+    "rule": "above",
+    "threshold": 6200,
+    "hysteresis": 150,
+    "engine": true,
+    "tone": "amber",
+    "icon": "warn",
+    "title": "SHIFT",
+    "units": "rpm",
+    "popup": "off"
+   },
+   "custom_2": {
+    "enabled": true,
+    "metric_id": "0x010C",
+    "rule": "above",
+    "threshold": 6500,
+    "hysteresis": 150,
+    "engine": true,
+    "tone": "red",
+    "icon": "warn",
+    "title": "OVER-REV",
+    "units": "rpm",
+    "popup": "off",
+    "critical": true
+   },
+   "custom_3": {
+    "enabled": true,
+    "metric_id": "0x1011",
+    "rule": "above",
+    "threshold": 115,
+    "hysteresis": 5,
+    "tone": "red",
+    "icon": "warn",
+    "title": "CVT HOT",
+    "detail": "EASE OFF, LET IT COOL",
+    "units": "°C",
+    "popup": "off"
+   }
+  }
  },
  "watchdog": {
-  "enabled": false
+  "enabled": true,
+  "show_popup": false,
+  "items": [
+   {
+    "metric_id": "0x010C",
+    "label": "RPM",
+    "units": "rpm",
+    "decimals": 0,
+    "warning": {
+     "value": 6200,
+     "hysteresis": 150,
+     "color": "#FF9E00"
+    },
+    "critical": {
+     "value": 6500,
+     "hysteresis": 150,
+     "color": "#FF2D16",
+     "overlay_text": "OVER-REV"
+    }
+   },
+   {
+    "metric_id": "0x0105",
+    "label": "COOLANT",
+    "units": "°C",
+    "decimals": 0,
+    "warning": {
+     "value": 105,
+     "hysteresis": 3,
+     "color": "#FF9E00"
+    },
+    "critical": {
+     "value": 112,
+     "hysteresis": 3,
+     "color": "#FF2D16",
+     "overlay_text": "OVERHEAT"
+    }
+   },
+   {
+    "metric_id": "0x1011",
+    "label": "CVTF",
+    "units": "°C",
+    "decimals": 0,
+    "warning": {
+     "value": 110,
+     "hysteresis": 3,
+     "color": "#FF9E00"
+    },
+    "critical": {
+     "value": 120,
+     "hysteresis": 3,
+     "color": "#FF2D16",
+     "overlay_text": "CVT HOT"
+    }
+   }
+  ]
  }
 }

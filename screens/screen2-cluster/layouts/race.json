@@ -1,5 +1,5 @@
 {
- "_doc": "RACE rectangle (480x272) - the instrument of three displays in the 2010 Legacy BM 2.0 CVT (with the race round and the regular round). The track dash (15-LED shift bar 4200-6200, RPM strip to 7000, speed, RPM, the CVT gear with M and its arrows; coolant, CVT fluid, IAT, battery left; knock, torque, throttle and brake right) never leaves by itself and is never covered by a card; the car's warning lamps ride its strip (knock on the fine knock correction, CVT HOT, OVER-REV). Swipe for powertrain, chassis (the four wheels, G, steering, brake), the roughness bars, driver inputs over 30 s, the CVT, attitude, diagnostics. The race round brings up what an event needs; the regular round says it.",
+ "_doc": "RACE rectangle (480x272) for the 2010 Legacy BM 2.0 CVT - on the centre console, out of the driver's sight: the rest of the information, to swipe through when stopped or with a passenger. The track dash (speed, RPM, gear, coolant, CVT fluid, IAT, battery, knock, torque, throttle, brake), car info (consumption this km and last, flow, fuel, odometer, oil change due, outside, battery), powertrain, chassis (the four wheels, G, steering, brake), the roughness bars, driver inputs over 30 s, the CVT, attitude, G-meter, timers, diagnostics. No screen comes up by itself and no card: the two round screens in sight carry the alerts; the lamps still light on its strip.",
  "version": 7,
  "global": {
   "smoothing_alpha": 0.5,
@@ -193,6 +193,77 @@
      "min": 0,
      "max": 60,
      "bar": true
+    }
+   ]
+  },
+  {
+   "id": "info",
+   "type": "quad",
+   "label": "CAR INFO",
+   "cells": [
+    {
+     "metric_id": "0x1024",
+     "label": "THIS KM",
+     "units": "L/100",
+     "decimals": 1,
+     "min": 0,
+     "max": 30
+    },
+    {
+     "metric_id": "0x1025",
+     "label": "LAST KM",
+     "units": "L/100",
+     "decimals": 1,
+     "min": 0,
+     "max": 30
+    },
+    {
+     "metric_id": "0x1020",
+     "label": "FLOW",
+     "units": "L/h",
+     "decimals": 1,
+     "min": 0,
+     "max": 30
+    },
+    {
+     "metric_id": "0x012F",
+     "label": "FUEL",
+     "units": "%",
+     "decimals": 0,
+     "min": 0,
+     "max": 100
+    },
+    {
+     "metric_id": "0x01A6",
+     "label": "ODOMETER",
+     "units": "km",
+     "decimals": 0,
+     "min": 0,
+     "max": 999999
+    },
+    {
+     "metric_id": "0x1F10",
+     "label": "OIL DUE",
+     "units": "km",
+     "decimals": 0,
+     "min": -1000,
+     "max": 15000
+    },
+    {
+     "metric_id": "0x0146",
+     "label": "OUTSIDE",
+     "units": "°C",
+     "decimals": 0,
+     "min": -30,
+     "max": 50
+    },
+    {
+     "metric_id": "0x0142",
+     "label": "BATT",
+     "units": "V",
+     "decimals": 1,
+     "min": 8,
+     "max": 16
     }
    ]
   },
@@ -507,6 +578,17 @@
    "type": "horizon",
    "label": "ATTITUDE",
    "range": 20
+  },
+  {
+   "id": "gmeter",
+   "type": "gmeter",
+   "label": "G-METER",
+   "max_g": 1.2
+  },
+  {
+   "id": "perf",
+   "type": "perf",
+   "label": "TIMERS"
   },
   {
    "id": "diag",

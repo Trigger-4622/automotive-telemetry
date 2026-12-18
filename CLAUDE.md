@@ -1221,27 +1221,25 @@ when it does not (`lamp_hazard_switch`).
   rules; each board's `layouts/README.md`): for this car only - no boost or
   oil temperature tiles; the knock lamp pointed at the fine knock correction
   (0x2002: the ECU does not answer the coarse 0x2001 the lamp watches by
-  default, so it never lit). The owner's car has three displays at once - a
-  round board with `daily.json` (the regular one), a second with `race.json`,
-  the rectangle with its `race.json` - and each event has one owner (the
-  table in the round board's layouts/README.md), so nothing makes all three
-  react (2026-12-18). The rectangle is the instrument: its track dash has no
-  rule and no card covers it (`"popups": false`, no watchdog); the car's lamps,
-  ENGINE HOT, CVT HOT, OVER-REV and knock ride its strip. The race round shows
-  G and engine health: the G-meter at home, no strip, no card, no watchdog
-  (`"warnings": {"enabled": false}`); by itself the timers at a launch, the
-  coolant gauge at 105, the CVT screen with its fluid at 115 (2 s), the
-  roughness on a misfire, the engine figures on knock (-2.5 deg), the steering
-  wheel in R. The regular round says things: economy at home (this km, last
-  km, fuel, outside), the only one with cards (the lamps, the watchdog's
-  coolant and CVT fluid, ICE RISK at 3 °C, CVT HOT once); by itself the CVT
-  screen in the manual gate, the attitude indicator on a 12 % road (held 3 s,
-  `max_s` 15), the car with its path in R, the car from above in P or with a
-  door open. The rectangle's `daily.json` (a rectangle on its own) keeps
-  those rules and the misfire screen. `layout_daily` and `layout_race` boot
-  each and drive every rule on both boards - on the rectangle's race layout,
-  that no event moves its dash or puts up a card (LVGL heap, round: regular
-  36.4, race 37.6 of 56 KB).
+  default, so it never lit). The owner's car has three displays at once
+(2026-12-18): the two round ones are in the driver's sight and carry every
+alert, the rectangle is on the centre console, out of sight. Regular round
+(`daily.json`): the dash at home; economy, the CVT, temperatures, the trip,
+attitude, G-meter to swipe; by themselves the CVT screen in the manual gate
+or with the CVT fluid at 115 °C, the attitude indicator on a 12 % road (held
+3 s), the roughness on a misfire (not in the swipe order), the car with its
+path in R, the car from above in P or with a door open; the only cards (the
+lamps, ICE RISK, CVT HOT, the watchdog's coolant and CVT fluid). Race round
+(`race.json`): the RPM tach at home; by themselves the G-meter on sharp G
+(-0.7 braking, 0.5 accelerating, 0.7 either way across), the timers at a
+launch, the attitude on a 12 % road, coolant at 105, the CVT with its fluid
+at 115 (2 s), the roughness on a misfire; lamps and watchdog on the strip,
+never a card. Rectangle (`race.json`): the rest of the information to swipe
+(track dash, car info, powertrain, chassis, roughness, inputs, CVT, attitude,
+G-meter, timers) - no rule, no card, lamps on its strip; its `daily.json` (a
+rectangle on its own) keeps the round daily's rules. `layout_daily` and
+`layout_race` boot each and drive every rule on both boards (LVGL heap,
+round: daily 47.6, race 45.8 of 56 KB).
 - **Backlight** (screens): `global.brightness_day` and `brightness_night`, in
   percent, held to 2-100 (never quite off: the screen is how its settings are
   reached); defaults 100 and 27 (round) / 31 (cluster), the old fixed 70 and
