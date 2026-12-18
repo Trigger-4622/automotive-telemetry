@@ -671,6 +671,39 @@ the passenger belt (bit 13) and a mirror (bit 3); the stability unit's
 bit 52) and "not in park" (0x431 bit 46) repeat signals the car already has;
 the chart's own watchlist bytes stay unmapped.
 
+The owner's second catalog of 2026-12-18 ("complete CAN catalog v2", every
+byte of the 24 broadcast IDs, from the Dec 9-17 drives) was checked against
+the Dec 2 and Dec 4 drives, the ECU's own answers in them included (config26,
+`verify_catalog.py` in the session's notes): confirmed - the pedal 0x231
+byte 2 (= byte 4; r 0.984 with PID 49), the idle bit 0x231 bit 57 (99.3 %),
+brake pressure 0x333 byte 2 (above 0 only with the brake switch on, 99.9 %;
+0 to ~50 counts, about 0.012 g a count), the neutral idle control (0x253 byte 2
+0x3D exactly when the virtual gear reads 6), the target gear leading the gear
+in use by ~60 ms, the EPB state and lamp, and the cluster's consumption over
+each kilometre - 0x706 byte 7 this km, byte 6 the last (L/100 km = 0.177 x
+byte, r 0.9998 per km against fuel integrated two ways; the catalog's 0.181 is
+2 % high; 0 is fuel cut, 254 standing). Contradicted: the G scales (the
+catalog's 0.0165 and -0.0083 x 1.236 are least-squares slopes diluted by the
+sensor's noise; the big events either side give 0.0204 and -0.0117), SSM2
+0x62's 0x80 as the radiator fan (on in 23 of 23 polls with the lever in P or
+N and never otherwise: the P/N switch, as RomRaider has it), dropping 0x065
+(it carries the fan relays and the fuel pump; only its compressor bit repeats
+0x231 bit 56), dropping 0x018 (the high byte of the 2-byte rear O2 read at
+0x18-0x19), 0x432 bit 1 and bit 11 as the EPB's (they changed 0.9 s after the
+EPB at the end of two drives - when the driver unbuckles - and not at all
+when the EPB held 72 s with the driver buckled: the driver's belt and its
+lamp, as the owner taught them), 0x333 byte 7 as "running" (0x4E through a
+whole drive with the engine running), 0x3B1 byte 4's EPS states, and 0x232
+byte 6's engine states. 0x705 byte 0 is the cluster's needle, not a %: 62.7 %
+where the ECU said 52.5; 0x706 byte 0 matches the ECU within a point on both
+days and is now the fuel level. Not verifiable here (left out of config26):
+the individual doors (no door opened in a recording), the manual gate's bytes
+(kept from the first chart - no recording has the lever in M), 0x251's flags,
+0x333 bit 39 (set for only a third of the time the car stood still), the
+front defrost bit, the "night lights" (the catalogs disagree: v2 calls 0x432
+bits 2-3 doors). This engine's cylinder roughness reads 0 (7 at most, for a
+moment), its fine knock correction pulled -6.75° once (Dec 2).
+
 Teach by doing (portal Signals tab; its analysis is the `teach-core` JS in
 `portal_page.html`, tested by `master/test_host/portal_tests.js`) finds a
 flashing turn signal from the census's per-bit flip counters (`/api/bus?e=1`,
@@ -773,6 +806,10 @@ when it does not (`lamp_hazard_switch`).
   simulator's stability unit adds sin(pitch) and sin(roll) to its G bytes
   (`sim::Vdc`; `road_attitude`). Not tried on the car: the figures on a hill
   of known slope.
+- **Power and converter slip** (master, `masterUpdateDerived()`): `POWER_KW`
+  from the engine's own torque figure (0x231: kW = Nm x rpm / 9549, negative
+  on the overrun) and `TC_SLIP` = engine speed less the CVT's turbine speed,
+  each only while both inputs are fresh (`derived_power_slip`).
 - **Drive log** (`master/src/DriveLog.*`): `log_on`, `log_hz`, `log_ids`,
   `log_max_kb` (64-8000, default 8000); `/log/NNNNN.tlg` on the logs' own
   LittleFS partition `logs` - the upper 8 MB of the 16 MB flash, which the
@@ -1150,6 +1187,15 @@ when it does not (`lamp_hazard_switch`).
   them in their corner badge ("M" when the arrows are not on the bus). The
   reverse switch still wins; a screen rule's gear reads the manual gear too
   (`gear_manual_gate`).
+- **The CVT screen** (screens, `cvt`; `cvtBuild`/`cvtUpdate` in the shared
+  DriveViews, `cvtState()` in each UIBuilder; studio type "CVT - gear, ratio
+  and converter"): the lever's letter with the step beside it (the virtual
+  1-4 in D - 6 is the neutral idle control, never a step - M1-M6 in the
+  manual gate with the shifts allowed), the mode (AUTO, MANUAL, NEUTRAL IDLE),
+  the pulley ratio on a bar from LOW (3.6) to OD (0.55), the torque converter
+  as OPEN / SLIP / LOCK with its slip (`TC_SLIP`), the CVT fluid amber from 110
+  and red from 120 °C. Labels and a bar; on the round board kept above y 182,
+  clear of a lamp strip held up. `screenRoom` 4 KB (`cvt_screen`).
 - **Screens that come up by themselves** (screens, shared `AutoScreen.*`;
   studio: "Show this screen by itself" on every screen): `show_when`, a list
   of conditions that must all hold - `{"gear":"R"}` (`"op":"!="` for "is
@@ -1170,20 +1216,26 @@ when it does not (`lamp_hazard_switch`).
   dots: only its rule brings it up; the display starts on the first screen
   of the order; one with no rule that reads stays in it, with a warning
   (`rule_only_screens`).
-- **Round-screen layouts** (`screens/screen1-round/layouts/`, uploaded with
-  the studio's "Upload to the display"): `daily.json` - the shipped screens,
-  the car from above only when parking (P: the car with its doors; R: the
-  parking screen's path view; neither in the swipe order), no network block
-  (the display keeps its own); `race.json` - the watchdog guards only RPM
-  over (6200 / 6500) and coolant over (105 / 112) and never draws its card;
-  they show on the lamp strip (custom_1 SHIFT, custom_2 OVER-REV,
-  coolant_hot at 105, strip always up) and bring their screens up (the big
-  tach, the coolant gauge); a launch (standing, over 2500 rpm) brings the
-  timers, hard braking (-0.7 g) the G-meter; boost, timing, fine knock,
-  throttle, the temperatures and AFR on quads, a boost trend; only its AP
-  name in network (Telemetry-Gauge-Race). `layout_daily` and
-  `layout_race` boot each (LVGL heap: daily 47.7, race 39.8 of 56 KB)
-  and drive its rules.
+- **The shipped layouts** (`screens/*/layouts/`, uploaded with the studio's
+  "Upload to the display"; built by one script so both boards share their
+  rules; each board's `layouts/README.md`): for this car only - no boost or
+  oil temperature tiles; the knock lamp pointed at the fine knock correction
+  (0x2002: the ECU does not answer the coarse 0x2001 the lamp watches by
+  default, so it never lit). Daily: the dash, economy (this km and the last,
+  flow, fuel), the CVT, temperatures, the trip, attitude, G-meter; by
+  themselves the CVT screen in the manual gate (stays while M is used) or with
+  the CVT fluid at 115 °C, the attitude indicator on a 12 % road (held 3 s,
+  `max_s` 15), the cylinders' roughness on a misfire (any at 10 for 0.5 s; not
+  in the swipe order), the car with its path in R, the car from above in P or
+  with a door open; ICE RISK at 3 °C, CVT HOT. Race: power (torque, power,
+  throttle, knock), temperatures, roughness, the CVT (and on the cluster
+  powertrain, chassis - the four wheels, G, steering, brake - and driver
+  inputs over 30 s); the watchdog (RPM, coolant, CVT fluid) and the lamps on
+  the strip, never a card; the big tach at 6500 rpm, coolant at 105, the CVT
+  screen with its fluid at 115 (2 s), the timers at a launch, the G-meter
+  braking, the roughness on a misfire. `layout_daily` and `layout_race` boot
+  each and drive every rule on both boards (LVGL heap, round: daily 47.6, race
+  45.8 of 56 KB; the timers are on the race layout only for that).
 - **Backlight** (screens): `global.brightness_day` and `brightness_night`, in
   percent, held to 2-100 (never quite off: the screen is how its settings are
   reached); defaults 100 and 27 (round) / 31 (cluster), the old fixed 70 and

@@ -8367,6 +8367,41 @@ static void scSsmSwitchRemoved() {
     commonChecks();
 }
 
+/* Power from the engine's own torque figure (0x231's, kW = Nm x rpm / 9549)
+ * and the torque converter's slip (engine speed less the CVT's input speed),
+ * worked out by the master for the displays; neither without fresh inputs. */
+static void scDerivedPowerSlip() {
+    storedConfig(R"({"start_delay_s":0})");
+    boot();
+    runUntil(2.0);
+    const double t0 = simrtos::nowUs() / 1e6;
+    for (double t = t0; t < t0 + 2.0; t += 0.05) {
+        publishMetric(METRIC_ID_RPM, 3000.0f, SRC_RAW);
+        publishMetric(METRIC_ID_TORQUE_NM, 150.0f, SRC_RAW);
+        publishMetric(METRIC_ID_TURBINE_RPM, 2880.0f, SRC_RAW);
+        runUntil(t);
+    }
+    check(std::fabs(shownValue(METRIC_ID_POWER_KW) - 47.1) < 0.3, "150 Nm at 3000 rpm: 47.1 kW",
+          fmt("%.2f", shownValue(METRIC_ID_POWER_KW)));
+    check(std::fabs(shownValue(METRIC_ID_TC_SLIP) - 120) < 1, "engine 3000, turbine 2880: 120 rpm of slip",
+          fmt("%.1f", shownValue(METRIC_ID_TC_SLIP)));
+    // On the overrun the engine's torque is negative, and so is its power.
+    for (double t = t0 + 2.0; t < t0 + 3.0; t += 0.05) {
+        publishMetric(METRIC_ID_RPM, 2000.0f, SRC_RAW);
+        publishMetric(METRIC_ID_TORQUE_NM, -4.0f, SRC_RAW);
+        publishMetric(METRIC_ID_TURBINE_RPM, 2000.0f, SRC_RAW);
+        runUntil(t);
+    }
+    check(shownValue(METRIC_ID_POWER_KW) < 0 && std::fabs(shownValue(METRIC_ID_TC_SLIP)) < 0.5,
+          "overrun, locked: power below 0, no slip",
+          fmt("%.2f kW, %.1f rpm", shownValue(METRIC_ID_POWER_KW), shownValue(METRIC_ID_TC_SLIP)));
+    // Torque and turbine gone: no power or slip made up from old figures.
+    runUntil(t0 + 6.0);
+    check(std::isnan(shownValue(METRIC_ID_POWER_KW)) && std::isnan(shownValue(METRIC_ID_TC_SLIP)),
+          "inputs gone: power and slip not published", fmt("%.2f / %.2f", shownValue(METRIC_ID_POWER_KW),
+                                                           shownValue(METRIC_ID_TC_SLIP)));
+}
+
 static const Scenario SCENARIOS[] = {
     {"auto", scAuto, 0}, {"silent", scSilent, 0}, {"mode_switch", scModeSwitch, 0},
     {"guard", scGuard, 0}, {"guard_off", scGuardOff, 0}, {"idle_errors", scIdleErrors, 0},
@@ -8508,6 +8543,7 @@ static const Scenario SCENARIOS[] = {
     {"can_pins_rules", scCanPinsRules, 0},
     {"road_attitude", scRoadAttitude, 0}, {"signal_na", scSignalNa, 0},
     {"learn_flag_off", scLearnFlagOff, 0}, {"ssm_switch_removed", scSsmSwitchRemoved, 0},
+    {"derived_power_slip", scDerivedPowerSlip, 0},
 };
 
 static const Scenario *s_sc = nullptr;

@@ -33,7 +33,7 @@ size_t UIBuilder::screenRoom(const char *type) {
     static const struct { const char *type; uint16_t bytes; } ROOM[] = {
         {"race_dash", 18432}, {"canvas", 18432}, {"dash", 14336}, {"cluster", 10240},
         {"bars", 10240}, {"quad", 16384}, {"chart", 9216}, {"text_list", 11264},
-        {"gmeter", 6144}, {"perf", 6144}, {"park", 7168}, {"car", 8192}, {"horizon", 3072},
+        {"gmeter", 6144}, {"perf", 6144}, {"park", 7168}, {"car", 8192}, {"horizon", 3072}, {"cvt", 4096},
         {"diag", 15360}, {"meter_gauge", 6144},
     };
     for (const auto &r : ROOM)
@@ -657,6 +657,7 @@ void UIBuilder::buildScreen(JsonObject cfg) {
     else if (!strcmp(type, "park"))        buildPark(sd, cfg);
     else if (!strcmp(type, "car"))         buildCar(sd, cfg);
     else if (!strcmp(type, "horizon"))     buildHorizon(sd, cfg);
+    else if (!strcmp(type, "cvt"))         buildCvt(sd, cfg);
     else if (!strcmp(type, "diag"))      { buildDiag(sd); _diagIndex = _screens.size() - 1; }
     else                                   buildArcGauge(sd, cfg);
 
@@ -2258,6 +2259,36 @@ void UIBuilder::buildHorizon(ScreenDef &sd, JsonObject cfg) {
     horizonBuild(_horizons.back(), sd.root, LCD_WIDTH, LCD_HEIGHT, cfg["range"] | 20.0f, title.c_str());
 }
 
+void UIBuilder::buildCvt(ScreenDef &sd, JsonObject cfg) {
+    _cvts.emplace_back();
+    sd.cvt = (int)_cvts.size() - 1;
+    const String title = screenTitle(cfg, "CVT");
+    cvtBuild(_cvts.back(), sd.root, LCD_WIDTH, LCD_HEIGHT, title.c_str());
+}
+
+CvtState UIBuilder::cvtState() {
+    CvtState s;
+    auto get = [](uint16_t id, float &out) {
+        MetricSample m;
+        if (!Telemetry.peek(id, m) || !(m.flags & METRIC_FLAG_VALID) || m.stale) return false;
+        out = m.raw;
+        return true;
+    };
+    float v;
+    if (get(METRIC_ID_CVT_MODE, v)) s.mode = (int8_t)lroundf(v);
+    s.lever = reverseEngaged() ? 'R' : (char)gearLever();
+    if (s.lever == 'M') { s.gear = (int8_t)manualGear(); s.arrows = (int8_t)shiftArrows(); }
+    if (!s.gear && get(METRIC_ID_GEAR, v)) {
+        const long g = lroundf(v);
+        if (g >= 1 && g <= 9) s.gear = (int8_t)g;
+    }
+    if (get(METRIC_ID_CVT_RATIO, v)) s.ratio = v;
+    if (get(METRIC_ID_TC_STATE, v))  s.tc = (int8_t)lroundf(v);
+    if (get(METRIC_ID_TC_SLIP, v))   s.slip = v;
+    if (get(METRIC_ID_ATF_TEMP, v))  s.atf = v;
+    return s;
+}
+
 CarState UIBuilder::carState() {
     auto flag = [](uint16_t id) -> int8_t {
         MetricSample s;
@@ -2380,6 +2411,7 @@ void UIBuilder::updateDrive(uint32_t now, float lerp) {
         const bool gOk = sampleOnce(METRIC_ID_ROAD_GRADE, lerp, g) && (g.flags & METRIC_FLAG_VALID) && !g.stale;
         horizonUpdate(_horizons[sd.horizon], p.value, pOk, r.value, rOk, g.value, gOk);
     }
+    if (sd.cvt >= 0) cvtUpdate(_cvts[sd.cvt], cvtState());
 }
 
 /* ═══════════════════════════════ runtime ═════════════════════════════════ */

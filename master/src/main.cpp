@@ -2659,7 +2659,8 @@ void masterUpdateDerived() {
         METRIC_ID_GEAR_LEVER, METRIC_ID_REVERSE, METRIC_ID_PARK, METRIC_ID_NEUTRAL, METRIC_ID_DRIVE,
         METRIC_ID_DOOR_OPEN, METRIC_ID_DOOR_FL, METRIC_ID_DOOR_FR, METRIC_ID_DOOR_RL,
         METRIC_ID_DOOR_RR, METRIC_ID_TRUNK, METRIC_ID_HOOD,
-        METRIC_ID_SSM_ODOMETER, METRIC_ID_ODOMETER
+        METRIC_ID_SSM_ODOMETER, METRIC_ID_ODOMETER,
+        METRIC_ID_TORQUE_NM, METRIC_ID_TURBINE_RPM
     };
     enum {
         K_SSM_MAP_REL, K_MAP, K_SSM_ATMOS, K_BARO,
@@ -2667,7 +2668,7 @@ void masterUpdateDerived() {
         K_RPM, K_INJ_PW1, K_BATT,
         K_LEVER, K_REV, K_PARK, K_NEUT, K_DRV,
         K_DOOR_OPEN, K_DFL, K_DFR, K_DRL, K_DRR, K_TRUNK, K_HOOD,
-        K_SSM_ODO, K_ODO, K_COUNT
+        K_SSM_ODO, K_ODO, K_TORQUE, K_TURBINE, K_COUNT
     };
     Snap sn[K_COUNT];
     const uint32_t now = millis();
@@ -2699,6 +2700,14 @@ void masterUpdateDerived() {
     const bool haveRpm = sn[K_RPM].ok && sn[K_RPM].age < FRESH;
     if (haveRpm && sn[K_INJ_PW1].ok && sn[K_INJ_PW1].age < FRESH)
         publishMetricAt(METRIC_ID_SSM_INJ_DUTY, sn[K_RPM].v * sn[K_INJ_PW1].v / 1200.0f, SRC_DERIVED, now);
+
+    // Power from the engine's own torque figure (negative on the overrun),
+    // and the torque converter's slip: engine speed less the CVT's input.
+    if (haveRpm && sn[K_TORQUE].ok && sn[K_TORQUE].age < FRESH)
+        publishMetricAt(METRIC_ID_POWER_KW,
+                        roundf(sn[K_TORQUE].v * sn[K_RPM].v / 9549.3f * 10.0f) / 10.0f, SRC_DERIVED, now);
+    if (haveRpm && sn[K_TURBINE].ok && sn[K_TURBINE].age < FRESH)
+        publishMetricAt(METRIC_ID_TC_SLIP, sn[K_RPM].v - sn[K_TURBINE].v, SRC_DERIVED, now);
 
     if (sn[K_BATT].ok && sn[K_BATT].age < 1500) {
         publishMetricAt(METRIC_ID_RAIL_12V, sn[K_BATT].v, SRC_DERIVED, now);

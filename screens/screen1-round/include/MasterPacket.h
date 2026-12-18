@@ -159,6 +159,10 @@
 #define METRIC_ID_ROAD_PITCH      0x1021  /**< Road slope (pitch)       [°]   */
 #define METRIC_ID_ROAD_ROLL       0x1022  /**< Road bank (roll)         [°]   */
 #define METRIC_ID_ROAD_GRADE      0x1023  /**< Road grade               [%]   */
+#define METRIC_ID_FUEL_ECON       0x1024  /**< Consumption, this km     [L/100km] */
+#define METRIC_ID_FUEL_ECON_LAST  0x1025  /**< Consumption, last km     [L/100km] */
+#define METRIC_ID_POWER_KW        0x1026  /**< Engine power (torque)    [kW]  */
+#define METRIC_ID_TC_SLIP         0x1027  /**< Converter slip (eng-turb)[rpm] */
 
 /* ---- Body & chassis state from the bus (0x12xx) — 0 or 1 ---------------
  * Found by the portal's "teach by doing" mode: nothing requests these, the

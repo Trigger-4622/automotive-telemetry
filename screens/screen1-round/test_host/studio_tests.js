@@ -222,7 +222,7 @@ const BUILD = {
   text_list: ['buildTextList'], bars: ['buildBars'], cluster: ['buildCluster'], chart: ['buildChart'],
   dash: ['buildDash', 'dashPart'], race_dash: ['buildRaceDash', 'dashPart'], canvas: ['buildCanvas'],
   gmeter: ['buildGMeter'], perf: ['buildPerf'], park: ['buildPark'],
-  car: ['buildCar'], horizon: ['buildHorizon'],
+  car: ['buildCar'], horizon: ['buildHorizon'], cvt: ['buildCvt'],
   diag: ['buildDiag'],
 };
 const COMMON = ['UIBuilder::buildScreen', 'UIBuilder::applyBackground', 'UIBuilder::parseCommon',

@@ -109,6 +109,12 @@ from the stability unit's accelerometers - level it once on the master's Car
 tab, *Level here*). `range` (20) is the slope at the dial's edge. Layout
 version 7 adds it once.
 
+`cvt` is the Lineartronic CVT at a glance: the lever's letter with the step
+beside it (the virtual 1-4 in D, M1-M6 in the manual gate with the shifts the
+gearbox will take), the mode, the pulley ratio on a bar from LOW to OD, the
+torque converter as OPEN / SLIP / LOCK with its slip, and the CVT fluid
+(amber from 110 °C, red from 120).
+
 **The CVT's manual gate.** With the lever in M the dash's gear box shows the
 manual gear (M1-M6, 0x1016) and, beside the digit, the shifts the gearbox will
 take (0x121A up, 0x121B down), as the car's cluster does.

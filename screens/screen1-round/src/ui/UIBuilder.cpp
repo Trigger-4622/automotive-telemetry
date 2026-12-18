@@ -28,7 +28,7 @@ size_t UIBuilder::screenRoom(const char *type) {
     // points and ticks - as the harness measures it (`screen_room`), with a
     // quarter to spare.
     static const struct { const char *type; uint16_t bytes; } ROOM[] = {
-        {"dash", 6144}, {"meter_gauge", 5632}, {"arc_gauge", 5632}, {"quad", 8192}, {"split", 8192}, {"text_list", 6656}, {"chart", 3072}, {"gmeter", 3840}, {"perf", 4352}, {"park", 4352}, {"car", 4352}, {"horizon", 3072}, {"diag", 4608},
+        {"dash", 6144}, {"meter_gauge", 5632}, {"arc_gauge", 5632}, {"quad", 8192}, {"split", 8192}, {"text_list", 6656}, {"chart", 3072}, {"gmeter", 3840}, {"perf", 4352}, {"park", 4352}, {"car", 4352}, {"horizon", 3072}, {"cvt", 4096}, {"diag", 4608},
     };
     for (const auto &r : ROOM)
         if (!strcmp(r.type, type)) return r.bytes;
@@ -334,7 +334,8 @@ void UIBuilder::buildScreen(JsonObject cfg) {
     const bool listLike = !strcmp(type, "diag") || !strcmp(type, "chart") ||
                           !strcmp(type, "dash") || !strcmp(type, "gmeter") ||
                           !strcmp(type, "perf") || !strcmp(type, "park") ||
-                          !strcmp(type, "car") || !strcmp(type, "horizon");
+                          !strcmp(type, "car") || !strcmp(type, "horizon") ||
+                          !strcmp(type, "cvt");
     if (cfg["dial_face"] | !listLike) addDialFace(sd.root);
 
     if      (!strcmp(type, "arc_gauge"))   buildArcGauge(sd, cfg);
@@ -349,6 +350,7 @@ void UIBuilder::buildScreen(JsonObject cfg) {
     else if (!strcmp(type, "park"))        buildPark(sd, cfg);
     else if (!strcmp(type, "car"))         buildCar(sd, cfg);
     else if (!strcmp(type, "horizon"))     buildHorizon(sd, cfg);
+    else if (!strcmp(type, "cvt"))         buildCvt(sd, cfg);
     else if (!strcmp(type, "diag"))      { buildDiag(sd); _diagIndex = _screens.size() - 1; }
     else                                   buildArcGauge(sd, cfg);   // fallback
 
@@ -1196,6 +1198,35 @@ void UIBuilder::buildHorizon(ScreenDef &sd, JsonObject cfg) {
     horizonBuild(_horizons.back(), sd.root, LCD_WIDTH, LCD_HEIGHT, cfg["range"] | 20.0f);
 }
 
+void UIBuilder::buildCvt(ScreenDef &sd, JsonObject) {
+    _cvts.emplace_back();
+    sd.cvt = (int)_cvts.size() - 1;
+    cvtBuild(_cvts.back(), sd.root, LCD_WIDTH, LCD_HEIGHT);
+}
+
+CvtState UIBuilder::cvtState() {
+    CvtState s;
+    auto get = [](uint16_t id, float &out) {
+        MetricSample m;
+        if (!Telemetry.peek(id, m) || !(m.flags & METRIC_FLAG_VALID) || m.stale) return false;
+        out = m.raw;
+        return true;
+    };
+    float v;
+    if (get(METRIC_ID_CVT_MODE, v)) s.mode = (int8_t)lroundf(v);
+    s.lever = reverseEngaged() ? 'R' : (char)gearLever();
+    if (s.lever == 'M') { s.gear = (int8_t)manualGear(); s.arrows = (int8_t)shiftArrows(); }
+    if (!s.gear && get(METRIC_ID_GEAR, v)) {
+        const long g = lroundf(v);
+        if (g >= 1 && g <= 9) s.gear = (int8_t)g;
+    }
+    if (get(METRIC_ID_CVT_RATIO, v)) s.ratio = v;
+    if (get(METRIC_ID_TC_STATE, v))  s.tc = (int8_t)lroundf(v);
+    if (get(METRIC_ID_TC_SLIP, v))   s.slip = v;
+    if (get(METRIC_ID_ATF_TEMP, v))  s.atf = v;
+    return s;
+}
+
 CarState UIBuilder::carState() {
     CarState s;
     auto flag = [](uint16_t id) -> int8_t {
@@ -1322,6 +1353,7 @@ void UIBuilder::updateDrive(uint32_t now, float lerp) {
         const bool gOk = sampleOnce(METRIC_ID_ROAD_GRADE, lerp, g) && (g.flags & METRIC_FLAG_VALID) && !g.stale;
         horizonUpdate(_horizons[sd.horizon], p.value, pOk, r.value, rOk, g.value, gOk);
     }
+    if (sd.cvt >= 0) cvtUpdate(_cvts[sd.cvt], cvtState());
 }
 
 /* ═══════════════════════════════ runtime ═════════════════════════════════ */

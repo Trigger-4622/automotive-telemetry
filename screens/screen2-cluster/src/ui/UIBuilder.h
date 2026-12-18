@@ -29,6 +29,9 @@
  *   "car"        — top-down Subaru BM Legacy overview (doors/boot/lights/path)
  *   "horizon"    — the road's slope and bank as an aircraft's attitude
  *                  indicator, slope % and bank read out either side
+ *   "cvt"        — the Lineartronic CVT: the gear with its step and the shifts
+ *                  allowed, the mode, the pulley ratio from LOW to OD, the
+ *                  torque converter (OPEN / SLIP / LOCK), the CVT fluid
  *   "diag"       — link, heap, 8 MB PSRAM, active theme, GPIO & touch monitor
  *
  * @{
@@ -264,6 +267,7 @@ struct ScreenDef {
     int       park     = -1;
     int       car      = -1;
     int       horizon  = -1;       /**< Index into _horizons, or -1.         */
+    int       cvt      = -1;       /**< Index into _cvts, or -1.             */
     std::vector<GaugeBinding> bindings;
 };
 
@@ -397,7 +401,10 @@ private:
     void buildPark(ScreenDef &sd, JsonObject cfg);
     void buildCar(ScreenDef &sd, JsonObject cfg);
     void buildHorizon(ScreenDef &sd, JsonObject cfg);
+    void buildCvt(ScreenDef &sd, JsonObject cfg);
     CarState carState();
+    /** @return The CVT as the gearbox reports it, for the CVT screen. */
+    CvtState cvtState();
     bool condHolds(const ScreenCond &c);
     void updateDrive(uint32_t now, float lerp);
     void dashPart(GaugeBinding &b, JsonVariant v, uint16_t id,
@@ -473,6 +480,7 @@ private:
     std::vector<ParkView>      _parks;
     std::vector<CarScreenView> _cars;
     std::vector<HorizonView>   _horizons;
+    std::vector<CvtView>       _cvts;
     AutoScreens                _auto;
     PerfTimer                  _perf;
     uint32_t  _perfStamp   = 0;

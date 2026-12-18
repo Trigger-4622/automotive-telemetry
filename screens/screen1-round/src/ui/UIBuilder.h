@@ -20,6 +20,9 @@
  *                  indicators, and the path it is about to take
  *   "horizon"    — the road's slope and bank, as an aircraft's attitude
  *                  indicator ("range": degrees of slope to the dial's edge)
+ *   "cvt"        — the Lineartronic CVT: the gear with its step and the shifts
+ *                  allowed, the mode, the pulley ratio from LOW to OD, the
+ *                  torque converter (OPEN / SLIP / LOCK), the CVT fluid
  *
  * Any screen can come up by itself on conditions of its own (show_when, on the
  * gear, the speed or any metric) - see AutoScreen.h.
@@ -222,6 +225,7 @@ struct ScreenDef {
     int       park     = -1;       /**< Index into the parking list, or -1.  */
     int       car      = -1;       /**< Index into the car-view list, or -1. */
     int       horizon  = -1;       /**< Index into the attitude list, or -1. */
+    int       cvt      = -1;       /**< Index into the CVT list, or -1.      */
     std::vector<GaugeBinding> bindings;  /**< Metrics rendered here.         */
 };
 
@@ -447,8 +451,11 @@ private:
     /** @brief The car from above (`"path"`, `"steer_ratio"`, `"wheelbase_mm"`). */
     void buildCar(ScreenDef &sd, JsonObject cfg);
     void buildHorizon(ScreenDef &sd, JsonObject cfg);
+    void buildCvt(ScreenDef &sd, JsonObject cfg);
     /** @brief What the car from above shows now: doors, lamps, gear. */
     CarState carState();
+    /** @return The CVT as the gearbox reports it, for the CVT screen. */
+    CvtState cvtState();
     /**
      * @brief Whether a screen's condition holds now (AutoScreen.h): the gear
      *        as the gear readout has it, or a metric the display has fresh.
@@ -674,6 +681,7 @@ private:
     std::vector<ParkView>   _parks;     /**< Every parking screen.           */
     std::vector<CarScreenView> _cars;   /**< Every car-from-above screen.    */
     std::vector<HorizonView>   _horizons; /**< Every attitude indicator.     */
+    std::vector<CvtView>       _cvts;     /**< Every CVT screen.              */
     AutoScreens             _auto;      /**< Screens that come up by themselves. */
     /** The performance timers: timed on this display from the master's
      *  speed, whichever screen is showing. */

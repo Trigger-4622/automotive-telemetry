@@ -513,6 +513,138 @@ void horizonUpdate(HorizonView &v, float pitchDeg, bool pitchOk, float rollDeg, 
     }
 }
 
+/* ═══════════════════════════════ the CVT ═══════════════════════════════ */
+
+/** @brief Set a label's text only when it changed (the CVT's labels). */
+static void cvtSet(lv_obj_t *l, char *last, size_t cap, const char *t) {
+    if (!l || !strcmp(last, t)) return;
+    strlcpy(last, t, cap);
+    lv_label_set_text(l, t);
+}
+
+/** @brief One of the converter's three boxes: a label with a background. */
+static lv_obj_t *cvtBox(lv_obj_t *parent, const char *txt, int x, int y, bool wide) {
+    lv_obj_t *b = label(parent, txt, uiThemeFont(wide ? 16 : 12, false), uiMuted(), LV_ALIGN_TOP_LEFT, x, y);
+    lv_obj_set_style_bg_color(b, lv_color_hex(uiPanel()), 0);
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(b, 4, 0);
+    lv_obj_set_style_pad_hor(b, wide ? 10 : 5, 0);
+    lv_obj_set_style_pad_ver(b, wide ? 4 : 2, 0);
+    return b;
+}
+
+void cvtBuild(CvtView &v, lv_obj_t *parent, int w, int h, const char *title) {
+    const bool wide = w > h * 1.4f;
+    if (wide) {
+        wideHeader(parent, (title && title[0]) ? title : "CVT");
+        // Left: the gear, its step and arrows, the mode under them.
+        v.gear   = label(parent, "--", uiThemeFont(96, true), uiText(), LV_ALIGN_TOP_LEFT, 28, 44);
+        v.step   = label(parent, "", uiThemeFont(44, true), uiAccent(), LV_ALIGN_TOP_LEFT, 112, 84);
+        v.arrows = label(parent, "", uiThemeFont(20, false), uiText(), LV_ALIGN_TOP_LEFT, 170, 78);
+        lv_obj_set_style_text_line_space(v.arrows, -2, 0);
+        v.mode   = label(parent, "CVT", uiThemeFont(18, false), uiAccent(), LV_ALIGN_TOP_LEFT, 30, 162);
+        lv_obj_set_style_text_letter_space(v.mode, 1, 0);
+        // Right: the ratio on its bar, the converter, the fluid.
+        v.ratio  = label(parent, "--", uiThemeFont(32, true), uiText(), LV_ALIGN_TOP_LEFT, 246, 40);
+        v.bar    = lv_bar_create(parent);
+        lv_obj_set_size(v.bar, 210, 12);
+        lv_obj_set_pos(v.bar, 248, 86);
+        label(parent, "LOW", uiThemeFont(12, false), uiMuted(), LV_ALIGN_TOP_LEFT, 248, 102);
+        label(parent, "OD", uiThemeFont(12, false), uiMuted(), LV_ALIGN_TOP_LEFT, 440, 102);
+        static const char *const TC[3] = {"OPEN", "SLIP", "LOCK"};
+        for (int i = 0; i < 3; i++) v.tc[i] = cvtBox(parent, TC[i], 248 + i * 72, 132, true);
+        v.atf  = label(parent, "CVTF --", uiThemeFont(24, false), uiText(), LV_ALIGN_TOP_LEFT, 248, 180);
+        v.slip = label(parent, "", uiThemeFont(16, false), uiMuted(), LV_ALIGN_TOP_LEFT, 248, 214);
+    } else {
+        // Everything above y 182: a lamp strip kept up (a race layout) sits under it.
+        v.mode   = label(parent, "CVT", uiThemeFont(14, false), uiAccent(), LV_ALIGN_TOP_MID, 0, 26);
+        lv_obj_set_style_text_letter_space(v.mode, 1, 0);
+        v.gear   = label(parent, "--", uiThemeFont(48, true), uiText(), LV_ALIGN_TOP_MID, -16, 44);
+        v.step   = label(parent, "", uiThemeFont(28, true), uiAccent(), LV_ALIGN_TOP_MID, 26, 60);
+        v.arrows = label(parent, "", uiThemeFont(14, false), uiText(), LV_ALIGN_TOP_MID, 56, 54);
+        lv_obj_set_style_text_line_space(v.arrows, -2, 0);
+        v.bar    = lv_bar_create(parent);
+        lv_obj_set_size(v.bar, 150, 10);
+        lv_obj_align(v.bar, LV_ALIGN_TOP_MID, 0, 104);
+        label(parent, "LOW", uiThemeFont(12, false), uiMuted(), LV_ALIGN_TOP_MID, -62, 118);
+        label(parent, "OD", uiThemeFont(12, false), uiMuted(), LV_ALIGN_TOP_MID, 66, 118);
+        v.ratio  = label(parent, "--", uiThemeFont(14, false), uiText(), LV_ALIGN_TOP_MID, 0, 118);
+        static const char *const TC[3] = {"OPEN", "SLIP", "LOCK"};
+        for (int i = 0; i < 3; i++) {
+            v.tc[i] = cvtBox(parent, TC[i], 0, 0, false);
+            lv_obj_align(v.tc[i], LV_ALIGN_TOP_MID, (i - 1) * 50, 140);
+        }
+        v.atf  = label(parent, "CVTF --", uiThemeFont(14, false), uiText(), LV_ALIGN_TOP_MID, -38, 164);
+        v.slip = label(parent, "", uiThemeFont(12, false), uiMuted(), LV_ALIGN_TOP_MID, 46, 166);
+    }
+    lv_bar_set_range(v.bar, 0, 1000);
+    lv_obj_set_style_bg_color(v.bar, lv_color_hex(uiPanel()), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(v.bar, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(v.bar, lv_color_hex(uiAccent()), LV_PART_INDICATOR);
+    lv_obj_set_style_radius(v.bar, 3, LV_PART_MAIN);
+    lv_obj_set_style_radius(v.bar, 3, LV_PART_INDICATOR);
+    lv_obj_clear_flag(v.bar, LV_OBJ_FLAG_CLICKABLE);
+    lv_bar_set_value(v.bar, 0, LV_ANIM_OFF);
+}
+
+void cvtUpdate(CvtView &v, const CvtState &s) {
+    if (!v.gear) return;
+    static const char *const MODES[5] = {"AUTO", "MANUAL", "NEUTRAL IDLE", "ENGINE OFF", "KEY ON"};
+    const char *mode = s.mode >= 0 && s.mode < 5 ? MODES[s.mode] : s.lever == 'M' ? "MANUAL" : "CVT";
+    cvtSet(v.mode, v.lastMode, sizeof v.lastMode, mode);
+
+    char t[24];
+    if (s.lever) { t[0] = s.lever; t[1] = '\0'; }
+    else if (s.gear) snprintf(t, sizeof t, "%d", (int)s.gear);
+    else strlcpy(t, "--", sizeof t);
+    cvtSet(v.gear, v.lastGear, sizeof v.lastGear, t);
+    // The step beside the letter: in D the CVT's virtual gear (1-4: 6 is the
+    // neutral idle control, 7 R, 8 P), in M its manual one.
+    if (s.gear >= 1 && ((s.lever == 'D' && s.gear <= 4) || (s.lever == 'M' && s.gear <= 9)))
+        snprintf(t, sizeof t, "%d", (int)s.gear);
+    else t[0] = '\0';
+    cvtSet(v.step, v.lastStep, sizeof v.lastStep, t);
+    const char *ar = "";
+    if (s.lever == 'M' && s.arrows > 0)
+        ar = s.arrows == 3 ? LV_SYMBOL_UP "\n" LV_SYMBOL_DOWN : s.arrows == 1 ? LV_SYMBOL_UP "\n " : " \n" LV_SYMBOL_DOWN;
+    cvtSet(v.arrows, v.lastArrows, sizeof v.lastArrows, ar);
+
+    if (!isnan(s.ratio) && s.ratio > 0.1f) {
+        snprintf(t, sizeof t, "%.2f : 1", (double)s.ratio);
+        float f = (CVT_RATIO_LOW - s.ratio) / (CVT_RATIO_LOW - CVT_RATIO_OD);
+        f = f < 0 ? 0 : f > 1 ? 1 : f;
+        const int16_t b = (int16_t)lroundf(f * 1000);
+        if (b != v.lastBar) { v.lastBar = b; lv_bar_set_value(v.bar, b, LV_ANIM_OFF); }
+    } else {
+        strlcpy(t, "--", sizeof t);
+        if (v.lastBar != 0) { v.lastBar = 0; lv_bar_set_value(v.bar, 0, LV_ANIM_OFF); }
+    }
+    cvtSet(v.ratio, v.lastRatio, sizeof v.lastRatio, t);
+
+    const int8_t tc = s.tc >= 0 && s.tc <= 2 ? s.tc : -1;
+    if (tc != v.lastTc) {
+        v.lastTc = tc;
+        for (int i = 0; i < 3; i++) {
+            const bool on = i == tc;
+            lv_obj_set_style_bg_color(v.tc[i], lv_color_hex(on ? uiAccent() : uiPanel()), 0);
+            lv_obj_set_style_text_color(v.tc[i], lv_color_hex(on ? uiBg() : uiMuted()), 0);
+        }
+    }
+
+    uint32_t rgb = uiText();
+    if (!isnan(s.atf)) {
+        snprintf(t, sizeof t, "CVTF %.0f\xC2\xB0" "C", (double)s.atf);
+        rgb = s.atf >= CVT_ATF_CRIT ? uiCrit() : s.atf >= CVT_ATF_WARN ? uiWarn() : uiText();
+    } else {
+        strlcpy(t, "CVTF --", sizeof t);
+    }
+    cvtSet(v.atf, v.lastAtf, sizeof v.lastAtf, t);
+    if (rgb != v.lastAtfRgb) { v.lastAtfRgb = rgb; lv_obj_set_style_text_color(v.atf, lv_color_hex(rgb), 0); }
+    if (!isnan(s.slip)) snprintf(t, sizeof t, "SLIP %.0f rpm", (double)s.slip);
+    else t[0] = '\0';
+    cvtSet(v.slip, v.lastSlip, sizeof v.lastSlip, t);
+}
+
 /* ═══════════════════════════ the car from above ══════════════════════════ */
 
 /* The Legacy BM's measures [m]: the wheelbase is the layout's. */

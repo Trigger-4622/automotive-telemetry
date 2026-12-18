@@ -53,6 +53,12 @@ Shared with the round board: `arc_gauge`, `meter_gauge`, `quad`, `text_list`,
   `range` (20) is the slope at the dial's edge; `label` its title (ATTITUDE).
   Layout version 7 adds it once, before `diag`.
 
+- **`cvt`** — the Lineartronic CVT: the gear big on the left with its step
+  (the virtual 1-4 in D, M1-M6 in the manual gate with the shifts allowed)
+  and the mode under it; on the right the pulley ratio on a bar from LOW to
+  OD, the torque converter as OPEN / SLIP / LOCK, the CVT fluid (amber from
+  110 °C, red from 120) and the converter's slip. `label` is its title.
+
 In the CVT's manual gate (the lever reading M) a gear readout shows the manual
 gear (M1-M6, 0x1016); the dash shows the shifts the gearbox will take beside
 it (0x121A up, 0x121B down) and the CVT and gear cards in their corner badge.

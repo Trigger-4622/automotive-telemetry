@@ -14,6 +14,7 @@
  */
 #pragma once
 #include <lvgl.h>
+#include <math.h>
 #include <stdint.h>
 
 #include "PerfTimer.h"
@@ -109,6 +110,48 @@ void horizonBuild(HorizonView &v, lv_obj_t *parent, int w, int h, float rangeDeg
  */
 void horizonUpdate(HorizonView &v, float pitchDeg, bool pitchOk, float rollDeg, bool rollOk,
                    float gradePct, bool gradeOk);
+
+/* ═══════════════════════════════ the CVT ═══════════════════════════════ */
+
+/** @brief What the CVT screen shows; each "unknown" while the bus has not got it. */
+struct CvtState {
+    int8_t mode = -1;     /**< CVT_MODE: 0 auto, 1 manual, 2 neutral idle, 3 off, 4 key on. */
+    char   lever = 0;     /**< P R N D M as the gear readout has it; 0 unknown.        */
+    int8_t gear = 0;      /**< The step: M1-M6 in the manual gate, 1-4 in D; 0 none.   */
+    int8_t arrows = -1;   /**< Shifts allowed in the manual gate: bit 0 up, 1 down.    */
+    float  ratio = NAN;   /**< Pulley ratio, 3.58 (low) to 0.57 (overdrive).           */
+    int8_t tc = -1;       /**< Torque converter: 0 open, 1 slipping, 2 locked.         */
+    float  slip = NAN;    /**< Converter slip, engine less turbine [rpm].              */
+    float  atf = NAN;     /**< CVT fluid [deg C].                                      */
+};
+
+/** CVT fluid colours: amber from, red from [deg C] (the TR690 runs at 70-90). */
+static constexpr float CVT_ATF_WARN = 110.0f, CVT_ATF_CRIT = 120.0f;
+/** The ratio bar's ends: the TR690's lowest and highest ratios. */
+static constexpr float CVT_RATIO_LOW = 3.6f, CVT_RATIO_OD = 0.55f;
+
+/**
+ * @brief The Lineartronic CVT at a glance: the lever's letter with the step
+ *        beside it (M1-M6 in the manual gate, the virtual 1-4 in D) and the
+ *        shifts the gearbox will take, the mode (AUTO, MANUAL, NEUTRAL IDLE),
+ *        the pulley ratio on a bar from LOW to OD, the torque converter as
+ *        OPEN / SLIP / LOCK with its slip, and the CVT fluid's temperature.
+ *        Labels and one bar: about 2.5 KB of LVGL heap on the round board.
+ */
+struct CvtView {
+    lv_obj_t *mode = nullptr, *gear = nullptr, *step = nullptr, *arrows = nullptr;
+    lv_obj_t *bar = nullptr, *ratio = nullptr, *tc[3] = {}, *atf = nullptr, *slip = nullptr;
+    char      lastMode[16] = "", lastGear[4] = "", lastStep[4] = "", lastArrows[12] = "";
+    char      lastRatio[16] = "", lastAtf[24] = "", lastSlip[24] = "";
+    int16_t   lastBar = INT16_MIN;
+    int8_t    lastTc = -2;
+    uint32_t  lastAtfRgb = 0;
+};
+
+/** @brief Build the CVT screen in @p parent (w x h px). */
+void cvtBuild(CvtView &v, lv_obj_t *parent, int w, int h, const char *title = nullptr);
+/** @brief Show @p s; unknown parts read "--" (the converter's boxes all dim). */
+void cvtUpdate(CvtView &v, const CvtState &s);
 
 /* ══════════════════════════ the car from above ══════════════════════════ */
 

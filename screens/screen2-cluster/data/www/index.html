@@ -379,21 +379,22 @@ const KNOWN = {
  '0x101D':'Fuel main sender %','0x101E':'Fuel sub sender %',
  '0x101F':'Fuel level filtered %','0x1020':'Fuel flow L/h',
  '0x1021':'Road pitch °','0x1022':'Road bank °','0x1023':'Road grade %',
- '0x1101':'Batt current A','0x1102':'Batt SOC %','0x1103':'Batt SOH %',
- '0x1104':'Batt temp °C','0x1105':'Alternator V','0x1106':'Alternator A',
- '0x1107':'Alternator load %','0x1108':'12V rail V','0x1109':'Elec load W',
- '0x110A':'Charge status','0x1201':'Left turn signal',
- '0x1202':'Right turn signal','0x1203':'High beam','0x1204':'Door open',
- '0x1205':'Handbrake','0x1206':'Seatbelt unfastened','0x1207':'Cruise active',
- '0x1208':'Reverse','0x1209':'Lever in P','0x120A':'Lever in N',
- '0x120B':'Lever in D','0x120C':'Hazard lights','0x120D':'Cruise main',
- '0x120E':'Front fog','0x120F':'Rear fog','0x1210':'Door FL',
- '0x1211':'Door FR','0x1212':'Door RL','0x1213':'Door RR',
- '0x1214':'Trunk open','0x1215':'Hood open','0x1216':'VDC off',
- '0x1217':'Passenger belt unfastened','0x1218':'TC lock-up',
- '0x1219':'Fuel cut','0x121A':'Upshift allowed','0x121B':'Downshift allowed',
- '0x121C':'Neutral idle (CVT)','0x121D':'Engine cold',
- '0x121E':'Parking brake lamp','0x121F':'Car stopped',
+ '0x1024':'Fuel econ. this km L/100km','0x1025':'Fuel econ. last km L/100km',
+ '0x1026':'Power kW','0x1027':'Converter slip rpm','0x1101':'Batt current A',
+ '0x1102':'Batt SOC %','0x1103':'Batt SOH %','0x1104':'Batt temp °C',
+ '0x1105':'Alternator V','0x1106':'Alternator A','0x1107':'Alternator load %',
+ '0x1108':'12V rail V','0x1109':'Elec load W','0x110A':'Charge status',
+ '0x1201':'Left turn signal','0x1202':'Right turn signal',
+ '0x1203':'High beam','0x1204':'Door open','0x1205':'Handbrake',
+ '0x1206':'Seatbelt unfastened','0x1207':'Cruise active','0x1208':'Reverse',
+ '0x1209':'Lever in P','0x120A':'Lever in N','0x120B':'Lever in D',
+ '0x120C':'Hazard lights','0x120D':'Cruise main','0x120E':'Front fog',
+ '0x120F':'Rear fog','0x1210':'Door FL','0x1211':'Door FR','0x1212':'Door RL',
+ '0x1213':'Door RR','0x1214':'Trunk open','0x1215':'Hood open',
+ '0x1216':'VDC off','0x1217':'Passenger belt unfastened',
+ '0x1218':'TC lock-up','0x1219':'Fuel cut','0x121A':'Upshift allowed',
+ '0x121B':'Downshift allowed','0x121C':'Neutral idle (CVT)',
+ '0x121D':'Engine cold','0x121E':'Parking brake lamp','0x121F':'Car stopped',
  '0x1220':'Front defrost','0x1F01':'Night sense','0x1F02':'Master uptime s',
  '0x1F03':'CAN frames/s','0x1F04':'CAN IDs','0x1F05':'OBD replies/s',
  '0x1F06':'SSM2 exch/s','0x1F10':'Oil change due km','0x2001':'Knock corr °',
@@ -594,6 +595,8 @@ const TYPES_ALL={
  horizon:{t:'Attitude - road slope and bank',title:B(0,1),legend:'Horizon',
   x:[['range','Slope at the dial\'s edge (°)','num',20,'min="5" max="60"']],
   hint:'An aircraft\'s attitude indicator for the road: the horizon turns with the bank and moves with the slope - uphill the sky grows - with the slope in % and degrees and the bank in degrees, saying which side is low. Both come from the master (0x1021 road pitch, 0x1022 road bank, 0x1023 slope in %): the stability unit\'s accelerometers, less what the car\'s own speeding up and cornering explain. Level it once, parked on level ground: the master\'s Car tab, <b>Level here</b>.'},
+ cvt:{t:'CVT - gear, ratio and converter',title:B(0,1),
+  hint:'The Lineartronic CVT: the lever\'s letter with the step beside it (M1-M6 in the manual gate, the virtual 1-4 in D) and the shifts the gearbox will take, the mode (AUTO, MANUAL, NEUTRAL IDLE), the pulley ratio on a bar from LOW to OD, the torque converter as OPEN / SLIP / LOCK with its slip, and the CVT fluid (amber from 110 \u00b0C, red from 120). From the master\'s CVT values (0x1016-0x101A, 0x1011, 0x1027).'},
  park:{t:'Parking - the steering wheel',title:B(0,1),legend:'Wheel',x:[['metric_id','Steering angle','metric','0x1006'],
   ['steer_max','Full lock, either way (°)','num',540,'min="90" max="1080"'],
   ['straight_deg','STRAIGHT within (°)','num',10,'min="0" max="90"'],
@@ -663,7 +666,7 @@ const TEXTURES=[['none','none'],['carbon','carbon fibre (tile)'],['mesh','mesh (
 const BG=[['texture','Texture','select','none',TEXTURES],['texture_opa','Texture strength (0-255)','num',255,'min="0" max="255"'],
   ['background_asset','Image file','asset',''],['bg_grad.from','Gradient from (top)','color','#101418'],
   ['bg_grad.to','Gradient to (bottom)','color','#05080B']];
-const bezelDefault=type=>!['diag','chart','dash','gmeter','perf','park','car','horizon'].includes(type);
+const bezelDefault=type=>!['diag','chart','dash','gmeter','perf','park','car','horizon','cvt'].includes(type);
 const BEZEL=B([['dial_face','A bezel ring round the edge','check']],[]);
 /* Keys no firmware reads any more, dropped from a layout as it is loaded:
    the cluster's touch orientation switches, which only ever moved where a
@@ -2569,6 +2572,23 @@ function draw(){
       pvCaption(x,sr.label||'',X+14,ly+1);
       pvText(x,v.toFixed(sr.decimals??0)+(sr.units?' '+sr.units:''),X+14,ly+17,'16px system-ui',PV.text,'left','top');
     });
+  }else if(s.type==='cvt'){
+    // cvtBuild, wide: the gear on the left, the ratio, converter and fluid on the right.
+    pvHeader(x,title||'CVT');
+    const th=pvTheme(),st=Math.min(4,Math.max(1,Math.round(frac*3+0.5))),ratio=3.4-2.8*frac,tc=frac<0.3?0:frac<0.6?1:2;
+    const acc=th.accent||PV.accent,txt=th.text||PV.text,mut=th.muted||PV.muted;
+    pvText(x,'D',28,44,'600 96px system-ui',txt);
+    pvText(x,String(st),112,84,'600 44px system-ui',acc);
+    pvSpaced(x,'AUTO',30,162,'600 18px system-ui',acc);
+    pvText(x,ratio.toFixed(2)+' : 1',246,40,'600 32px system-ui',txt);
+    x.fillStyle=th.panel||PV.edge;x.fillRect(248,86,210,12);
+    x.fillStyle=acc;x.fillRect(248,86,210*Math.max(0,Math.min(1,(3.6-ratio)/3.05)),12);
+    pvText(x,'LOW',248,102,'12px system-ui',mut);pvText(x,'OD',440,102,'12px system-ui',mut);
+    ['OPEN','SLIP','LOCK'].forEach((n,i)=>{const bx=248+i*72;
+      x.fillStyle=i===tc?acc:(th.panel||PV.edge);x.fillRect(bx,132,62,26);
+      pvText(x,n,bx+31,137,'600 16px system-ui',i===tc?(th.bg||'#05080B'):mut,'center');});
+    pvText(x,'CVTF 78\u00b0C',248,180,'600 24px system-ui',txt);
+    pvText(x,tc===2?'SLIP 0 rpm':'SLIP 140 rpm',248,214,'16px system-ui',mut);
   }else if(s.type==='horizon'){
     // horizonBuild, wide: the dial between two columns, slope and bank.
     pvHeader(x,title||'ATTITUDE');
