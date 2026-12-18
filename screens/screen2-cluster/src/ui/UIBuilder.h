@@ -27,6 +27,8 @@
  *   "perf"       — 0-100, 80-120, quarter-mile performance timers
  *   "park"       — steering wheel angle or top-down reversing trajectory
  *   "car"        — top-down Subaru BM Legacy overview (doors/boot/lights/path)
+ *   "horizon"    — the road's slope and bank as an aircraft's attitude
+ *                  indicator, slope % and bank read out either side
  *   "diag"       — link, heap, 8 MB PSRAM, active theme, GPIO & touch monitor
  *
  * @{
@@ -165,7 +167,7 @@ struct GaugeBinding {
     int32_t lastBarVal    = INT32_MIN;
     char    lastText[28]  = {0};
     char    lastPeakText[24] = {0};
-    char    lastSubText[8]   = {0};
+    char    lastSubText[12]  = {0};
 };
 
 /** @brief Custom-drawn segmented LED shift-light bar (1 LVGL object). */
@@ -261,6 +263,7 @@ struct ScreenDef {
     int       perf     = -1;
     int       park     = -1;
     int       car      = -1;
+    int       horizon  = -1;       /**< Index into _horizons, or -1.         */
     std::vector<GaugeBinding> bindings;
 };
 
@@ -297,6 +300,8 @@ struct DashView {
     uint32_t  ledRgb[5] = {};
     lv_obj_t *gearBox = nullptr;
     uint32_t  gearRgb = 0;
+    lv_obj_t *arrows  = nullptr;   /**< Manual gate: the shifts the gearbox will take. */
+    int8_t    arrowsShown = -2;    /**< Last drawn (shiftArrows).                      */
 
     lv_obj_t *fuelIcon = nullptr, *tempIcon = nullptr;
     uint32_t  fuelRgb = 0, tempRgb = 0;
@@ -391,6 +396,7 @@ private:
     void buildPerf(ScreenDef &sd, JsonObject cfg);
     void buildPark(ScreenDef &sd, JsonObject cfg);
     void buildCar(ScreenDef &sd, JsonObject cfg);
+    void buildHorizon(ScreenDef &sd, JsonObject cfg);
     CarState carState();
     bool condHolds(const ScreenCond &c);
     void updateDrive(uint32_t now, float lerp);
@@ -420,6 +426,13 @@ private:
     bool sampleOnce(uint16_t id, float lerp, MetricSample &s);
     bool reverseEngaged();
     int  gearLever();
+    /** @return The gear in the CVT's manual gate (M1-M6, METRIC_ID_GEAR_MANUAL)
+     *          while the bus has a fresh one; 0 otherwise. */
+    int  manualGear();
+    /** @return The shifts the gearbox will take now (METRIC_ID_SHIFT_UP_OK
+     *          bit 0, METRIC_ID_SHIFT_DOWN_OK bit 1), or -1 when neither is
+     *          on the bus. The car's cluster shows them in the manual gate. */
+    int  shiftArrows();
     static void formatBinding(const GaugeBinding &b, float v, char *out,
                               size_t n);
 
@@ -459,6 +472,7 @@ private:
     std::vector<PerfView>      _perfViews;
     std::vector<ParkView>      _parks;
     std::vector<CarScreenView> _cars;
+    std::vector<HorizonView>   _horizons;
     AutoScreens                _auto;
     PerfTimer                  _perf;
     uint32_t  _perfStamp   = 0;
@@ -470,6 +484,8 @@ private:
         MetricSample s;
     };
     std::vector<TickSample> _tickCache;
+    int8_t _tickManual = 0;    /**< manualGear() in the M gate, this tick.  */
+    int8_t _tickArrows = -1;   /**< shiftArrows() in the M gate, this tick. */
     bool       _watchEnabled = true;
     bool       _watchPopups  = true;
     bool       _alertAsBar   = true;

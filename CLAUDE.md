@@ -298,6 +298,18 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   killed fields whose own value had not moved yet (after Forget, engine
   speed's 0x231 for not following the throttle; `portal_actions`,
   `clock_wrap`).
+- **A signal's "not known" values, a value the learner leaves alone**
+  (`signal_na`, `learn_flag_off`, `ssm_switch_removed`): a signal's `"na"` (a
+  raw value, or a list of two) is what its sender sends for "not known" - the
+  outside temperature's 254, the reverse clutch's 0 and 255 at key-off - and
+  publishes nothing (it read as -40 °C). A PID or SSM2 value with
+  `"learn": false` is still asked for and published, but the learner neither
+  looks for it on the bus nor checks a learned signal against it
+  (`Cfg.noLearnHas()`; written only when false, so older files load as
+  before): the car's MAF (PID 0x10), which no frame carries - the learner only
+  ever found look-alikes. `ssm_removed` also takes a switch byte (by its
+  address) off the SSM2 switch poll (`s_swRemoved`) as it did a value: the
+  car's 0x121 (brake and stop lamp, both broadcast; no clutch on a CVT).
 - **Listen-only is NOT silent on this chip by itself.** Espressif erratum
   (ESP32/S2/S3/C3): a listen-only TWAI controller still sends ACTIVE error
   flags, and listen-only freezes its error counters, so one started with REC 0
@@ -590,7 +602,8 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
 
 ## The car
 
-2010 Legacy B4 (fifth generation, BM), 500 kbit/s CAN on OBD pins 6/14. The ECU answers SSM2 (SYS
+2010 Legacy B4 (fifth generation, BM5: EJ204 with the TR690 Lineartronic CVT, six
+steps in the manual gate), 500 kbit/s CAN on OBD pins 6/14. The ECU answers SSM2 (SYS
 A11009, ROM 5B443C4107) and OBD-II on 0x7E0/0x7E8. About 25 broadcast IDs.
 The car's saved config (`master/test_host/fixtures/`: read back 2026-09-25
 with diag mode 2 = OBD-II only - the file the P1718 scenarios drive with - and
@@ -611,8 +624,9 @@ The bus map from the 2026-11-28 17:05 drive (9 minutes, to 48 km/h, every
 bit and byte checked against the ECU's OBD-II and SSM2 answers; the owner's
 config12): wheel speeds 0x334 four LE words × 0.05625 (FL FR RL RR, outer
 wheel faster in turns), yaw 0x331 bytes 2-3 signed × 0.27 °/s (r² 0.95 against
-the rear wheels' difference), lateral G 0x331 byte 6 signed × 0.0113 g, longitudinal
-G 0x333 byte 3 signed × −0.0083 g, gear in use 0x252 byte 1 high nibble (8 P, 7 R,
+the rear wheels' difference), lateral G 0x331 byte 6 signed, longitudinal G 0x333
+byte 3 signed (× 0.0113 and × −0.0083 g by this drive's fit; × 0.0200 and × −0.0119
+against the wheel speeds since 2026-12-18, below), gear in use 0x252 byte 1 high nibble (8 P, 7 R,
 0 N, 1-4 in D, matching turbine ÷ road speed), turbine RPM 0x253 bytes 0-1,
 lock-up 0x253 bit 38 (slip 0 when set), ATF temperature (likely) 0x253 byte 5
 (rises slowly; −40 assumed), fuel rate 0x451 bytes 0-1 × 0.00308 L/h (MAF ÷ 14.7
@@ -626,6 +640,36 @@ indicators (no bit or byte flashes at a flasher's rhythm), radiator fan 2, and
 the body computer's live data - its block 21 30 did not change once in the
 drive (doors, lights, gears); the doors, lamps and indicators are on the
 125 kbit/s body bus behind it. 0x332, 0x352 and 0x452 never changed.
+
+The owner's chart of 2026-12-18 (a spreadsheet of this car's frames with the
+CVT's; config25, built from config24) was checked against the Dec 2 and Dec 4
+recordings before anything was mapped. Confirmed: odometer 0x491 bytes 5-7 ×
+0.1 km (242,832.7 to 242,905.7 between the drives), outside temperature 0x491
+byte 0 × 0.5 − 40 (254: not known), fuel 0x705 byte 0 (damped) and 0x706 byte 0
+(filtered), the cluster's fuel flow 0x705 bytes 3-5 × 0.0006129 L/h (r 0.997 to
+0.999 against 0x451), fuel cut 0x232 bit 60 (99.6 % of samples), the torques
+12-bit, (raw − 1600) × 0.1 Nm - actual 0x231 bits 40-51, requested 0x232 bits
+0-11, indicated 0x232 bits 16-27; the CVT on 0x253: byte 2 its mode (0x31 auto,
+0x34 manual, 0x3D neutral idle control, 0x01 off, 0x11 key on - the lever's
+table reads 'M' from it), byte 3's low nibble the manual gear (9 = M6), bits 35
+and 34 the cluster's up and down shift arrows, bits 36-38 the converter (open,
+slipping, locked), byte 6 the reverse clutch's engagement ((raw − 63) / 0.37 %;
+0 and 255 at key-off); 0x252 byte 0 the pulley ratio (rpm per km/h = 0.862 ×
+byte − 0.31, r 0.9994) and byte 6's high nibble the target gear; the parking
+brake 0x4B1 byte 0 (its state) and bit 11 (its lamp); the stability unit's
+"stopped" 0x333 bit 39 and its own steering angle 0x331 bytes 0-1 (the
+sensor's 0x002 plus 5.7°: about 0 straight ahead). Calibrated against the
+wheel speeds on three drives: lateral G 0.0200 g a count, longitudinal
+−0.0119 (a real accelerometer - parked on a slope it reads up to 4 counts,
+which is what the attitude indicator uses), the yaw's 0.27 °/s within 3-11 %.
+Turned down, with the evidence: 0x451 bit 49 is the power steering switch (99 %
+of its time under 15 km/h, 79 % with the wheel past 90°), not "low speed or
+reverse"; SSM2 0x62 bit 8 is the neutral switch, not a fan (the fans are 0x65's
+relays, already read); the chart's 0x432 night lights are partial and overlap
+the passenger belt (bit 13) and a mirror (bit 3); the stability unit's
+"engine running" byte reads 0x76 with the engine running; the idle flag (0x451
+bit 52) and "not in park" (0x431 bit 46) repeat signals the car already has;
+the chart's own watchlist bytes stay unmapped.
 
 Teach by doing (portal Signals tab; its analysis is the `teach-core` JS in
 `portal_page.html`, tested by `master/test_host/portal_tests.js`) finds a
@@ -690,7 +734,7 @@ before, once confirmed. The screens flash both arrows while `METRIC_ID_HAZARD`
 is on - following each side's own bit when it flashes, in step by themselves
 when it does not (`lamp_hazard_switch`).
 
-## Codes, oil change, G-meter, drive log, raw recording, black box, body computer, timers, parking, car view, backlight
+## Codes, oil change, G-meter, attitude, drive log, raw recording, black box, body computer, timers, parking, car view, backlight
 
 - **Trouble codes** (`master/src/DiagCodes.*`): services 03/07/0A from the
   ECM (0x7E0) and TCM (0x7E1, through 0x7DF with flow control to 0x7E1 if it
@@ -713,6 +757,22 @@ when it does not (`lamp_hazard_switch`).
   speed x yaw / the steering, and a fitted scale). Until then the master
   derives longitudinal G from the speed's slope and lateral G from speed x yaw
   (`gDerive`, SRC_DERIVED: a taught field outranks it). ISO 8855 signs.
+- **Road slope and bank** (master: `attitudeDerive()` in main.cpp, called from
+  `gDerive()`; screens: `horizon`): the stability unit's accelerometers read
+  gravity's share as well, so with them taught (SRC_RAW `LON_ACCEL`,
+  `LAT_ACCEL`) the master publishes `ROAD_PITCH` = asin(the longitudinal
+  sensor's mean over 1 s less the speed's slope), `ROAD_GRADE` (its tangent,
+  in %) and `ROAD_ROLL` = asin(the lateral sensor's mean less speed x yaw) -
+  nose up and the right side low positive - smoothed over 0.8 s, and 2.5 s
+  while the car itself pulls more than 0.15 g along or 0.20 g across (a lag in
+  the speed's slope would read as a hill). Derived G gives none: it has no
+  gravity in it. A sensor mounted out of level reads as a constant slope:
+  `att_pitch0`/`att_roll0` (degrees, ±20; Settings > Advanced, kept by Safe
+  bus settings) are taken off, set by the Car tab's "Level here" (POST
+  `/api/attitude/level`, refused unless standing; `/api/codes` `att`). The
+  simulator's stability unit adds sin(pitch) and sin(roll) to its G bytes
+  (`sim::Vdc`; `road_attitude`). Not tried on the car: the figures on a hill
+  of known slope.
 - **Drive log** (`master/src/DriveLog.*`): `log_on`, `log_hz`, `log_ids`,
   `log_max_kb` (64-8000, default 8000); `/log/NNNNN.tlg` on the logs' own
   LittleFS partition `logs` - the upper 8 MB of the 16 MB flash, which the
@@ -1034,7 +1094,9 @@ when it does not (`lamp_hazard_switch`).
   display from the master's speed, on the master's clock (`TelemetryStore::
   stamped()`). Layout version 3 adds the `gmeter` and `perf` screens once,
   version 4 the `park` screen, version 5 the rules below, version 6 the `car`
-  screen (round board only).
+  screen (round board only), version 7 the `horizon` screen (`migrate_v6_layout`;
+  version 5's step now runs only below 5 - it used to put back a parking rule
+  taken off in the studio).
 - **Parking screen** (screens, `park`; `parkBuild`/`parkUpdate` in the shared
   DriveViews): the steering wheel turned as the driver has it (`metric_id`,
   default the steering angle 0x1006, ISO 8855: positive to the left), an arc
@@ -1065,6 +1127,29 @@ when it does not (`lamp_hazard_switch`).
   cluster it costs about 6 KB of LVGL heap and its layout would leave less
   than the 8 KB kept spare - the studio offers it there, and a cluster layout
   is migrated to version 6 without it (`migrate_v5_layout`).
+- **The attitude indicator** (screens, `horizon`; `horizonBuild`/`horizonUpdate`
+  and `horizonDrawCb` in the shared DriveViews; studio type "Attitude - road
+  slope and bank"): an aircraft's artificial horizon for the road - the sky
+  (`UI_SKY`) over the whole dial, the ground (`UI_GROUND`) under the horizon,
+  which turns with the bank (the right side low: anticlockwise) and drops as
+  the nose rises; the pitch ladder every 5° (tens numbered), the fixed bank
+  scale (10 20 30 45 60) with a pointer that turns, the car's symbol fixed in
+  the middle; SLOPE in % with UP/DOWN and degrees, BANK in degrees with the
+  side that is low ("--" while unknown; the dial dims). `range` (20) is the
+  slope at the dial's edge. Drawn in one draw callback into a state block
+  from `lv_mem_alloc` (the views live in a vector that moves): about 2.3 KB of
+  LVGL heap on the round board, `screenRoom` 3 KB on both. Readouts over the
+  ground on the round board, in side columns on the cluster
+  (`horizon_screen`).
+- **The CVT's manual gate** (screens; `manualGear()`, `shiftArrows()` in each
+  UIBuilder): with the lever reading 'M', a gear readout shows
+  `GEAR_MANUAL` (M1-M6) where the bus has it, else the gear in use as before;
+  the dash's gear box (round: chevrons inside it, the digit moved aside;
+  cluster: beside the hero figure) shows the shifts the gearbox will take
+  (`SHIFT_UP_OK`, `SHIFT_DOWN_OK`), and the cluster's CVT and gear cards show
+  them in their corner badge ("M" when the arrows are not on the bus). The
+  reverse switch still wins; a screen rule's gear reads the manual gear too
+  (`gear_manual_gate`).
 - **Screens that come up by themselves** (screens, shared `AutoScreen.*`;
   studio: "Show this screen by itself" on every screen): `show_when`, a list
   of conditions that must all hold - `{"gear":"R"}` (`"op":"!="` for "is
@@ -1097,7 +1182,7 @@ when it does not (`lamp_hazard_switch`).
   timers, hard braking (-0.7 g) the G-meter; boost, timing, fine knock,
   throttle, the temperatures and AFR on quads, a boost trend; only its AP
   name in network (Telemetry-Gauge-Race). `layout_daily` and
-  `layout_race` boot each (LVGL heap: daily 46.1, race 37.2 of 56 KB)
+  `layout_race` boot each (LVGL heap: daily 47.7, race 39.8 of 56 KB)
   and drive its rules.
 - **Backlight** (screens): `global.brightness_day` and `brightness_night`, in
   percent, held to 2-100 (never quite off: the screen is how its settings are

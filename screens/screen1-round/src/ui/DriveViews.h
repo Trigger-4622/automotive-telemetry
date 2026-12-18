@@ -3,8 +3,9 @@
  * @brief The driving screens: the G-meter (a friction-circle dot), the
  *        performance timers (0-100, 80-120, quarter mile), the parking
  *        screen (the steering wheel as the driver has it turned, or the car
- *        from above with its path) and the car seen from above (what is open,
- *        the lights, and the path it is about to take).
+ *        from above with its path), the car seen from above (what is open,
+ *        the lights, and the path it is about to take) and the attitude
+ *        indicator (the road's slope and bank, as an aircraft's).
  *
  * Shared by both displays (identical, scripts/check_sync.py): each lays out
  * in whatever area its UIBuilder gives it - the round board's circle, the
@@ -65,6 +66,49 @@ void perfBuild(PerfView &v, lv_obj_t *parent, int w, int h, const char *title = 
  * @param speedKnown A speed is arriving at all.
  */
 void perfUpdate(PerfView &v, const PerfTimer &p, uint32_t masterNow, bool speedKnown);
+
+/* ═══════════════════════ the attitude indicator ═══════════════════════ */
+
+/** @brief What the attitude indicator draws: on the LVGL heap, for its draw
+ *         callback (the views themselves live in vectors that may move). */
+struct HorizonDraw {
+    int16_t r = 0;               /**< The dial's radius; its centre is the object's. */
+    float   ppd = 5;             /**< Pixels a degree of pitch.                      */
+    float   pitch = 0, roll = 0; /**< Degrees: nose up +, right side low +.         */
+    bool    ok = false;          /**< Known; else drawn level and dimmed.           */
+};
+
+/**
+ * @brief The road's slope and bank, as an aircraft's attitude indicator shows
+ *        them: sky over ground, the horizon moving down the dial as the nose
+ *        goes up and turning against the bank, the pitch ladder every 5
+ *        degrees, the bank scale (10 20 30 45 60) with the pointer that turns
+ *        with the horizon, and the car as the fixed aircraft symbol in the
+ *        middle. The slope in % and the bank in degrees are read out beside it.
+ *        One custom-drawn object: a few hundred bytes of LVGL heap.
+ */
+struct HorizonView {
+    lv_obj_t    *face = nullptr;      /**< The dial (custom drawn).            */
+    HorizonDraw *draw = nullptr;      /**< Its state, on the LVGL heap.        */
+    lv_obj_t    *grade = nullptr, *bank = nullptr;  /**< The two readouts.     */
+    lv_obj_t    *gradeSub = nullptr, *bankSub = nullptr;  /**< Under them.     */
+    int16_t      lastP = INT16_MIN, lastR = INT16_MIN;
+    int8_t       lastOk = -1;
+    char         lastGrade[20] = "", lastBank[20] = "", lastGSub[24] = "", lastBSub[24] = "";
+};
+
+/**
+ * @brief Build the attitude indicator in @p parent (w x h px).
+ * @param rangeDeg Degrees of slope from the centre to the dial's edge.
+ */
+void horizonBuild(HorizonView &v, lv_obj_t *parent, int w, int h, float rangeDeg,
+                  const char *title = nullptr);
+/**
+ * @brief Move the horizon. Signs as the master sends them: pitch nose up +,
+ *        roll right side low +, grade uphill +.
+ */
+void horizonUpdate(HorizonView &v, float pitchDeg, bool pitchOk, float rollDeg, bool rollOk,
+                   float gradePct, bool gradeOk);
 
 /* ══════════════════════════ the car from above ══════════════════════════ */
 

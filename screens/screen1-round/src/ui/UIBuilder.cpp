@@ -28,7 +28,7 @@ size_t UIBuilder::screenRoom(const char *type) {
     // points and ticks - as the harness measures it (`screen_room`), with a
     // quarter to spare.
     static const struct { const char *type; uint16_t bytes; } ROOM[] = {
-        {"dash", 6144}, {"meter_gauge", 5632}, {"arc_gauge", 5632}, {"quad", 8192}, {"split", 8192}, {"text_list", 6656}, {"chart", 3072}, {"gmeter", 3840}, {"perf", 4352}, {"park", 4352}, {"car", 4352}, {"diag", 4608},
+        {"dash", 6144}, {"meter_gauge", 5632}, {"arc_gauge", 5632}, {"quad", 8192}, {"split", 8192}, {"text_list", 6656}, {"chart", 3072}, {"gmeter", 3840}, {"perf", 4352}, {"park", 4352}, {"car", 4352}, {"horizon", 3072}, {"diag", 4608},
     };
     for (const auto &r : ROOM)
         if (!strcmp(r.type, type)) return r.bytes;
@@ -150,6 +150,20 @@ static lv_obj_t *makeLabel(lv_obj_t *parent, const char *txt,
     lv_obj_set_style_text_color(l, color, 0);
     lv_obj_align(l, align, x, y);
     return l;
+}
+
+/**
+ * @brief The manual gate's shift arrows (UIBuilder::shiftArrows) as text.
+ * @param a       Bit 0 up, bit 1 down; anything else none.
+ * @param stacked Up over down (a blank keeps the other's line), else a row.
+ */
+static const char *arrowsText(int a, bool stacked) {
+    switch (a) {
+        case 3:  return stacked ? LV_SYMBOL_UP "\n" LV_SYMBOL_DOWN : LV_SYMBOL_UP LV_SYMBOL_DOWN;
+        case 1:  return stacked ? LV_SYMBOL_UP "\n " : LV_SYMBOL_UP;
+        case 2:  return stacked ? " \n" LV_SYMBOL_DOWN : LV_SYMBOL_DOWN;
+        default: return "";
+    }
 }
 
 /** @name Animation exec callbacks
@@ -320,7 +334,7 @@ void UIBuilder::buildScreen(JsonObject cfg) {
     const bool listLike = !strcmp(type, "diag") || !strcmp(type, "chart") ||
                           !strcmp(type, "dash") || !strcmp(type, "gmeter") ||
                           !strcmp(type, "perf") || !strcmp(type, "park") ||
-                          !strcmp(type, "car");
+                          !strcmp(type, "car") || !strcmp(type, "horizon");
     if (cfg["dial_face"] | !listLike) addDialFace(sd.root);
 
     if      (!strcmp(type, "arc_gauge"))   buildArcGauge(sd, cfg);
@@ -334,6 +348,7 @@ void UIBuilder::buildScreen(JsonObject cfg) {
     else if (!strcmp(type, "perf"))        buildPerf(sd);
     else if (!strcmp(type, "park"))        buildPark(sd, cfg);
     else if (!strcmp(type, "car"))         buildCar(sd, cfg);
+    else if (!strcmp(type, "horizon"))     buildHorizon(sd, cfg);
     else if (!strcmp(type, "diag"))      { buildDiag(sd); _diagIndex = _screens.size() - 1; }
     else                                   buildArcGauge(sd, cfg);   // fallback
 
@@ -1001,6 +1016,12 @@ void UIBuilder::buildDash(ScreenDef &sd, JsonObject cfg) {
         dv.gearRgb = UI_LINE;
         b.valueLabel = makeLabel(box, "--", &lv_font_montserrat_28, b.normalColor,
                                  LV_ALIGN_CENTER, 0, 1);
+        dv.gearText = b.valueLabel;
+        // The manual gate's shift arrows, up over down at the box's right
+        // edge, as the car's cluster shows them beside the gear.
+        dv.arrows = makeLabel(box, "", &lv_font_montserrat_12, lv_color_hex(UI_TEXT),
+                              LV_ALIGN_RIGHT_MID, -1, 0);
+        lv_obj_set_style_text_line_space(dv.arrows, -3, 0);
     }
     if (!partOff(cfg["lamps"])) {
         dv.ghosts = cfg["ghost_lamps"] | true;
@@ -1169,6 +1190,12 @@ void UIBuilder::buildCar(ScreenDef &sd, JsonObject cfg) {
     carScreenBuild(_cars.back(), sd.root, LCD_WIDTH, LCD_HEIGHT, g);
 }
 
+void UIBuilder::buildHorizon(ScreenDef &sd, JsonObject cfg) {
+    _horizons.emplace_back();
+    sd.horizon = (int)_horizons.size() - 1;
+    horizonBuild(_horizons.back(), sd.root, LCD_WIDTH, LCD_HEIGHT, cfg["range"] | 20.0f);
+}
+
 CarState UIBuilder::carState() {
     CarState s;
     auto flag = [](uint16_t id) -> int8_t {
@@ -1212,7 +1239,10 @@ bool UIBuilder::condHolds(const ScreenCond &c) {
         } else {
             a = (char)gearLever();
             MetricSample g;
-            if (Telemetry.peek(METRIC_ID_GEAR, g) && (g.flags & METRIC_FLAG_VALID) && !g.stale) {
+            const int m = a == 'M' ? manualGear() : 0;      // the manual gate's gear
+            if (m) {
+                b = (char)('0' + m);
+            } else if (Telemetry.peek(METRIC_ID_GEAR, g) && (g.flags & METRIC_FLAG_VALID) && !g.stale) {
                 const long n = lroundf(g.raw);
                 b = n < 0 ? 'R' : n == 0 ? 'N' : n <= 9 ? (char)('0' + n) : 0;
             }
@@ -1285,6 +1315,13 @@ void UIBuilder::updateDrive(uint32_t now, float lerp) {
         cs.angle = a.value;
         carScreenUpdate(_cars[sd.car], cs);
     }
+    if (sd.horizon >= 0) {
+        MetricSample p{}, r{}, g{};
+        const bool pOk = sampleOnce(METRIC_ID_ROAD_PITCH, lerp, p) && (p.flags & METRIC_FLAG_VALID) && !p.stale;
+        const bool rOk = sampleOnce(METRIC_ID_ROAD_ROLL, lerp, r) && (r.flags & METRIC_FLAG_VALID) && !r.stale;
+        const bool gOk = sampleOnce(METRIC_ID_ROAD_GRADE, lerp, g) && (g.flags & METRIC_FLAG_VALID) && !g.stale;
+        horizonUpdate(_horizons[sd.horizon], p.value, pOk, r.value, rOk, g.value, gOk);
+    }
 }
 
 /* ═══════════════════════════════ runtime ═════════════════════════════════ */
@@ -1319,6 +1356,8 @@ void UIBuilder::tick() {
     _tickCache.clear();
     const bool reverse = reverseEngaged();
     const int  lever   = gearLever();
+    _tickManual = lever == 'M' && !reverse ? (int8_t)manualGear() : 0;
+    _tickArrows = lever == 'M' && !reverse ? (int8_t)shiftArrows() : -1;
     for (size_t si = 0; si < _screens.size(); si++) {
         const bool visible = (si == _active);
         for (auto &b : _screens[si].bindings) {
@@ -1330,9 +1369,11 @@ void UIBuilder::tick() {
                 // Gears are whole: a glide from 2 to 4 would show 3 on the
                 // way. The reverse switch, where the bus has one, wins; then
                 // the gear lever's letter (P R N D), except in the manual
-                // gate, where the gear itself is what the driver wants.
+                // gate, where the gear itself is what the driver wants - the
+                // CVT's manual gear (M1-M6) where the bus has it.
                 shown = s.raw;
                 if (reverse) { shown = -1; usable = true; }
+                else if (_tickManual) { shown = (float)_tickManual; usable = true; }
                 else if (lever && !(lever == 'M' && usable && s.raw >= 1)) { shown = (float)lever; usable = true; }
             }
             evalAlarm(b, ok ? s.raw : 0, ok ? s.flags : 0, usable);
@@ -1395,6 +1436,25 @@ int UIBuilder::gearLever() {
         return 0;
     const long c = lroundf(r.raw);
     return c > 32 && c < 127 ? (int)c : 0;
+}
+
+int UIBuilder::manualGear() {
+    MetricSample m;
+    if (!Telemetry.peek(METRIC_ID_GEAR_MANUAL, m) || !(m.flags & METRIC_FLAG_VALID) || m.stale)
+        return 0;
+    const long g = lroundf(m.raw);
+    return g >= 1 && g <= 9 ? (int)g : 0;
+}
+
+int UIBuilder::shiftArrows() {
+    auto flag = [](uint16_t id) -> int {
+        MetricSample m;
+        if (!Telemetry.peek(id, m) || !(m.flags & METRIC_FLAG_VALID) || m.stale) return -1;
+        return m.raw >= 0.5f ? 1 : 0;
+    };
+    const int up = flag(METRIC_ID_SHIFT_UP_OK), down = flag(METRIC_ID_SHIFT_DOWN_OK);
+    if (up < 0 && down < 0) return -1;
+    return (up == 1 ? 1 : 0) | (down == 1 ? 2 : 0);
 }
 
 void UIBuilder::formatBinding(const GaugeBinding &b, float v, char *out,
@@ -2144,6 +2204,13 @@ void UIBuilder::updateDash(DashView &dv, float lerp, uint32_t now) {
         uint32_t want = UI_MUTED;
         if (_lamps.iconState(mk.icon, rgb, lit) && lit) want = rgb;
         setLamp(mk.img, *mk.cache, want);
+    }
+
+    if (dv.arrows && _tickArrows != dv.arrowsShown) {
+        // The digit moves aside for them: the box is 40 px inside.
+        dv.arrowsShown = _tickArrows;
+        lv_label_set_text(dv.arrows, arrowsText(_tickArrows, true));
+        if (dv.gearText) lv_obj_align(dv.gearText, LV_ALIGN_CENTER, _tickArrows > 0 ? -5 : 0, 1);
     }
 
     if (dv.shift) {

@@ -748,6 +748,15 @@ canvas#lgCv{width:100%;height:310px;display:block;cursor:crosshair;touch-action:
    </div>
 
    <div class="card">
+    <div class="ch"><div class="ch-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 13l18-3M8 12h8"/></svg></div>
+     <div class="ch-t"><h2>Road slope &amp; bank</h2><div class="ch-sub">the displays' attitude indicator</div></div>
+     <div class="ch-r"><button class="b s" onclick="attLevel()">Level here</button></div>
+    </div>
+    <p class="say tnum" id="atSay" style="margin:0 0 6px">–</p>
+    <p class="muted" style="margin:0;font-size:12px">From the stability unit's accelerometers less the speed's own change: standing on a slope they feel gravity. Park on ground you know is level and tap <b>Level here</b> once; the displays then read 0 there.</p>
+   </div>
+
+   <div class="card">
     <div class="ch"><div class="ch-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg></div>
      <div class="ch-t"><h2>Engine computer ID</h2><div class="ch-sub">RomRaider Calibration &amp; ROM identity</div></div>
     </div>
@@ -1198,6 +1207,9 @@ const SET_ADV=[
   ['hold_ms','A better source holds a value for','num',[0,5000],'ms'],
   ['ldr_dark','Light sensor: night below','num',[0,4095],'ADC'],
   ['ldr_light','Light sensor: day above','num',[0,4095],'ADC']]],
+ ['Road slope & bank',[
+  ['att_pitch0','Level ground reads as a slope of','num',[-20,20,0.1],'° - subtracted, so the attitude indicator shows 0 on the flat (Car tab: Level here)'],
+  ['att_roll0','…and as a bank of','num',[-20,20,0.1],'°']]],
  ['Bluetooth ELM327',[
   ['elm_rx','HC-05 TXD to GPIO','num',[1,48],'the master\'s receive pin · free GPIOs only: 1, 2, 7-18, 21, 38-42, 47, 48'],
   ['elm_tx','HC-05 RXD to GPIO','num',[1,48],'the master\'s transmit pin'],
@@ -2268,7 +2280,16 @@ function renderCodes(){
    $('#svBar').style.background=sv.odo>=due?'var(--crit)':due-sv.odo<500?'var(--warn)':'var(--acc)';
    $('#svSay').innerHTML=sv.odo>=due?`<span class="crit">Overdue by <b>${sv.odo-due} km</b></span> (due ${due} km)`:
     `<span class="ok"><b>${due-sv.odo} km</b> remaining</span> (due ${due} km · ${Math.round(pct)}% of interval)`}}
- $('#svSub').textContent=sv.odo!=null?`odometer ${sv.odo} km`:'SSM2 odometer tracker'}
+ $('#svSub').textContent=sv.odo!=null?`odometer ${sv.odo} km`:'SSM2 odometer tracker';
+ const at=d.att||{},side=(x,a,b)=>x>0?a:x<0?b:'';
+ $('#atSay').innerHTML=at.pitch==null&&at.roll==null?'<span class="muted">Not known yet - the stability unit\'s G fields (Lateral G, Longitudinal G) and the yaw rate must be mapped.</span>':
+  (at.pitch!=null?`Slope <b>${Math.abs(at.grade).toFixed(1)} %</b> ${side(at.grade,'uphill','downhill')} (${at.pitch.toFixed(1)}°)`:'')+
+  (at.roll!=null?` · bank <b>${Math.abs(at.roll).toFixed(1)}°</b> ${side(at.roll,'right side low','left side low')}`:'')+
+  (at.p0||at.r0?` <span class="muted">· level offsets ${(+at.p0).toFixed(1)}° / ${(+at.r0).toFixed(1)}°</span>`:'')}
+async function attLevel(){
+ if(!confirm('Is the car standing on level ground? What it reads here becomes the attitude indicator\'s zero.'))return;
+ try{const r=await fetch('/api/attitude/level',{method:'POST'}),j=await r.json();toast(r.ok?'Levelled':j.error||'Failed');
+  if(r.ok)await load(true);pollCodes()}catch(e){toast('Failed')}}
 async function codesClear(slot=-1){
  const ecus=(CODES&&CODES.ecus)||[],target=slot>=0?ecus[slot]:null,isSrs=target&&target.mod===5;
  const msg=slot<0?

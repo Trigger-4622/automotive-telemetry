@@ -1,6 +1,6 @@
 {
  "_doc": "RACE (480x272 CLUSTER) - landscape track layout: AiM/MoTeC race_dash with centre-converging shift LEDs, silent watchdog (show_popup false) with lamp-strip SHIFT/OVER-REV/ENGINE HOT telltales, and smart auto-screens (over-rev tach >= 6500 rpm, hot coolant arc >= 105 C capped at 15 s, launch timers, braking G-meter).",
- "version": 6,
+ "version": 7,
  "global": {
   "smoothing_alpha": 0.5,
   "lerp_speed": 0.3,
@@ -219,6 +219,7 @@
    "sample_ms": 250,
    "color": "#00E5FF"
   },
+  { "id": "horizon", "type": "horizon", "label": "ATTITUDE", "range": 20 },
   { "id": "diag", "type": "diag" }
  ],
  "warnings": {

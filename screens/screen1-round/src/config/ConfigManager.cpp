@@ -38,7 +38,7 @@ static constexpr const char *FS_PARTITION_LABEL = "spiffs";
  * (e.g. first flash without `pio run -t uploadfs`). The full annotated
  * example lives in data/layout.json. */
 static const char DEFAULT_LAYOUT[] PROGMEM = R"JSON({
-  "version": 6,
+  "version": 7,
   "global": { "smoothing_alpha": 0.35, "lerp_speed": 0.18,
               "stale_timeout_ms": 1500, "swipe_anim_ms": 250,
               "day_bg": "#101418", "night_bg": "#000000" },
@@ -62,6 +62,7 @@ static const char DEFAULT_LAYOUT[] PROGMEM = R"JSON({
       "show_when": [ { "gear": "R" } ], "back_after_s": 10,
       "back_now_when": [ { "gear": "P" }, { "metric_id": "0x010D", "op": ">", "value": 15 } ] },
     { "id": "car", "type": "car", "label": "CAR" },
+    { "id": "horizon", "type": "horizon", "label": "ATTITUDE" },
     { "id": "diag", "type": "diag" }
   ]
 })JSON";
@@ -209,23 +210,26 @@ bool ConfigManager::persistLayout() {
 
 bool ConfigManager::migrateLayout() {
     const int version = _layout["version"] | 1;
-    if (version >= 6) return false;
+    if (version >= 7) return false;
     if (version < 2) migrateToV2();
 
     // Version 3: the G-meter and the performance timers; version 4: the
     // parking screen; version 6: the car from above (on the round board -
-    // see below). Each once, before the diagnostics screen; deleted in the
-    // studio, they stay deleted.
-    bool hasG = false, hasP = false, hasPark = false, hasCar = false;
+    // see below); version 7: the attitude indicator, road slope and bank
+    // (about 2.3 KB of LVGL heap). Each once, before the diagnostics screen;
+    // deleted in the studio, they stay deleted.
+    bool hasG = false, hasP = false, hasPark = false, hasCar = false, hasHorizon = false;
     for (JsonObject s : _layout["screens"].as<JsonArray>()) {
         hasG |= !strcmp(s["type"] | "", "gmeter");
         hasP |= !strcmp(s["type"] | "", "perf");
         hasPark |= !strcmp(s["type"] | "", "park");
         hasCar |= !strcmp(s["type"] | "", "car");
+        hasHorizon |= !strcmp(s["type"] | "", "horizon");
     }
     if (version >= 3) hasG = hasP = true;          // already offered once
     if (version >= 4) hasPark = true;
-    if (!hasG || !hasP || !hasPark || !hasCar) {
+    if (version >= 6) hasCar = true;
+    if (!hasG || !hasP || !hasPark || !hasCar || !hasHorizon) {
         JsonDocument old;
         old.set(_layout["screens"]);
         JsonArray screens = _layout["screens"].to<JsonArray>();
@@ -249,6 +253,10 @@ bool ConfigManager::migrateLayout() {
                 JsonObject c = screens.add<JsonObject>();
                 c["id"] = "car"; c["type"] = "car"; c["label"] = "CAR";
             }
+            if (!hasHorizon) {                         // version 7: road slope and bank
+                JsonObject h = screens.add<JsonObject>();
+                h["id"] = "horizon"; h["type"] = "horizon"; h["label"] = "ATTITUDE";
+            }
         };
         for (JsonVariantConst v : old.as<JsonArrayConst>()) {
             if (!strcmp(v["type"] | "", "diag")) addNew();
@@ -261,7 +269,10 @@ bool ConfigManager::migrateLayout() {
     // (show_when - UIBuilder, AutoScreen.h). The parking screen's switch of
     // version 4 (auto_reverse, on unless false) becomes the rule it stood for:
     // in reverse, back 10 s after it or at once above 15 km/h.
+    // Only once: a later layout's parking screen without a rule had it
+    // taken off in the studio.
     for (JsonObject sc : _layout["screens"].as<JsonArray>()) {
+        if (version >= 5) break;
         if (strcmp(sc["type"] | "", "park")) continue;
         const bool on = sc["auto_reverse"] | true;
         sc.remove("auto_reverse");
@@ -273,7 +284,7 @@ bool ConfigManager::migrateLayout() {
         f["op"] = ">";
         f["value"] = 15;
     }
-    _layout["version"] = 6;
+    _layout["version"] = 7;
     return true;
 }
 

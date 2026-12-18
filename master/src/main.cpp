@@ -360,7 +360,8 @@ static bool metricRawPlausible(uint16_t id, float v) {
 
 static SemaphoreHandle_t s_bcastWake = nullptr;
 static inline bool isStateMetric(uint16_t id) {
-    return (id & 0xFF00) == 0x1200 || (id & 0xFF00) == 0x2100 || id == METRIC_ID_GEAR_LEVER;
+    return (id & 0xFF00) == 0x1200 || (id & 0xFF00) == 0x2100 || id == METRIC_ID_GEAR_LEVER ||
+           id == METRIC_ID_GEAR_MANUAL;
 }
 
 static void publishMetricAt(uint16_t id, float value, uint8_t source, uint32_t now) {
@@ -407,7 +408,8 @@ static void publishMetricAt(uint16_t id, float value, uint8_t source, uint32_t n
     }
     // Every requested value is a reference the learner can match the bus
     // against - that is how requests teach the master to stop requesting.
-    if (source == SRC_OBD || source == SRC_SSM) learnerOnRef(id, value);
+    // Not where the row asked to be left out ("learn": false).
+    if ((source == SRC_OBD || source == SRC_SSM) && !Cfg.noLearnHas(id)) learnerOnRef(id, value);
 }
 
 void publishMetric(uint16_t id, float value, uint8_t source) {
@@ -1218,6 +1220,8 @@ static uint16_t leverOwnMask(const RtSignal &s) {
 static float decodeSignal(const uint8_t *d, uint8_t dlc, const RtSignal &s, bool *exact = nullptr) {
     uint64_t raw = extractRaw(d, dlc, s);
     if (exact) *exact = true;
+    for (uint8_t k = 0; k < s.nNa; k++)      // "not available" (RtSignal::naRaw)
+        if (raw == s.naRaw[k]) return NAN;
     if (s.nMap) {
         if (s.ownMask) {                     // its own field alone (leverOwnMask)
             for (uint8_t k = 0; k < s.nMap; k++)
@@ -2768,6 +2772,107 @@ bool masterServiceReset(char *why, size_t cap) {
     return true;
 }
 
+/*
+ * The road's slope and bank, as an aircraft's attitude indicator shows them.
+ *
+ * The stability unit's accelerometers measure the car's acceleration plus
+ * gravity's share along each axis: standing on a hill the longitudinal one
+ * reads g * sin(slope) although nothing moves (this car's 0x333 byte 3 reads
+ * up to 4 counts parked, its two G bytes calibrated against the wheel speeds
+ * - test_host/README.md). The speed's slope, and sideways speed x yaw rate,
+ * are the acceleration alone. So
+ *     pitch = asin(longitudinal sensor - speed's slope)   nose up +
+ *     roll  = asin(lateral sensor - speed x yaw)           right side low +
+ * the sensor averaged over the very second the speed's slope is fitted over
+ * (a least-squares slope stands for the middle of its window), smoothed -
+ * more slowly while the car accelerates or turns hard, when a scale error
+ * would show as a slope - and less what the car reads on level ground
+ * (att_pitch0 / att_roll0, the portal's "Level here"). Only from a sensor, a
+ * field taught onto the G channels (SRC_RAW): gDerive's own G is the
+ * kinematic part itself. The body's dive under braking and its roll in a
+ * bend are in the reading, as an aircraft's attitude includes its own.
+ */
+static constexpr int ATT_N = 64;               /**< Sensor samples kept (~1.3 s at 50 Hz). */
+static float s_attPitchRaw = NAN, s_attRollRaw = NAN;   /**< Smoothed, before the level offsets. */
+
+static void attitudeDerive(uint32_t now, bool haveLon, double lonKin, bool haveYaw, double latKin) {
+    struct Ring { uint32_t t[ATT_N]; float v[ATT_N]; int n = 0, head = 0; uint32_t last = 0; };
+    static Ring lonR, latR;
+    static uint32_t lastMs = 0;
+    auto push = [](Ring &r, uint32_t stamp, float x) {
+        if (stamp == r.last) return;
+        r.last = stamp;
+        r.t[r.head] = stamp; r.v[r.head] = x;
+        r.head = (r.head + 1) % ATT_N;
+        if (r.n < ATT_N) r.n++;
+    };
+    auto mean = [now](const Ring &r, uint32_t windowMs, int &k) {
+        double sum = 0; k = 0;
+        for (int i = 0; i < r.n; i++) {
+            const int j = (r.head - 1 - i + ATT_N) % ATT_N;
+            if (now - r.t[j] > windowMs) break;
+            sum += r.v[j]; k++;
+        }
+        return k ? sum / k : 0.0;
+    };
+    float x; uint32_t stamp; uint8_t src;
+    if (metricRef(METRIC_ID_LON_ACCEL, x, stamp, src) && src == SRC_RAW) push(lonR, stamp, x);
+    // Sideways, the residual of each sample: speed x yaw moves with the bend.
+    if (haveYaw && metricRef(METRIC_ID_LAT_ACCEL, x, stamp, src) && src == SRC_RAW)
+        push(latR, stamp, (float)(x - latKin));
+
+    const float dt = lastMs ? (float)(now - lastMs) / 1000.0f : 0.0f;
+    lastMs = now;
+    auto smooth = [dt](float &state, double target, bool hard) {
+        const float tau = hard ? 2.5f : 0.8f;          // seconds
+        if (isnan(state) || dt <= 0 || dt > 2.0f) { state = (float)target; return; }
+        state += (float)(target - state) * std::min(1.0f, dt / tau);
+    };
+    const bool hard = std::fabs(lonKin) > 0.15 || std::fabs(latKin) > 0.20;
+    int kl = 0, kr = 0;
+    const double lonSensor = mean(lonR, 1000, kl);
+    if (haveLon && kl >= 5) {
+        const double s = std::max(-0.9, std::min(0.9, lonSensor - lonKin));
+        smooth(s_attPitchRaw, std::asin(s) * 180.0 / M_PI, hard);
+    } else if (now - lonR.last > 1500) {
+        s_attPitchRaw = NAN;
+    }
+    const double latRes = mean(latR, 1000, kr);
+    if (kr >= 5) {
+        const double s = std::max(-0.9, std::min(0.9, latRes));
+        smooth(s_attRollRaw, std::asin(s) * 180.0 / M_PI, hard);
+    } else if (now - latR.last > 1500) {
+        s_attRollRaw = NAN;
+    }
+    if (!isnan(s_attPitchRaw)) {
+        const float p = s_attPitchRaw - Cfg.attPitch0;
+        publishMetric(METRIC_ID_ROAD_PITCH, roundf(p * 10) / 10, SRC_DERIVED);
+        publishMetric(METRIC_ID_ROAD_GRADE, roundf(tanf(p * (float)M_PI / 180) * 1000) / 10, SRC_DERIVED);
+    }
+    if (!isnan(s_attRollRaw))
+        publishMetric(METRIC_ID_ROAD_ROLL, roundf((s_attRollRaw - Cfg.attRoll0) * 10) / 10, SRC_DERIVED);
+}
+
+bool masterAttitudeLevel(char *why, size_t cap) {
+    float v; uint32_t age; uint8_t src;
+    if (!metricLookup(METRIC_ID_SPEED, v, age, src) || age > 1500 || v > 0.5f) {
+        snprintf(why, cap, "the car must be standing still (and the speed known)");
+        return false;
+    }
+    const float p = s_attPitchRaw, r = s_attRollRaw;
+    if (isnan(p) && isnan(r)) {
+        snprintf(why, cap, "no slope or bank yet - the stability unit's G fields must be taught");
+        return false;
+    }
+    Cfg.lock();
+    if (!isnan(p)) Cfg.attPitch0 = constrain(p, -20.0f, 20.0f);
+    if (!isnan(r)) Cfg.attRoll0  = constrain(r, -20.0f, 20.0f);
+    Cfg.unlock();
+    Cfg.requestSave();
+    log_i("attitude: level here - pitch %.1f, roll %.1f deg read as 0 from now on", p, r);
+    return true;
+}
+
 /**
  * @brief Longitudinal and lateral G for the G-meter when the car does not
  *        broadcast them, or they are not taught yet.
@@ -2808,17 +2913,23 @@ static void gDerive() {
         st += t; sv += x; stt += t * t; stv += t * x; k++;
         oldest = ts[j];
     }
+    bool   haveLon = false;
+    double lonKin  = 0;                        // the speed's slope [g]
     if (k >= 3 && now - oldest >= 300) {
         const double den = k * stt - st * st;
         if (den > 1e-9) {
             const double kmhPerS = (k * stv - st * sv) / den;
-            publishMetric(METRIC_ID_LON_ACCEL, (float)(kmhPerS / 3.6 / 9.80665), SRC_DERIVED);
+            lonKin  = kmhPerS / 3.6 / 9.80665;
+            haveLon = true;
+            publishMetric(METRIC_ID_LON_ACCEL, (float)lonKin, SRC_DERIVED);
         }
     }
     float yaw;
-    if (metricLookup(METRIC_ID_YAW_RATE, yaw, age, src) && age < 500 && src != SRC_DERIVED)
+    const bool haveYaw = metricLookup(METRIC_ID_YAW_RATE, yaw, age, src) && age < 500 && src != SRC_DERIVED;
+    if (haveYaw)
         publishMetric(METRIC_ID_LAT_ACCEL,
                       (float)(v / 3.6 * yaw * (M_PI / 180.0) / 9.80665), SRC_DERIVED);
+    attitudeDerive(now, haveLon, lonKin, haveYaw, haveYaw ? v / 3.6 * yaw * (M_PI / 180.0) / 9.80665 : 0.0);
 }
 
 static void setupTwai(bool silent);

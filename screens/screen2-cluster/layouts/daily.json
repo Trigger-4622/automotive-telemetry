@@ -1,6 +1,6 @@
 {
  "_doc": "DAILY (480x272 CLUSTER) - AiM/MoTeC digital race dash tailored for Subaru Legacy BM 2.0 CVT (8-tile telemetry + 15-LED shift bar + horizontal RPM strip + 96px speed + CVT paddle sub-gear), plus classic dash, bars, electrical grid, load trends, G-meter and timers in the swipe order, rule-only reversing trajectory view, and rule-only vehicle overview. Powered by 8 MB Octal PSRAM.",
- "version": 6,
+ "version": 7,
  "global": {
   "smoothing_alpha": 0.35,
   "lerp_speed": 0.18,
@@ -226,6 +226,7 @@
    ],
    "swipe": false
   },
+  { "id": "horizon", "type": "horizon", "label": "ATTITUDE", "range": 20 },
   { "id": "diag", "type": "diag" }
  ],
  "warnings": {

@@ -220,6 +220,7 @@ void MasterConfig::loadDefaults() {
     learnR2 = 0.985f; learnMinN = 40; learnSteady = 0.10f; learnPhi = 0.95f; verifyN = 30;
     learnRecheckS = 30;
     learnExcl.clear();
+    attPitch0 = 0.0f; attRoll0 = 0.0f;
     obdGapMs = 8; obdTimeoutMs = 80; reqMaxHz = 0; obdAddressing = 0; obdOrder = 0; obdMulti = true;
     ssmTimeoutMs = 1000; coverMs = 2500;
     keepaliveMs = 300; sourceHoldMs = 500; ldrDark = NIGHT_LDR_DARK_ADC; ldrLight = NIGHT_LDR_LIGHT_ADC;
@@ -264,6 +265,7 @@ void MasterConfig::reseedPids() {
         p.periodMs = d.period_ms;
         pids.push_back(p);
     }
+    rebuildNoLearn();
     generation++;
     unlock();
 }
@@ -612,6 +614,8 @@ void MasterConfig::toJson(JsonDocument &doc) const {
     doc["learn_phi"]    = learnPhi;
     doc["verify_n"]     = verifyN;
     doc["learn_recheck_s"] = learnRecheckS;
+    doc["att_pitch0"] = attPitch0;
+    doc["att_roll0"]  = attRoll0;
     doc["obd_gap"]      = obdGapMs;
     doc["obd_to"]       = obdTimeoutMs;
     doc["obd_p2can"]    = obdP2CanMs;
@@ -686,6 +690,7 @@ void MasterConfig::toJson(JsonDocument &doc) const {
         o["cap_byte"] = e.capByte;
         o["cap_bit"]  = e.capBit;
         o["name"]    = copied(e.name);
+        if (!e.learn) o["learn"] = false;    // only rows kept from the learner
     }
 
     JsonArray pa = doc["pids"].to<JsonArray>();
@@ -694,6 +699,7 @@ void MasterConfig::toJson(JsonDocument &doc) const {
         o["pid"]     = p.pid;
         o["enabled"] = p.enabled;
         o["period"]  = p.periodMs;
+        if (!p.learn) o["learn"] = false;    // only rows kept from the learner
         // Read-only, for the portal: what this PID is and which channels it
         // feeds. Ignored on the way back in.
         JsonArray ms = o["metrics"].to<JsonArray>();
@@ -733,6 +739,10 @@ void MasterConfig::toJson(JsonDocument &doc) const {
                 pr.add(s.mapRaw[k]);
                 pr.add(s.mapVal[k]);
             }
+        }
+        if (s.nNa) {                     // only signals with "not available" readings
+            JsonArray na = o["na"].to<JsonArray>();
+            for (uint8_t k = 0; k < s.nNa; k++) na.add(s.naRaw[k]);
         }
     }
     const_cast<MasterConfig *>(this)->unlock();
@@ -814,6 +824,8 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
     learnPhi     = v["learn_phi"]    | learnPhi;
     verifyN      = v["verify_n"]     | verifyN;
     learnRecheckS = (uint16_t)jint(v["learn_recheck_s"], learnRecheckS, 0, 3600);
+    attPitch0 = constrain(v["att_pitch0"] | attPitch0, -20.0f, 20.0f);
+    attRoll0  = constrain(v["att_roll0"]  | attRoll0,  -20.0f, 20.0f);
     obdGapMs     = v["obd_gap"]      | obdGapMs;
     obdTimeoutMs = v["obd_to"]       | obdTimeoutMs;
     obdP2CanMs   = (uint16_t)jint(v["obd_p2can"], obdP2CanMs, 0, 2000);
@@ -1047,6 +1059,7 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
             t.capByte  = (uint8_t)jint(e["cap_byte"], 0, 0, 160);
             t.capBit   = (uint8_t)jint(e["cap_bit"], 0, 0, 8);
             strlcpy(t.name, e["name"] | "", sizeof(t.name));
+            t.learn    = e["learn"] | true;
             if (t.metricId) ssm.push_back(t);
         }
         /*
@@ -1071,6 +1084,7 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
             p.pid      = (uint8_t)jkey(e["pid"], 0xFF);
             p.enabled  = e["enabled"] | true;
             p.periodMs = (uint16_t)jint(e["period"], 100, 10, 60000);
+            p.learn    = e["learn"] | true;
             // Once each: a duplicate would be polled twice as often.
             if (p.pid && !pidFor(p.pid)) pids.push_back(p);
         }
@@ -1136,14 +1150,42 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
                     s.mapVal[s.nMap] = (int16_t)val;
                     s.nMap++;
                 }
+            // Raw readings that mean "not available": one or a list.
+            s.nNa = 0;
+            if (e["na"].is<long>()) {
+                const long r = e["na"].as<long>();
+                if (r >= 0 && r <= 0xFFFF) s.naRaw[s.nNa++] = (uint16_t)r;
+            } else if (e["na"].is<JsonArrayConst>()) {
+                for (JsonVariantConst nv : e["na"].as<JsonArrayConst>()) {
+                    if (s.nNa >= MAX_SIG_NA || !nv.is<long>()) continue;
+                    const long r = nv.as<long>();
+                    if (r >= 0 && r <= 0xFFFF) s.naRaw[s.nNa++] = (uint16_t)r;
+                }
+            }
             // No destination: nothing it could do.
             if (s.metricId && signals.size() < MAX_RT_SIGNALS)
                 signals.push_back(s);
         }
     }
+    rebuildNoLearn();
     generation++;
     unlock();
     return true;
+}
+
+void MasterConfig::rebuildNoLearn() {
+    uint16_t ids[MAX_NO_LEARN];
+    uint8_t  n = 0;
+    for (const auto &p : pids) {
+        if (p.learn) continue;
+        for (auto &d : OBD_POLL_TABLE)
+            if (d.pid == p.pid && n < MAX_NO_LEARN) ids[n++] = d.metric_id;
+    }
+    for (const auto &e : ssm)
+        if (!e.learn && n < MAX_NO_LEARN) ids[n++] = e.metricId;
+    // Entries first, count last: a reader on another task sees either list.
+    for (uint8_t i = 0; i < n; i++) noLearn[i] = ids[i];
+    nNoLearn = n;
 }
 
 const RtPid *MasterConfig::pidFor(uint8_t pid) const {

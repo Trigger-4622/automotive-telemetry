@@ -76,6 +76,8 @@ static constexpr uint8_t MAX_SIG_MAP = 8;
 
 /** @brief Most bits in one bit combination (see RtSignal::bitList). */
 static constexpr uint8_t MAX_SIG_BITS = 16;
+/** @brief Raw readings at most a signal treats as "not available" (RtSignal::naRaw). */
+static constexpr uint8_t MAX_SIG_NA = 2;
 
 /**
  * @brief One runtime-editable CAN signal definition.
@@ -127,6 +129,16 @@ struct RtSignal {
      *  worked out by the receive task when it copies the table (leverOwnMask()
      *  in main.cpp; 0 = read the whole combination). */
     uint16_t ownMask   = 0;
+    /**
+     * @name Not available
+     * Raw readings that mean "no value" rather than a value - the outside
+     * temperature's 254 before its sensor has been read, the damped fuel
+     * gauge's 0 at key-on: a frame carrying one publishes nothing, so the
+     * displays keep the last real value. Saved as "na": [raw, ...].
+     * @{ */
+    uint8_t  nNa       = 0;
+    uint16_t naRaw[MAX_SIG_NA] = {};
+    /** @} */
 
     /** @return true when the signal publishes. */
     bool publishes() const { return mode == SIG_ON || mode == SIG_VERIFIED; }
@@ -157,6 +169,8 @@ struct RtSsm {
                                       support bit known: always asked).     */
     uint8_t  capBit   = 0;       /**< 1-based bit within that byte.         */
     char     name[20] = {0};     /**< Label, for the UI only.               */
+    bool     learn    = true;    /**< The learner may look for it on the bus
+                                      (RtPid::learn).                       */
 };
 
 /** @brief Per-PID enable/period override for the compiled poll table. */
@@ -164,6 +178,10 @@ struct RtPid {
     uint8_t  pid     = 0;        /**< Service-01 PID this overrides.        */
     bool     enabled = true;     /**< Skipped entirely when false.          */
     uint16_t periodMs = 100;     /**< Poll interval.                        */
+    /** The learner may look for its value on the bus ("learn": false keeps
+     *  it out - a value no frame carries, the MAF on this car, only ever
+     *  finds look-alikes). */
+    bool     learn   = true;
 };
 
 /**
@@ -272,6 +290,8 @@ public:
      * @return Pointer into @ref pids, or nullptr when the PID has no entry.
      */
     const RtPid *pidFor(uint8_t pid) const;
+    /** @brief Rebuild @ref noLearn from the PID and SSM2 tables (lock held). */
+    void rebuildNoLearn();
 
     /** @name Table guard
      *  Recursive, so save() may be called with the lock already held.
@@ -304,7 +324,33 @@ public:
     static constexpr size_t MAX_LEARN_EXCL = 32;
     std::vector<LearnExcl> learnExcl;
     std::vector<uint32_t> ssmRemoved;           /**< Seeded SSM2 addresses
-                                                     the user deleted.     */
+                                                     the user deleted - and
+                                                     switch bytes (0x61-0x69,
+                                                     0x120-0x121) not to read. */
+    /** @name Values the learner leaves alone
+     *  The metrics of every PID and SSM2 row with "learn": false, rebuilt with
+     *  the tables (rebuildNoLearn) and read without the lock by every task
+     *  that publishes a requested value.
+     *  @{ */
+    static constexpr size_t MAX_NO_LEARN = 16;
+    volatile uint16_t noLearn[MAX_NO_LEARN] = {};
+    volatile uint8_t  nNoLearn = 0;
+    /** @return true when requests of @p metric are not references for the learner. */
+    bool noLearnHas(uint16_t metric) const {
+        const uint8_t n = nNoLearn;
+        for (uint8_t i = 0; i < n && i < MAX_NO_LEARN; i++) if (noLearn[i] == metric) return true;
+        return false;
+    }
+    /** @} */
+    /** @name The road's slope and bank (the attitude indicator)
+     *  What the master reads on level ground, subtracted from what it reads
+     *  everywhere else, so a stability unit mounted a little out of level
+     *  still shows 0 on the flat ("att_pitch0", "att_roll0"; the portal's
+     *  "Level here" sets both from where the car stands). Degrees.
+     *  @{ */
+    float    attPitch0 = 0.0f;
+    float    attRoll0  = 0.0f;
+    /** @} */
     uint16_t ssmGapMs    = 100;    /**< Minimum gap between SSM2 requests. */
     uint8_t  ssmBatchMax = 33;     /**< Addresses per request (FreeSSM: 33).*/
     bool     ssmSwitches = true;   /**< Also read the switch bytes.        */

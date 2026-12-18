@@ -151,6 +151,8 @@ static std::vector<uint8_t>  s_refused;   /**< ECU rejected this address.    */
 static uint32_t              s_tableGen = 0xFFFFFFFF;
 static size_t                s_cursor = 0;
 static uint32_t              s_swPoll[6] = {0};  /**< Per switch byte (SW_BYTES). */
+/** Switch bytes the settings list in ssm_removed: never read (a bit per SW_BYTES). */
+static uint8_t               s_swRemoved = 0;
 
 /*
  * Tracking down an address the ECU refuses.
@@ -715,6 +717,13 @@ static void refreshTable() {
     const std::vector<uint8_t>  oldRef   = s_refused;
     s_tableGen = Cfg.generation;
     s_table    = Cfg.ssm;
+    // A switch byte listed with the removed addresses is not read at all: the
+    // car broadcasts what it holds, or it means nothing on this car (0x121's
+    // clutch switch on a CVT).
+    s_swRemoved = 0;
+    for (uint32_t a : Cfg.ssmRemoved)
+        for (int b = 0; b < 6; b++)
+            if (SW_BYTES[b] == a) s_swRemoved |= (uint8_t)(1u << b);
     Cfg.unlock();
     s_lastPoll.assign(s_table.size(), 0);
     s_lastAnswer.assign(s_table.size(), 0);
@@ -883,6 +892,7 @@ static PollResult ssm2PollOnce() {
             // engine channels (MAP, timing, VVT, lambda).
             const uint32_t swPeriod = (cap == 1) ? 1000u : (uint32_t)SW_PERIOD_MS;
             for (int b = 0; b < 6; b++) {
+                if (s_swRemoved & (1u << b)) continue;     // listed in ssm_removed
                 const int32_t late = lateness(now, s_swPoll[b], swPeriod);
                 if (late < 0) continue;
                 // Only a byte some switch is still needed from: supported,

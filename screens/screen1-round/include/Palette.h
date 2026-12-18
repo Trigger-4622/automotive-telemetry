@@ -71,6 +71,15 @@
 #define UI_CARD_LOW      0x080C10  /**< ...and bottom. */
 /** @} */
 
+/** @name Attitude indicator
+ *  The two colours every artificial horizon is read by - sky above, earth
+ *  below - held darker than an aircraft's so they sit under the readouts and
+ *  the cyan symbol, and never read as a warning.
+ *  @{ */
+#define UI_SKY           0x2363A0  /**< The sky half of the attitude indicator. */
+#define UI_GROUND        0x664323  /**< Its ground half. */
+/** @} */
+
 /** @name Surfaces
  *  @{ */
 #define UI_BG_DAY        0x101418  /**< Day background. */

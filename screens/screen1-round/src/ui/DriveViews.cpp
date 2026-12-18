@@ -1,7 +1,7 @@
 /**
  * @file DriveViews.cpp
- * @brief The G-meter, the performance timers, the parking screen and the car
- *        seen from above - see DriveViews.h.
+ * @brief The G-meter, the performance timers, the parking screen, the car
+ *        seen from above and the attitude indicator - see DriveViews.h.
  */
 #include "DriveViews.h"
 
@@ -277,6 +277,239 @@ void perfUpdate(PerfView &v, const PerfTimer &p, uint32_t masterNow, bool speedK
     if (c != v.lastStatusColor) {
         v.lastStatusColor = c;
         lv_obj_set_style_text_color(v.status, lv_color_hex(c), 0);
+    }
+}
+
+/* ═══════════════════════ the attitude indicator ═══════════════════════ */
+
+static constexpr float HZ_DEG = 0.017453293f;   /**< Radians a degree. */
+
+static void hzLine(lv_draw_ctx_t *ctx, float x0, float y0, float x1, float y1, int w,
+                   uint32_t rgb, lv_opa_t opa = LV_OPA_COVER) {
+    lv_draw_line_dsc_t d;
+    lv_draw_line_dsc_init(&d);
+    d.color = lv_color_hex(rgb);
+    d.width = (lv_coord_t)w;
+    d.opa = opa;
+    d.round_start = d.round_end = 1;
+    const lv_point_t a = {(lv_coord_t)lroundf(x0), (lv_coord_t)lroundf(y0)};
+    const lv_point_t b = {(lv_coord_t)lroundf(x1), (lv_coord_t)lroundf(y1)};
+    lv_draw_line(ctx, &d, &a, &b);
+}
+
+static void hzPoly(lv_draw_ctx_t *ctx, const float *xy, int n, uint32_t rgb, lv_opa_t opa = LV_OPA_COVER) {
+    lv_point_t p[6];
+    for (int i = 0; i < n && i < 6; i++)
+        p[i] = {(lv_coord_t)lroundf(xy[2 * i]), (lv_coord_t)lroundf(xy[2 * i + 1])};
+    lv_draw_rect_dsc_t d;
+    lv_draw_rect_dsc_init(&d);
+    d.bg_color = lv_color_hex(rgb);
+    d.bg_opa = opa;
+    lv_draw_polygon(ctx, &d, p, (uint16_t)n);
+}
+
+static void hzText(lv_draw_ctx_t *ctx, float x, float y, const char *t, const lv_font_t *f, uint32_t rgb) {
+    lv_draw_label_dsc_t d;
+    lv_draw_label_dsc_init(&d);
+    d.font = f;
+    d.color = lv_color_hex(rgb);
+    const lv_coord_t w = lv_txt_get_width(t, (uint32_t)strlen(t), f, 0, LV_TEXT_FLAG_NONE);
+    const lv_coord_t h = lv_font_get_line_height(f);
+    const lv_area_t a = {(lv_coord_t)lroundf(x - w / 2.0f), (lv_coord_t)lroundf(y - h / 2.0f),
+                         (lv_coord_t)lroundf(x + w / 2.0f), (lv_coord_t)lroundf(y + h / 2.0f)};
+    lv_draw_label(ctx, &d, &a, t, nullptr);
+}
+
+/**
+ * The dial, drawn straight into the display buffer: sky, the ground beyond the
+ * horizon line, the pitch ladder, the bank scale and pointer, all inside the
+ * dial's circle (a radius mask), then the fixed aircraft symbol and the rim.
+ * Screen coordinates are y down: u runs along the horizon, n towards the sky.
+ * A bank to the right (right side low) turns the horizon anticlockwise, as an
+ * aircraft's does; nose up moves it down the dial.
+ */
+static void horizonDrawCb(lv_event_t *e) {
+    lv_obj_t *obj = lv_event_get_target(e);
+    lv_draw_ctx_t *ctx = lv_event_get_draw_ctx(e);
+    const HorizonDraw &h = *(const HorizonDraw *)lv_event_get_user_data(e);
+    lv_area_t a;
+    lv_obj_get_coords(obj, &a);
+    const float R = h.r, cx = a.x1 + R, cy = a.y1 + R;
+    const float roll = h.ok ? h.roll : 0, pitch = h.ok ? h.pitch : 0;
+    const float ux = cosf(roll * HZ_DEG), uy = -sinf(roll * HZ_DEG);
+    const float nx = -sinf(roll * HZ_DEG), ny = -cosf(roll * HZ_DEG);
+    const float hx = cx - nx * pitch * h.ppd, hy = cy - ny * pitch * h.ppd;
+    const float L = 3 * R;
+    const lv_opa_t dim = h.ok ? LV_OPA_COVER : LV_OPA_40;
+
+    lv_area_t dial = {(lv_coord_t)(cx - R), (lv_coord_t)(cy - R), (lv_coord_t)(cx + R - 1), (lv_coord_t)(cy + R - 1)};
+    lv_draw_mask_radius_param_t mp;
+    lv_draw_mask_radius_init(&mp, &dial, LV_RADIUS_CIRCLE, false);
+    const int16_t mid = lv_draw_mask_add(&mp, nullptr);
+
+    lv_draw_rect_dsc_t bg;
+    lv_draw_rect_dsc_init(&bg);
+    bg.bg_color = lv_color_hex(uiBg());
+    lv_draw_rect(ctx, &bg, &dial);
+    bg.bg_color = lv_color_hex(UI_SKY);                          // the sky: the whole dial
+    bg.bg_opa = dim;
+    lv_draw_rect(ctx, &bg, &dial);
+    const float ground[8] = {hx - ux * L, hy - uy * L, hx + ux * L, hy + uy * L,
+                             hx + ux * L - nx * L, hy + uy * L - ny * L,
+                             hx - ux * L - nx * L, hy - uy * L - ny * L};
+    hzPoly(ctx, ground, 4, UI_GROUND, dim);
+    hzLine(ctx, hx - ux * L, hy - uy * L, hx + ux * L, hy + uy * L, 2, UI_TEXT, dim);
+
+    // The pitch ladder: 5-degree steps, the tens longer and numbered.
+    const lv_font_t *small = uiThemeFont(12, true);
+    char t[12];
+    for (int k = -30; k <= 30; k += 5) {
+        if (!k) continue;
+        const float mx = hx + nx * k * h.ppd, my = hy + ny * k * h.ppd;
+        if ((mx - cx) * (mx - cx) + (my - cy) * (my - cy) > 0.62f * R * 0.62f * R) continue;
+        const bool ten = k % 10 == 0;
+        const float half = (ten ? 0.22f : 0.11f) * R;
+        hzLine(ctx, mx - ux * half, my - uy * half, mx + ux * half, my + uy * half, ten ? 2 : 1, UI_TEXT, dim);
+        if (ten) {
+            snprintf(t, sizeof t, "%d", k < 0 ? -k : k);
+            const float off = half + 0.09f * R;
+            hzText(ctx, mx - ux * off, my - uy * off, t, small, UI_TEXT);
+            hzText(ctx, mx + ux * off, my + uy * off, t, small, UI_TEXT);
+        }
+    }
+
+    // The bank scale, fixed at the top: 10 20 30 45 60 each way.
+    static const int16_t BANK[] = {-60, -45, -30, -20, -10, 10, 20, 30, 45, 60};
+    for (int16_t b : BANK) {
+        const float sx = sinf(b * HZ_DEG), sy = -cosf(b * HZ_DEG);
+        const float r1 = 0.84f * R, r2 = (b % 30 == 0 ? 0.97f : 0.92f) * R;
+        hzLine(ctx, cx + sx * r1, cy + sy * r1, cx + sx * r2, cy + sy * r2, 2, UI_TEXT);
+    }
+    lv_draw_arc_dsc_t ad;
+    lv_draw_arc_dsc_init(&ad);
+    ad.color = lv_color_hex(UI_TEXT);
+    ad.width = 2;
+    ad.opa = LV_OPA_80;
+    const lv_point_t c = {(lv_coord_t)cx, (lv_coord_t)cy};
+    lv_draw_arc(ctx, &ad, &c, (uint16_t)(0.84f * R + 1), 210, 330);
+    const float idx[6] = {cx, cy - 0.845f * R, cx - 0.06f * R, cy - 0.97f * R, cx + 0.06f * R, cy - 0.97f * R};
+    hzPoly(ctx, idx, 3, UI_TEXT);                                  // zero, pointing down
+    // ...and the pointer that turns with the horizon, pointing up at it.
+    const float pt[6] = {cx + nx * 0.82f * R, cy + ny * 0.82f * R,
+                         cx + nx * 0.72f * R - ux * 0.06f * R, cy + ny * 0.72f * R - uy * 0.06f * R,
+                         cx + nx * 0.72f * R + ux * 0.06f * R, cy + ny * 0.72f * R + uy * 0.06f * R};
+    hzPoly(ctx, pt, 3, uiAccent(), dim);
+
+    // The car: the fixed aircraft symbol, outlined so it reads on sky and ground.
+    for (int pass = 0; pass < 2; pass++) {
+        const int w = pass ? 4 : 8;
+        const uint32_t col = pass ? uiAccent() : uiBg();
+        for (int sgn = -1; sgn <= 1; sgn += 2) {
+            hzLine(ctx, cx + sgn * 0.46f * R, cy, cx + sgn * 0.15f * R, cy, w, col);
+            hzLine(ctx, cx + sgn * 0.15f * R, cy, cx + sgn * 0.15f * R, cy + 0.08f * R, w, col);
+        }
+        lv_draw_rect_dsc_t dot;
+        lv_draw_rect_dsc_init(&dot);
+        dot.radius = LV_RADIUS_CIRCLE;
+        dot.bg_color = lv_color_hex(col);
+        const int dr = pass ? 3 : 5;
+        const lv_area_t da = {(lv_coord_t)(cx - dr), (lv_coord_t)(cy - dr), (lv_coord_t)(cx + dr), (lv_coord_t)(cy + dr)};
+        lv_draw_rect(ctx, &dot, &da);
+    }
+
+    lv_draw_mask_remove_id(mid);
+    lv_draw_mask_free_param(&mp);
+    ad.color = lv_color_hex(uiLine());                            // the rim
+    ad.width = 3;
+    ad.opa = LV_OPA_COVER;
+    lv_draw_arc(ctx, &ad, &c, (uint16_t)R, 0, 360);
+}
+
+/** @brief A readout's caption and value, centred on x. */
+static void hzReadout(lv_obj_t *parent, const char *cap, int x, int y, bool wide,
+                      lv_obj_t **val, lv_obj_t **sub) {
+    lv_obj_t *c = label(parent, cap, uiThemeFont(wide ? 14 : 12, false), uiMuted(), LV_ALIGN_TOP_MID, x, y);
+    lv_obj_set_style_text_letter_space(c, 1, 0);
+    // The side columns are 122 px wide on the cluster: "+10.5%" fits at 32 px.
+    *val = label(parent, "--", uiThemeFont(wide ? 32 : 20, false), uiText(), LV_ALIGN_TOP_MID, x, y + (wide ? 18 : 13));
+    *sub = label(parent, "", uiThemeFont(wide ? 16 : 12, false), uiAccent(), LV_ALIGN_TOP_MID, x, y + (wide ? 58 : 36));
+    if (!wide) {
+        // Over the instrument: a dark pill keeps the figures legible on sky or ground.
+        lv_obj_t *objs[3] = {c, *val, *sub};
+        for (lv_obj_t *o : objs) {
+            lv_obj_set_style_bg_color(o, lv_color_hex(uiBg()), 0);
+            lv_obj_set_style_bg_opa(o, LV_OPA_60, 0);
+            lv_obj_set_style_pad_hor(o, 4, 0);
+            lv_obj_set_style_radius(o, 4, 0);
+        }
+    }
+}
+
+void horizonBuild(HorizonView &v, lv_obj_t *parent, int w, int h, float rangeDeg, const char *title) {
+    const bool wide = w > h * 1.4f;
+    const int r = wide ? (h - 36) / 2 : w / 2 - 2;
+    const int cx = w / 2, cy = wide ? h / 2 + 6 : h / 2;
+    if (wide) wideHeader(parent, (title && title[0]) ? title : "ATTITUDE");
+
+    v.draw = (HorizonDraw *)lv_mem_alloc(sizeof(HorizonDraw));   // for good, as the screen
+    *v.draw = HorizonDraw();
+    v.draw->r = (int16_t)r;
+    v.draw->ppd = r / (rangeDeg > 2 ? rangeDeg : 20.0f);
+    v.face = shape(parent, 2 * r, 2 * r);
+    lv_obj_set_pos(v.face, cx - r, cy - r);
+    lv_obj_add_event_cb(v.face, horizonDrawCb, LV_EVENT_DRAW_MAIN, v.draw);
+
+    if (wide) {
+        const int side = (w - 2 * r) / 4;                          // the middle of each side
+        hzReadout(parent, "SLOPE", side - w / 2, 70, true, &v.grade, &v.gradeSub);
+        hzReadout(parent, "BANK", w / 2 - side, 70, true, &v.bank, &v.bankSub);
+    } else {
+        hzReadout(parent, "SLOPE", -(int)(0.34f * r), cy + (int)(0.40f * r), false, &v.grade, &v.gradeSub);
+        hzReadout(parent, "BANK", (int)(0.34f * r), cy + (int)(0.40f * r), false, &v.bank, &v.bankSub);
+    }
+}
+
+/** @brief Set a label's text only when it changed. */
+static void hzSet(lv_obj_t *l, char *last, size_t cap, const char *t) {
+    if (!l || !strcmp(last, t)) return;
+    strlcpy(last, t, cap);
+    lv_label_set_text(l, t);
+}
+
+void horizonUpdate(HorizonView &v, float pitchDeg, bool pitchOk, float rollDeg, bool rollOk,
+                   float gradePct, bool gradeOk) {
+    if (!v.draw) return;
+    const bool ok = pitchOk || rollOk;
+    const int16_t p = pitchOk ? (int16_t)lroundf(pitchDeg * 10) : 0;
+    const int16_t rr = rollOk ? (int16_t)lroundf(rollDeg * 10) : 0;
+    if (p != v.lastP || rr != v.lastR || (int8_t)ok != v.lastOk) {
+        v.lastP = p; v.lastR = rr; v.lastOk = (int8_t)ok;
+        v.draw->pitch = p / 10.0f;
+        v.draw->roll = rr / 10.0f;
+        v.draw->ok = ok;
+        lv_obj_invalidate(v.face);
+    }
+    char t[24];
+    if (gradeOk || pitchOk) {
+        const float g = gradeOk ? gradePct : tanf(pitchDeg * HZ_DEG) * 100;
+        snprintf(t, sizeof t, fabsf(g) < 0.05f ? "0.0%%" : "%+.1f%%", g);
+        hzSet(v.grade, v.lastGrade, sizeof v.lastGrade, t);
+        if (pitchOk) snprintf(t, sizeof t, fabsf(pitchDeg) < 0.05f ? "LEVEL" : "%s %.1f\xC2\xB0",
+                              pitchDeg > 0 ? "UP" : "DOWN", fabsf(pitchDeg));
+        else t[0] = '\0';
+        hzSet(v.gradeSub, v.lastGSub, sizeof v.lastGSub, t);
+    } else {
+        hzSet(v.grade, v.lastGrade, sizeof v.lastGrade, "--");
+        hzSet(v.gradeSub, v.lastGSub, sizeof v.lastGSub, "");
+    }
+    if (rollOk) {
+        snprintf(t, sizeof t, "%.1f\xC2\xB0", fabsf(rollDeg));
+        hzSet(v.bank, v.lastBank, sizeof v.lastBank, t);
+        hzSet(v.bankSub, v.lastBSub, sizeof v.lastBSub,
+              fabsf(rollDeg) < 0.05f ? "LEVEL" : rollDeg > 0 ? "RIGHT LOW" : "LEFT LOW");
+    } else {
+        hzSet(v.bank, v.lastBank, sizeof v.lastBank, "--");
+        hzSet(v.bankSub, v.lastBSub, sizeof v.lastBSub, "");
     }
 }
 

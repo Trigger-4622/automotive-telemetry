@@ -1,6 +1,6 @@
 {
  "_doc": "DAILY - the round screen for every day: the drive screens to swipe through, as shipped, and the car seen from above only when needed: in R (held 300 ms, so shifting P-R-N-D does not flash it) the car with its trajectory ladder, exiting at once in P or above 10 km/h; in P or whenever a door, boot or bonnet opens (match 'any', max_s 8 s so idling in Park never traps the screen) the car overview, exiting at once in D/R or above 5 km/h. Neither is in the swipe order (\"swipe\": false). Upload it from Gauge Studio, Device, Upload to the display.",
- "version": 6,
+ "version": 7,
  "global": {
   "smoothing_alpha": 0.35,
   "lerp_speed": 0.18,
@@ -422,6 +422,12 @@
     }
    ],
    "swipe": false
+  },
+  {
+   "id": "horizon",
+   "type": "horizon",
+   "label": "ATTITUDE",
+   "range": 20
   },
   {
    "id": "diag",

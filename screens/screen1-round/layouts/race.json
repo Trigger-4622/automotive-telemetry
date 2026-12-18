@@ -1,6 +1,6 @@
 {
  "_doc": "RACE - the round screen for the track. The watchdog guards only RPM over (shift at 6200, over-rev at 6500) and coolant over (105, critical 112) and never draws over a screen (show_popup false): they show on the lamp strip (SHIFT, OVER-REV, ENGINE HOT, always up) and by bringing their screens up - the big tach at over-rev (returns as soon as you upshift below 5500 rpm), the coolant gauge when hot (capped at 15 s via max_s so a warm lap never hides the tach forever, or back at once below 98 C). Rules: the timers at a standstill above 2500 rpm (exits at once if aborted to idle or P/R), the G-meter under hard braking (-0.7 g, exits at once on corner-exit throttle). Network: only its AP name (Telemetry-Gauge-Race).",
- "version": 6,
+ "version": 7,
  "global": {
   "smoothing_alpha": 0.5,
   "lerp_speed": 0.3,
@@ -401,6 +401,12 @@
    "points": 120,
    "sample_ms": 250,
    "color": "#63C8FF"
+  },
+  {
+   "id": "horizon",
+   "type": "horizon",
+   "label": "ATTITUDE",
+   "range": 20
   },
   {
    "id": "diag",

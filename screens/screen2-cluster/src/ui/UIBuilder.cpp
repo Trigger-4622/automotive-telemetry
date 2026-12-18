@@ -33,7 +33,7 @@ size_t UIBuilder::screenRoom(const char *type) {
     static const struct { const char *type; uint16_t bytes; } ROOM[] = {
         {"race_dash", 18432}, {"canvas", 18432}, {"dash", 14336}, {"cluster", 10240},
         {"bars", 10240}, {"quad", 16384}, {"chart", 9216}, {"text_list", 11264},
-        {"gmeter", 6144}, {"perf", 6144}, {"park", 7168}, {"car", 8192},
+        {"gmeter", 6144}, {"perf", 6144}, {"park", 7168}, {"car", 8192}, {"horizon", 3072},
         {"diag", 15360}, {"meter_gauge", 6144},
     };
     for (const auto &r : ROOM)
@@ -98,6 +98,20 @@ static lv_obj_t *makeLabel(lv_obj_t *parent, const char *txt,
     lv_obj_set_style_text_color(l, color, 0);
     lv_obj_align(l, align, x, y);
     return l;
+}
+
+/**
+ * @brief The manual gate's shift arrows (UIBuilder::shiftArrows) as text.
+ * @param a       Bit 0 up, bit 1 down; anything else none.
+ * @param stacked Up over down (a blank keeps the other's line), else a row.
+ */
+static const char *arrowsText(int a, bool stacked) {
+    switch (a) {
+        case 3:  return stacked ? LV_SYMBOL_UP "\n" LV_SYMBOL_DOWN : LV_SYMBOL_UP LV_SYMBOL_DOWN;
+        case 1:  return stacked ? LV_SYMBOL_UP "\n " : LV_SYMBOL_UP;
+        case 2:  return stacked ? " \n" LV_SYMBOL_DOWN : LV_SYMBOL_DOWN;
+        default: return "";
+    }
 }
 
 static void animArcOpa(void *obj, int32_t v) {
@@ -642,6 +656,7 @@ void UIBuilder::buildScreen(JsonObject cfg) {
     else if (!strcmp(type, "perf"))        buildPerf(sd, cfg);
     else if (!strcmp(type, "park"))        buildPark(sd, cfg);
     else if (!strcmp(type, "car"))         buildCar(sd, cfg);
+    else if (!strcmp(type, "horizon"))     buildHorizon(sd, cfg);
     else if (!strcmp(type, "diag"))      { buildDiag(sd); _diagIndex = _screens.size() - 1; }
     else                                   buildArcGauge(sd, cfg);
 
@@ -1957,6 +1972,11 @@ void UIBuilder::buildDash(ScreenDef &sd, JsonObject cfg) {
         lv_obj_set_style_text_align(b.valueLabel, LV_TEXT_ALIGN_CENTER, 0);
         dv.gearBox = b.valueLabel;
         dv.gearRgb = 0;
+        // The manual gate's shift arrows, up over down beside the gear, as
+        // the car's cluster shows them.
+        dv.arrows = makeLabel(sd.root, "", fontForSize(16, false), lv_color_hex(uiText()),
+                              LV_ALIGN_TOP_LEFT, cx + 18, cy + 26);
+        lv_obj_set_style_text_line_space(dv.arrows, -2, 0);
     }
 
     /* Right telemetry deck: Hero Speed card + Fuel/Temp strip + 4 Flat Mini-Tiles */
@@ -2231,6 +2251,13 @@ void UIBuilder::buildCar(ScreenDef &sd, JsonObject cfg) {
     carScreenBuild(_cars.back(), sd.root, LCD_WIDTH, LCD_HEIGHT, g, title.c_str());
 }
 
+void UIBuilder::buildHorizon(ScreenDef &sd, JsonObject cfg) {
+    _horizons.emplace_back();
+    sd.horizon = (int)_horizons.size() - 1;
+    const String title = screenTitle(cfg, "ATTITUDE");
+    horizonBuild(_horizons.back(), sd.root, LCD_WIDTH, LCD_HEIGHT, cfg["range"] | 20.0f, title.c_str());
+}
+
 CarState UIBuilder::carState() {
     auto flag = [](uint16_t id) -> int8_t {
         MetricSample s;
@@ -2269,7 +2296,10 @@ bool UIBuilder::condHolds(const ScreenCond &c) {
         } else {
             a = (char)gearLever();
             MetricSample g;
-            if (Telemetry.peek(METRIC_ID_GEAR, g) && (g.flags & METRIC_FLAG_VALID) && !g.stale) {
+            const int m = a == 'M' ? manualGear() : 0;      // the manual gate's gear
+            if (m) {
+                b = (char)('0' + m);
+            } else if (Telemetry.peek(METRIC_ID_GEAR, g) && (g.flags & METRIC_FLAG_VALID) && !g.stale) {
                 const long n = lroundf(g.raw);
                 b = n < 0 ? 'R' : n == 0 ? 'N' : n <= 9 ? (char)('0' + n) : 0;
             }
@@ -2343,6 +2373,13 @@ void UIBuilder::updateDrive(uint32_t now, float lerp) {
         cs.angle = a.value;
         carScreenUpdate(_cars[sd.car], cs);
     }
+    if (sd.horizon >= 0) {
+        MetricSample p{}, r{}, g{};
+        const bool pOk = sampleOnce(METRIC_ID_ROAD_PITCH, lerp, p) && (p.flags & METRIC_FLAG_VALID) && !p.stale;
+        const bool rOk = sampleOnce(METRIC_ID_ROAD_ROLL, lerp, r) && (r.flags & METRIC_FLAG_VALID) && !r.stale;
+        const bool gOk = sampleOnce(METRIC_ID_ROAD_GRADE, lerp, g) && (g.flags & METRIC_FLAG_VALID) && !g.stale;
+        horizonUpdate(_horizons[sd.horizon], p.value, pOk, r.value, rOk, g.value, gOk);
+    }
 }
 
 /* ═══════════════════════════════ runtime ═════════════════════════════════ */
@@ -2385,6 +2422,8 @@ void UIBuilder::tick() {
     _tickCache.clear();
     const bool reverse = reverseEngaged();
     const int  lever   = gearLever();
+    _tickManual = lever == 'M' && !reverse ? (int8_t)manualGear() : 0;
+    _tickArrows = lever == 'M' && !reverse ? (int8_t)shiftArrows() : -1;
 
     for (size_t si = 0; si < _screens.size(); si++) {
         const bool visible = (si == _active);
@@ -2396,10 +2435,14 @@ void UIBuilder::tick() {
             int   cvtSubGear = 0;
 
             if (b.fmt == ValueFmt::Gear) {
+                // In the manual gate the CVT's own manual gear (M1-M6) where
+                // the bus has it, else the gear itself; the lever's letter
+                // otherwise, and the reverse switch over everything.
                 if (usable && s.raw >= 1.0f && s.raw <= 9.0f)
                     cvtSubGear = (int)lroundf(s.raw);
                 shown = s.raw;
                 if (reverse) { shown = -1; usable = true; }
+                else if (_tickManual) { shown = (float)_tickManual; usable = true; }
                 else if (lever && !(lever == 'M' && usable && s.raw >= 1)) {
                     shown = (float)lever;
                     usable = true;
@@ -2421,8 +2464,13 @@ void UIBuilder::tick() {
 
             if (visible) {
                 if (b.subBadge) {
+                    // The manual gate: the shifts the gearbox will take
+                    // (else "M"), the gear itself in the big figure.
                     char subTxt[16] = "";
-                    if (cvtSubGear >= 1 && cvtSubGear <= 9 && (lever == 'D' || lever == 'M'))
+                    if (!reverse && (_tickManual || _tickArrows >= 0)) {
+                        const char *a = arrowsText(_tickArrows, false);
+                        strlcpy(subTxt, a[0] ? a : "M", sizeof(subTxt));
+                    } else if (cvtSubGear >= 1 && cvtSubGear <= 9 && (lever == 'D' || lever == 'M'))
                         snprintf(subTxt, sizeof(subTxt), "M%d", cvtSubGear);
                     if (strncmp(b.lastSubText, subTxt, sizeof(b.lastSubText)) != 0) {
                         strlcpy(b.lastSubText, subTxt, sizeof(b.lastSubText));
@@ -2479,6 +2527,25 @@ int UIBuilder::gearLever() {
         return 0;
     const long c = lroundf(r.raw);
     return c > 32 && c < 127 ? (int)c : 0;
+}
+
+int UIBuilder::manualGear() {
+    MetricSample m;
+    if (!Telemetry.peek(METRIC_ID_GEAR_MANUAL, m) || !(m.flags & METRIC_FLAG_VALID) || m.stale)
+        return 0;
+    const long g = lroundf(m.raw);
+    return g >= 1 && g <= 9 ? (int)g : 0;
+}
+
+int UIBuilder::shiftArrows() {
+    auto flag = [](uint16_t id) -> int {
+        MetricSample m;
+        if (!Telemetry.peek(id, m) || !(m.flags & METRIC_FLAG_VALID) || m.stale) return -1;
+        return m.raw >= 0.5f ? 1 : 0;
+    };
+    const int up = flag(METRIC_ID_SHIFT_UP_OK), down = flag(METRIC_ID_SHIFT_DOWN_OK);
+    if (up < 0 && down < 0) return -1;
+    return (up == 1 ? 1 : 0) | (down == 1 ? 2 : 0);
 }
 
 void UIBuilder::formatBinding(const GaugeBinding &b, float v, char *out,
@@ -3280,6 +3347,11 @@ void UIBuilder::updateDash(DashView &dv, float lerp, uint32_t now) {
         setLamp(mk.img, *mk.cache, want);
     }
 
+    if (dv.arrows && _tickArrows != dv.arrowsShown) {
+        dv.arrowsShown = _tickArrows;
+        lv_label_set_text(dv.arrows, arrowsText(_tickArrows, true));
+    }
+
     if (dv.shift) {
         MetricSample s{};
         float rpm = 0;
@@ -3690,6 +3762,8 @@ void UIBuilder::applyActiveTheme() {
                 lv_obj_set_style_text_color(b.subBadge, lv_color_hex(th.textDim), 0);
         }
     }
+    for (auto &dv : _dash)
+        if (dv.arrows) lv_obj_set_style_text_color(dv.arrows, lv_color_hex(th.text), 0);
 
     if (_strip) {
         lv_obj_set_style_bg_color(_strip, lv_color_hex(th.panel), 0);

@@ -18,6 +18,8 @@
  *                  "view": "path", the car from above and its path)
  *   "car"        — the car from above: doors, boot, bonnet, lights,
  *                  indicators, and the path it is about to take
+ *   "horizon"    — the road's slope and bank, as an aircraft's attitude
+ *                  indicator ("range": degrees of slope to the dial's edge)
  *
  * Any screen can come up by itself on conditions of its own (show_when, on the
  * gear, the speed or any metric) - see AutoScreen.h.
@@ -219,6 +221,7 @@ struct ScreenDef {
     int       perf     = -1;       /**< Index into the timer list, or -1.    */
     int       park     = -1;       /**< Index into the parking list, or -1.  */
     int       car      = -1;       /**< Index into the car-view list, or -1. */
+    int       horizon  = -1;       /**< Index into the attitude list, or -1. */
     std::vector<GaugeBinding> bindings;  /**< Metrics rendered here.         */
 };
 
@@ -272,6 +275,10 @@ struct DashView {
     uint32_t  ledRgb[5] = {};
     lv_obj_t *gearBox = nullptr;                   /**< Flashes at the shift. */
     uint32_t  gearRgb = 0;
+    lv_obj_t *gearText = nullptr;                  /**< The gear's own label. */
+    lv_obj_t *arrows  = nullptr;                   /**< Manual gate: the shifts
+                                                        the gearbox will take. */
+    int8_t    arrowsShown = -2;                    /**< Last drawn (shiftArrows). */
 
     lv_obj_t *fuelIcon = nullptr, *tempIcon = nullptr;  /**< Fuel, coolant.   */
     uint32_t  fuelRgb = 0, tempRgb = 0;
@@ -439,6 +446,7 @@ private:
     void buildPark(ScreenDef &sd, JsonObject cfg);
     /** @brief The car from above (`"path"`, `"steer_ratio"`, `"wheelbase_mm"`). */
     void buildCar(ScreenDef &sd, JsonObject cfg);
+    void buildHorizon(ScreenDef &sd, JsonObject cfg);
     /** @brief What the car from above shows now: doors, lamps, gear. */
     CarState carState();
     /**
@@ -553,6 +561,13 @@ private:
     /** @return The gear lever's letter ('P' 'R' 'N' 'D' 'M'…) while the bus
      *          has a fresh one; 0 otherwise. */
     int gearLever();
+    /** @return The gear in the CVT's manual gate (M1-M6, METRIC_ID_GEAR_MANUAL)
+     *          while the bus has a fresh one; 0 otherwise. */
+    int manualGear();
+    /** @return The shifts the gearbox will take now (METRIC_ID_SHIFT_UP_OK
+     *          bit 0, METRIC_ID_SHIFT_DOWN_OK bit 1), or -1 when neither is
+     *          on the bus. The car's cluster shows them in the manual gate. */
+    int shiftArrows();
 
     /**
      * @brief Write a binding's value as text (numbers, or a gear letter).
@@ -658,6 +673,7 @@ private:
     std::vector<PerfView>   _perfViews; /**< Every timer screen.             */
     std::vector<ParkView>   _parks;     /**< Every parking screen.           */
     std::vector<CarScreenView> _cars;   /**< Every car-from-above screen.    */
+    std::vector<HorizonView>   _horizons; /**< Every attitude indicator.     */
     AutoScreens             _auto;      /**< Screens that come up by themselves. */
     /** The performance timers: timed on this display from the master's
      *  speed, whichever screen is showing. */
@@ -672,6 +688,8 @@ private:
         MetricSample s;    /**< The sample.                     */
     };
     std::vector<TickSample> _tickCache;  /**< Cleared at the start of a tick. */
+    int8_t _tickManual = 0;              /**< manualGear() in the M gate, this tick. */
+    int8_t _tickArrows = -1;             /**< shiftArrows() in the M gate, this tick. */
     bool       _watchEnabled = true;    /**< Watchdog armed.                 */
     /** Master switch for the on-screen alert card. Independent of the gauge
      *  colours: this is the thing drawn OVER the screen, and some drivers
