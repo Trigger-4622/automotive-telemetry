@@ -1,32 +1,31 @@
-# System Architecture & Hardware Reference
+# Architecture and hardware reference
 
-## 1. Architectural Doctrine — "Data Firehose" + "Intelligent Canvas"
+## 1. Split between master and listeners
 
-Automotive Telemetry strictly separates **vehicle protocol acquisition** from **human-machine interface rendering**:
+The master node knows about CAN IDs, OBD-II PIDs, and Subaru SSM2 addresses. Displays and other wireless listeners know none of that. They read packed float values from [`MasterPacket.h`](../master/include/MasterPacket.h).
 
 ```mermaid
 flowchart LR
-    subgraph Car["Vehicle OBD-II Port"]
+    subgraph Car["OBD-II port"]
         CAN["500 kbps HS-CAN<br/>Broadcast + ISO-TP<br/>OBD-II / SSM2 / UDS / KWP"]
-        KLINE["K-Line (Phase 3)<br/>OBD Pin 7 · UART1"]
+        KLINE["K-Line (Phase 3)<br/>Pin 7 · UART1"]
     end
 
-    subgraph Master["Master Node (ESP32-S3 · 16 MB Flash)"]
-        RX["TWAI RX + Bus Guard<br/>Error-Passive / Listen-Only"]
-        POLL["Single-Flight Arbiter<br/>SSM2 + OBD-II + DTCs"]
-        LEARN["Signal Learner & Verifier<br/>+ Teach-by-Doing"]
-        STORE["Metric Store<br/>Engineering Units"]
-        LOG["8 MB Logs Partition<br/>DriveLog (.tlg) + RawRec"]
-        PORTAL["Master Web Portal<br/>Wi-Fi AP + OTA Rollback"]
-        ELM["Smart BLE ELM327 Bridge<br/>Zero-Spam Cache + Coalescer"]
+    subgraph Master["Master node (ESP32-S3, 16 MB)"]
+        RX["TWAI RX + bus guard<br/>error-passive / listen-only"]
+        POLL["Single-flight arbiter<br/>SSM2 + OBD-II + DTCs"]
+        LEARN["Learner + Teach-by-Doing"]
+        STORE["Metric store"]
+        LOG["8 MB logs + PSRAM black box"]
+        PORTAL["Web portal (192.168.4.1)"]
+        BT["BT ELM327 (opt-in)"]
     end
 
-    subgraph Listeners["Wireless Listener Platform (~100 m ESP-NOW + BLE)"]
-        S1["Screen 1 · 1.28&quot; Round Pod<br/>ESP32-C3 · GC9A01 240×240<br/>LVGL 8 + Gauge Studio"]
-        S2["Screen 2 · 4.3&quot; Dash Cluster<br/>ESP32-S3 · NV3041A 480×272 QSPI<br/>LVGL 8 + Gauge Studio"]
-        RELAY["Chassis Relay / Sprayer / Fan Nodes<br/>Zero Firewall Wiring"]
-        HOME["Home / Garage Base Station (~100 m)<br/>ESP32 -> Home Assistant / MQTT<br/>Arrival + DTC / Oil / Battery Alerts"]
-        PHONE["Phone OBD Apps (Car Scanner / Torque)<br/>BLE GATT FFF0 + FFE0 (&quot;OBDII&quot;)"]
+    subgraph Listeners["ESP-NOW listeners (~100 m, ch 1)"]
+        S1["1.28&quot; round x2<br/>ESP32-C3, 240x240"]
+        S2["4.3&quot; console<br/>ESP32-S3, 480x272 QSPI"]
+        RELAY["Chassis relay nodes"]
+        HOME["Home / garage MQTT"]
     end
 
     CAN <--> RX
@@ -35,85 +34,79 @@ flowchart LR
     POLL <--> RX
     POLL --> STORE
     STORE --> LOG
-    STORE --> ELM
-    ELM <--> POLL
-    ELM == "BLE GATT" ==> PHONE
-    STORE == "ESP-NOW Broadcast (Ch 1)<br/>Multi-Frame Bursts <= 250 B" ==> S1 & S2 & RELAY & HOME
+    STORE --> BT
+    STORE == "FF:FF:FF:FF:FF:FF<br/><= 205 B bursts" ==> S1 & S2 & RELAY & HOME
 ```
 
-| Responsibility | Master Node (`master/`) | Display Nodes (`screens/*`) |
-|---|---|---|
-| **Knows the vehicle** | **Yes** — CAN bitrates, OBD-II PIDs, SSM2 addresses, bit scaling, DTC polling | **Never** — zero vehicle-specific code |
-| **Knows the UI** | **Never** — publishes standardized floats & flags | **Yes** — `layout.json`, LVGL widgets, themes, watchdog, auto-screen rules |
-| **Radio behavior** | Connectionless broadcast transmitter (`FF:FF:FF:FF:FF:FF`) | Pure passive listener (zero airtime cost per added screen) |
-| **Configuration UI** | Embedded 5-tab **Master Web Portal** (`192.168.4.1`) | Embedded 5-tab **Gauge Studio** (`192.168.4.1`) |
-| **Persistence** | `/config.json` (1.5 MB `spiffs` LittleFS) + 8 MB `logs` partition | `/layout.json` + touch calibration on LittleFS (never `uploadfs`!) |
-
-The **only** shared runtime coupling across all three firmwares is [`MasterPacket.h`](../master/include/MasterPacket.h) (wire format + metric IDs) and [`DtcText.h`](../master/include/DtcText.h) (trouble-code dictionary), verified byte-identical on every commit by [`scripts/check_sync.py`](../scripts/check_sync.py).
+The only shared runtime headers across all three projects are [`MasterPacket.h`](../master/include/MasterPacket.h) and [`DtcText.h`](../master/include/DtcText.h). [`scripts/check_sync.py`](../scripts/check_sync.py) checks they stay byte-identical along with shared UI modules, palette colors, lamp icons, and generated web pages.
 
 ---
 
-## 2. Wire Contract (`MasterPacket.h`)
+## 2. Wire format (`MasterPacket.h`)
 
-Each ESP-NOW frame is a packed little-endian `MasterTelemetryPacket` capped below the 250-byte ESP-NOW v1 hard limit (enforced at compile time so v1/v2 peers never fragment or drop silently):
+Each ESP-NOW frame is a packed little-endian `MasterTelemetryPacket` kept inside the 250-byte ESP-NOW v1 limit (enforced with `static_assert`):
 
 ```text
-┌──────────────┬──────────────┬──────────────┬──────────────────────────────────┐
-│ sequence_id  │ timestamp_ms │ metric_count │ metrics[0 .. metric_count - 1]   │
-│ uint32 (4 B) │ uint32 (4 B) │ uint8  (1 B) │ N × 7 B (max 28 entries = 205 B) │
-└──────────────┴──────────────┴──────────────┴──────────────────────────────────┘
-Each MetricEntry (7 B): uint16 metric_id · float value · uint8 flags
++--------------+--------------+--------------+---------------------------------+
+| sequence_id  | timestamp_ms | metric_count | metrics[0 .. metric_count - 1]  |
+| uint32 (4 B) | uint32 (4 B) | uint8  (1 B) | N x 7 B (max 28 entries = 205 B)|
++--------------+--------------+--------------+---------------------------------+
+MetricEntry (7 B): uint16 metric_id · float value · uint8 flags
 ```
 
-- **Unlimited channel count via multi-frame bursts:** When more than 28 metrics are active, the Master splits them across consecutive valid packets in a burst; displays merge incoming entries into `TelemetryStore` by `metric_id`.
-- **Change-driven + sub-5 ms event-driven state wakeups + discrete state repeats:** Only changed channels (plus a 300 ms keep-alive well inside the displays' 1,500 ms stale timeout) are transmitted. Discrete switches and gear positions (`0x12xx`, `0x21xx`, `GEAR_LEVER`) wake `broadcastTask` immediately (`< 5 ms`, coalescing simultaneous switch bits) and ride in the next three scheduled bursts (`STATE_REPEATS = 3`) so unacknowledged packet loss never misses a turn-signal flash. ESP-NOW defaults to `6 Mbps` OFDM (`espnow_rate = 6`, ~0.42 ms airtime — 4× shorter 2.4 GHz RF and 3.3 V rail load for cabin displays + BLE coexistence), with `1 Mbps` long-range (`espnow_rate = 1`, ~100 m) selectable in Portal Advanced Settings.
-- **Metric ID namespaces:**
-  - `0x01xx` / `0x03xx` — Standard SAE J1979 OBD-II Mode 01 PIDs
-  - `0x04xx` — Packed multi-ECU diagnostic trouble codes (`DTC_TOTAL`, `DTC_1..8`)
-  - `0x10xx` — Powertrain & chassis engineering channels (boost, AFR, wheel speeds, steering, lateral/longitudinal G, gear lever, ATF temp, turbine RPM)
-  - `0x11xx` — 12 V electrical & charging system (battery current, SOC, SOH, alternator load)
-  - `0x12xx` — Body & cockpit state switches (turn lamps, doors, trunk, hood, handbrake, seatbelt, reverse, torque-converter lockup)
-  - `0x1Fxx` — System & service channels (oil-change `SERVICE_KM`, night-sense)
-  - `0x20xx` / `0x21xx` — Subaru SSM2 extended engine parameters & ECU switches
-  - `0x30xx` — 16 user-named custom channels (`CUSTOM_1..16`)
+- Flags: `bit 0` VALID, `bit 1` WARNING, `bit 2` CRITICAL, `bit 3` NIGHT (set globally on each entry).
+- More than 28 active metrics are split across consecutive frames in a burst; listeners merge by `metric_id`.
+- Values are sent when changed, plus a 300 ms keep-alive (screens mark values stale after 1.5 s). Switches and gear positions (`0x12xx`, `0x21xx`, `GEAR_LEVER`) repeat across the next two bursts to handle unacknowledged radio loss.
+- ID ranges (`269` named entries in `master/tools/known_catalogue.py`):
+  - `0x01xx` / `0x03xx`: OBD-II Mode 01 PIDs
+  - `0x04xx`: ECM/TCM trouble codes (`DTC_TOTAL`, `DTC_1..8`)
+  - `0x10xx`: Powertrain, chassis, CVT ratio/temp/slip, road pitch/roll/grade, power (`POWER_KW`), economy
+  - `0x11xx`: 12 V battery and charging
+  - `0x12xx`: Doors, lamps, handbrake, seatbelt, reverse, torque-converter lock-up
+  - `0x1Fxx`: System and service (`SERVICE_KM`, night sense)
+  - `0x20xx` / `0x21xx`: Subaru SSM2 measurements and ECU switches
+  - `0x30xx`: Custom channels (`CUSTOM_1..16`)
 
 ---
 
-## 3. Hardware Specifications & Pinouts
+## 3. Hardware and pinouts
 
-### 3.1 Master Node (`master/`)
-- **MCU:** ESP32-S3 DevKitC-1 (16 MB Quad-SPI Flash, native USB / CH343 bridge)
-- **Partition Layout (`partitions_16mb.csv`):** Dual OTA slots (`app0` / `app1`), `spiffs` settings LittleFS (`0x670000`, 1.5 MB — preserved across every update), and `logs` LittleFS (upper 8 MB for `.tlg` drive logs and `RawRec` captures).
-- **CAN Transceiver:** 3.3 V automotive transceiver (`SN65HVD230` with `RS -> GND`, or `TJA1051T/3`). **Never** use a 5 V-only `TJA1050`/`MCP2551` directly on 3.3 V ESP32-S3 pins, and **remove/open** any on-board 120 Ω termination resistor.
+### Master node (`master/`)
+- **Board:** ESP32-S3 DevKitC-1 (16 MB flash; N16R8 with 8 MB octal PSRAM recommended for the black box and larger learner tables).
+- **Partitions (`partitions_16mb.csv`):** Dual OTA slots (`app0`/`app1`), `spiffs` settings LittleFS (`0x670000`, 1.5 MB, preserved on update), and `logs` LittleFS (upper 8 MB).
+- **Transceiver:** 3.3 V part only: `SN65HVD230` (`RS -> GND`, default `can_xcvr = 0`) or Adafruit CAN Pal (`TJA1051T/3`, `can_xcvr = 1` with `SLNT` pin). Remove or disable any 120 ohm terminator.
 
-| ESP32-S3 Pin | Signal | Connection & Notes |
+| ESP32-S3 pin | Signal | Notes |
 |---|---|---|
-| `GPIO 5` (`CAN_TX_GPIO`) | TWAI TX | Transceiver `CTX` / `TXD` — **fit an external 10 kΩ pull-up to `3V3`** to keep the bus recessive during hardware brownout resets |
-| `GPIO 4` (`CAN_RX_GPIO`) | TWAI RX + Wake | Transceiver `CRX` / `RXD` (RTC-capable wake pin from deep sleep) |
-| `GPIO 0` (`BOOT_BUTTON_GPIO`) | Rescue Button | Hold 3 s while running to re-enable Wi-Fi AP if `portal_on` was turned off |
-| `GPIO 6` (`NIGHT_LDR_GPIO`) | Ambient LDR | Optional ADC1 divider (default night mode uses the vehicle's own light switch over CAN/SSM2) |
-| *Reserved (Phase 3)* | `UART1` K-Line | Planned `L9637D` / `MC33660` transceiver to OBD-II Pin 7 + `ADC1` battery voltage sense |
-| `3V3` / `GND` / `5V VIN` | Power | Automotive-rated 12 V → 5 V buck converter (load-dump protected, 500 mA fused) from OBD-II Pin 16 (`+12 V`) & Pins 4/5 (`GND`); CANH → Pin 6, CANL → Pin 14 |
+| `GPIO 5` | `CAN_TX` (default) | Transceiver TXD; configurable via `can_tx`. Fit a 10 kOhm pull-up to `3V3`. |
+| `GPIO 4` | `CAN_RX` / wake | Transceiver RXD; RTC wake from deep sleep; configurable via `can_rx`. |
+| `GPIO 0` | `BOOT` button | Hold 3 s while running to turn `portal_on` back on. |
+| `GPIO 6` | `NIGHT_LDR` (opt.) | ADC1 divider if not using the car's light switch over CAN/SSM2. |
+| `GPIO 17 / 18` | `UART1 TX / RX` | Optional HC-05 Classic BT module (or planned Phase 3 K-Line transceiver). |
+| `GPIO 7 / 8` | `HC-05 KEY / STATE` | Optional AT setup and phone-connection detection. |
+| `OBD 6 / 14` | `CANH / CANL` | Twisted stub under ~30 cm. |
+| `OBD 16 / 4, 5` | `+12 V / GND` | Permanently live pin 16 into a fused automotive 12 V to 5 V buck. |
 
-### 3.2 Display Nodes (`screens/`)
+### Display nodes (`screens/`)
 
-| Specification | Screen 1 — Round Pod (`screen1-round/`) | Screen 2 — Dash Cluster (`screen2-cluster/`) |
+| Item | Screen 1 (`screen1-round/`) | Screen 2 (`screen2-cluster/`) |
 |---|---|---|
-| **Board** | ESP32-2424S012 (`ESP32-C3` single-core RISC-V, 4 MB flash) | Guition `JC4827W543C` (`ESP32-S3-WROOM-1-N4R8`, dual-core, 4 MB flash, 8 MB OPI PSRAM) |
-| **Display Panel** | 1.28" Circular `GC9A01` IPS, `240×240`, 4-wire SPI @ 80 MHz (`LovyanGFX`) | 4.3" Landscape `NV3041A` IPS, `480×272`, Quad-SPI @ 26.67 MHz (`Arduino_GFX`) |
-| **Panel Pins** | `SCLK 6`, `MOSI 7`, `CS 10`, `DC 2`, `BL 3` | `SCLK 47`, `D0 21`, `D1 48`, `D2 40`, `D3 39`, `CS 45`, `BL 1` |
-| **Touch Controller** | `CST816S` I2C (`SDA 4`, `SCL 5`, `INT 0`, `RST 1`) | `GT911` I2C (`SDA 8`, `SCL 4`, `INT 3`, `RST 38`, measured-axis `TouchCal`) |
-| **Physical Button** | `GPIO 9` side button (runtime discoverable via `DIAG` screen) | Optional external GPIO button (configured in Gauge Studio) |
-| **Enclosure** | Parametric OpenSCAD magnetic stalk/wedge pod (`enclosure/`) | Integrated bezel / dash mount |
+| Board | ESP32-2424S012 (ESP32-C3, 4 MB flash) | Guition JC4827W543C (ESP32-S3 N4R8, 4 MB flash, 8 MB OPI PSRAM) |
+| Panel | 1.28" GC9A01 IPS, 240x240, SPI 80 MHz (`LovyanGFX`) | 4.3" NV3041A IPS, 480x272, QSPI 26.67 MHz (`Arduino_GFX`) |
+| Panel pins | `SCLK 6`, `MOSI 7`, `CS 10`, `DC 2`, `BL 3` | `SCLK 47`, `D0 21`, `D1 48`, `D2 40`, `D3 39`, `CS 45`, `BL 1` |
+| Touch | CST816S I2C (`SDA 4`, `SCL 5`, `INT 0`, `RST 1`) | GT911 I2C (`SDA 8`, `SCL 4`, `INT 3`, `RST 38`, measured-axis `TouchCal`) |
+| Button | `GPIO 9` (overridable via `DIAG` scan) | Optional external active-low GPIO in Studio |
+| LVGL pool | 56 KB internal | 2 MB in PSRAM (`psramLvglPoolAlloc`) |
+| Build note | `before_reset = usb_reset` | Keep `qio_opi` and `flash_size = 4MB` |
+
+Never run `pio run -t uploadfs` on either display: it replaces the settings partition (layout and touch calibration).
 
 ---
 
-## 4. Three-Tier Verification & Simulation Stack
+## 4. Verification stack
 
-Every firmware change is validated before ever touching a vehicle:
-
-1. **Sync & Contract Gate (`scripts/check_sync.py`):** Verifies byte-identical `MasterPacket.h`, `DtcText.h`, shared UI modules, `Palette.h` colors, telltale icons, and generated portal/studio assets across all three projects.
-2. **Deterministic Host Simulators (`python scripts/test_all.py`):**
-   - **`master/test_host`:** Compiles the unmodified Master C++ firmware against a deterministic FreeRTOS scheduler (`sim_rtos`) and virtual vehicle (`sim_bus`) modeling TWAI error counters, Espressif's listen-only erratum, ECM (`0x7E0`) + TCM (`0x7E1` P1718 watchdog) + body/meter/29-bit computers, LittleFS flash faults, radio packet loss, and real-car config fixtures + Node.js `portal_teach` tests.
-   - **`screens/*/test_host`:** Compiles the unmodified Display UI + `TelemetryStore` + `ConfigManager` against real **LVGL 8.4**, rendering PNG screenshots of every screen, layout (`daily`, `race`), telltale, and alert into `test_host/shots/`, computing 32-bit ESP32 TLSF heap budgets (`-m32`), and testing Gauge Studio in Node.js (`studio_tests.js`).
-3. **Dual-Core ESP32-S3 QEMU Emulation (`master/test_qemu`):** Runs the real Xtensa ESP32-S3 ELF binary across both emulated cores with real FreeRTOS stacks, heap pressure tests (`--upload`), bootloader OTA rollback trials (`--ota`), and full candump drive-log replays (`--replay`).
+1. **`scripts/check_sync.py`:** Enforces byte-identical shared files, `Palette.h` colors in Gauge Studio, lamp icon tables, and up-to-date generated files (`WebPortal.cpp`, `StudioPage.h`, metric catalogue).
+2. **Host simulators (`python3 scripts/test_all.py`):**
+   - `master` and `master-psram`: unmodified master firmware against a deterministic FreeRTOS mock (`sim_rtos`) and simulated car (`sim_bus`: TWAI error counters, listen-only erratum, ECM, TCM P1718 watchdog, other computers, VDC slope/bank, ELM327 app quirks, radio loss, flash faults) plus Node.js `portal_teach` tests.
+   - `screen1` and `screen2`: unmodified UI, `TelemetryStore`, and `ConfigManager` rendered with real LVGL 8.4 into PNGs (`test_host/shots/`), with 32-bit ESP32 TLSF heap estimates (`-m32`) and Node.js `studio_tests.js`.
+3. **QEMU (`master/test_qemu/`):** Real Xtensa ESP32-S3 binary running across both cores with real stacks, heap pressure tests (`--upload`), bootloader OTA rollback (`--ota`), PSRAM black box (`--psram --blackbox`), and candump drive replays (`--replay`).
