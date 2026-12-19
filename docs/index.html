@@ -3,511 +3,585 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Automotive Telemetry — Open-Source Wireless Vehicle Telemetry &amp; Automation Platform</title>
-  <meta name="description" content="Free, open-source ESP32 vehicle telemetry and wireless automation platform. Decode CAN, Subaru SSM, K-Line, and OBD-II once and broadcast up to ~100m to gauges, car relays, and home stations.">
-  <meta property="og:title" content="Automotive Telemetry — Open-Source Wireless Vehicle Platform">
-  <meta property="og:description" content="Free &amp; open-source ESP32 CAN / SSM / OBD-II broadcast platform for DIY gauges, around-the-car wireless automation, and ~100m home garage base stations.">
-  <meta property="og:image" content="assets/sim/cluster/hero_cluster.png">
+  <title>Automotive Telemetry — Open-source CAN, SSM2 &amp; OBD-II broadcast platform</title>
+  <meta name="description" content="Free and open-source ESP32 vehicle telemetry. One master node reads CAN, Subaru SSM2, and OBD-II, then broadcasts engineering units over ESP-NOW to displays, car relays, and home receivers up to ~100 m away.">
+  <meta property="og:title" content="Automotive Telemetry">
+  <meta property="og:description" content="ESP32 master node on the OBD port broadcasting CAN, SSM2, and OBD-II values over ESP-NOW to gauges, relays, and a home receiver.">
+  <meta property="og:image" content="assets/sim/cluster/track_dash.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
+  <script>
+    (function () {
+      try {
+        if (localStorage.getItem('at_theme') === 'night') {
+          document.documentElement.setAttribute('data-theme', 'night');
+        }
+      } catch (e) {}
+    })();
+  </script>
 </head>
 <body>
 
-  <!-- Top Navigation -->
   <header class="site-header">
-    <div class="container header-inner">
-      <a href="#top" class="brand" id="nav-brand-link">
-        <span class="brand-dial" aria-hidden="true"></span>
-        <div>Automotive <span>Telemetry</span></div>
+    <div class="wrap hdr-inner">
+      <a href="#top" class="brand" id="nav-brand">
+        <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="9.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-dasharray="44 20" transform="rotate(135 12 12)"></circle>
+          <line x1="12" y1="12" x2="17" y2="7.5" stroke="#c93622" stroke-width="2" stroke-linecap="round"></line>
+          <circle cx="12" cy="12" r="1.8" fill="currentColor"></circle>
+        </svg>
+        <span>Automotive Telemetry</span>
       </a>
 
-      <nav class="site-nav" id="siteNav" aria-label="Primary">
-        <a href="#platform" id="nav-platform">100m Platform</a>
-        <a href="#simulators" id="nav-simulators">Simulators</a>
-        <a href="#features" id="nav-features">Features</a>
+      <nav class="site-nav" id="siteNav" aria-label="Sections">
+        <a href="#platform" id="nav-platform">Platform</a>
+        <a href="#screens" id="nav-screens">Screens</a>
+        <a href="#status" id="nav-status">Status</a>
+        <a href="#hardware" id="nav-hardware">Hardware</a>
         <a href="#roadmap" id="nav-roadmap">Roadmap</a>
-        <a href="#community" id="nav-community">Community</a>
-        <a href="#docs" id="nav-docs">Build &amp; Docs</a>
+        <a href="#build" id="nav-build">Build</a>
       </nav>
 
-      <div class="header-actions">
-        <a class="btn btn-sm" id="header-fork-btn" href="https://github.com/Trigger-4622/automotive-telemetry/fork" target="_blank" rel="noopener">Fork</a>
-        <a class="btn btn-sm btn-primary" id="header-github-btn" href="https://github.com/Trigger-4622/automotive-telemetry" target="_blank" rel="noopener">Star on GitHub</a>
-        <button type="button" class="mobile-menu-btn" id="mobileMenuBtn" aria-expanded="false" aria-controls="siteNav">Menu</button>
+      <div class="hdr-actions">
+        <button type="button" class="theme-btn" id="themeToggleBtn" aria-label="Switch day or night theme">Night</button>
+        <a class="hdr-link" id="hdr-github" href="https://github.com/Trigger-4622/automotive-telemetry" target="_blank" rel="noopener">GitHub</a>
+        <button type="button" class="menu-btn" id="menuBtn" aria-expanded="false" aria-controls="siteNav">Menu</button>
       </div>
     </div>
   </header>
 
   <main id="top">
 
-    <!-- Hero Section -->
-    <section class="hero">
-      <div class="container hero-grid">
-        <div>
-          <span class="eyebrow">100% Free &amp; Open Source · DIY Hardware · Zero Cloud Lock-In</span>
-          <h1>An open wireless telemetry &amp; automation platform for your car.</h1>
-          <p class="hero-lead">
-            Built by enthusiasts, not sold as a product. One ESP32-S3 Master Node on the OBD port decodes the car's bus and broadcasts clean engineering values over ESP-NOW — feeding in-cabin gauges, wireless relays around the chassis, and even a home base station up to ~100 meters away when you pull into the driveway.
+    <!-- Intro + 3-display trio running in the reference car -->
+    <section class="intro">
+      <div class="wrap intro-grid">
+        <div class="intro-copy">
+          <h1>Automotive Telemetry</h1>
+          <p>
+            A free, open-source ESP32 setup for reading car data and broadcasting it over ESP-NOW. It started on a 2010 Subaru Legacy B4 (BM, EJ204, Lineartronic CVT) and is now moving toward more Subarus, K-Line cars, and generic OBD-II.
+          </p>
+          <p>
+            One ESP32-S3 on the OBD port listens to the CAN bus, polls OBD-II and Subaru SSM2 for what the car does not broadcast, learns passive frame layouts against the ECU's own answers, and sends plain engineering units over ESP-NOW to <code>FF:FF:FF:FF:FF:FF</code>. Anything on the same Wi-Fi channel can listen: the three displays in the car, relays around the chassis, or an ESP32 inside your garage up to ~100 m away.
           </p>
 
-          <div class="hero-cta">
-            <a href="https://github.com/Trigger-4622/automotive-telemetry" class="btn btn-primary" id="cta-repo-main" target="_blank" rel="noopener">Browse Source on GitHub</a>
-            <a href="#platform" class="btn" id="cta-platform">How the 100m Platform Works</a>
-            <a href="#roadmap" class="btn" id="cta-view-roadmap">Multi-Car Roadmap</a>
+          <div class="intro-links">
+            <a href="https://github.com/Trigger-4622/automotive-telemetry" class="btn btn-accent" id="cta-source" target="_blank" rel="noopener">View source on GitHub</a>
+            <a href="#hardware" class="btn" id="cta-hardware">Hardware &amp; flashing</a>
+            <a href="#status" class="btn" id="cta-status">On-car vs. experimental</a>
           </div>
 
-          <div class="telemetry-strip" aria-label="Engineering Highlights">
-            <div class="stat-item">
-              <div class="stat-val">~100 m</div>
-              <div class="stat-lbl">ESP-NOW outdoor range</div>
-            </div>
-            <div class="stat-item">
-              <div class="stat-val">&infin; Nodes</div>
-              <div class="stat-lbl">Zero pairing / broadcast</div>
-            </div>
-            <div class="stat-item">
-              <div class="stat-val">240 IDs</div>
-              <div class="stat-lbl">Standardized metrics</div>
-            </div>
-            <div class="stat-item">
-              <div class="stat-val">348</div>
-              <div class="stat-lbl">Host simulator checks</div>
-            </div>
-          </div>
+          <p class="small-note">
+            No cloud account, no phone app required, nothing for sale. Every display runs its own settings page at <code>192.168.4.1</code>, and the master firmware runs inside a PC car simulator so you can work on it without hardware.
+          </p>
         </div>
 
-        <!-- Interactive Live Simulator Render Stage -->
-        <div class="hero-stage" aria-label="Real Firmware Simulator Output">
-          <div class="stage-cluster-bezel">
-            <img id="heroClusterImg" src="assets/sim/cluster/hero_cluster.png" alt="4.3-inch cluster simulator render">
-          </div>
-          <div class="stage-bottom-row">
-            <div class="stage-round-bezel">
-              <img id="heroRoundImg" src="assets/sim/round/dash.png" alt="1.28-inch round display simulator render">
+        <div class="trio-stage" aria-label="Three displays in the reference car">
+          <div class="trio-cluster-wrap">
+            <div class="bezel-wide">
+              <img id="trioClusterImg" src="assets/sim/cluster/track_dash.png" alt="4.3-inch center console display running the track dash">
             </div>
-            <div class="stage-caption">
-              <h2 id="heroSceneTitle">One Master Broadcast &rarr; Any Number of Listeners</h2>
-              <p id="heroSceneDesc">The Master reads 500 kbps CAN + SSM2 + OBD-II and broadcasts engineering units over ESP-NOW. Screens and automation nodes just listen.</p>
-              <div class="stage-switcher" id="heroSceneButtons" role="group" aria-label="Switch simulated driving scene"></div>
+            <div class="device-label">
+              <span>4.3" console (screen2-cluster, 480×272)</span>
+              <span id="trioClusterTag">race.json · track dash</span>
             </div>
           </div>
-        </div>
-      </div>
-    </section>
 
-    <!-- Live GitHub Repository Statistics & Activity Pulse -->
-    <section class="gh-pulse-strip" aria-label="Live GitHub Repository Statistics">
-      <div class="container gh-pulse-inner">
-        <div class="gh-stats-row">
-          <a class="gh-stat-pill" id="ghCiLink" href="https://github.com/Trigger-4622/automotive-telemetry/actions/workflows/ci.yml" target="_blank" rel="noopener">
-            <span class="k">CI Suites &amp; Builds</span>
-            <span class="v" id="ghCiVal" style="color:var(--status-verified);">Passing</span>
-          </a>
-          <a class="gh-stat-pill" id="ghCommitsLink" href="https://github.com/Trigger-4622/automotive-telemetry/commits/main" target="_blank" rel="noopener">
-            <span class="k">Commits on main</span>
-            <span class="v" id="ghCommitsVal">94+</span>
-          </a>
-          <a class="gh-stat-pill" id="ghPrsLink" href="https://github.com/Trigger-4622/automotive-telemetry/pulls?q=is%3Apr" target="_blank" rel="noopener">
-            <span class="k">Merged PRs</span>
-            <span class="v" id="ghPrsVal">27+</span>
-          </a>
-          <a class="gh-stat-pill" id="ghStarsLink" href="https://github.com/Trigger-4622/automotive-telemetry/stargazers" target="_blank" rel="noopener">
-            <span class="k">GitHub Stars</span>
-            <span class="v" id="ghStarsVal">0</span>
-          </a>
-          <a class="gh-stat-pill" id="ghForksLink" href="https://github.com/Trigger-4622/automotive-telemetry/network/members" target="_blank" rel="noopener">
-            <span class="k">Community Forks</span>
-            <span class="v" id="ghForksVal">0</span>
-          </a>
-          <a class="gh-stat-pill" id="ghIssuesLink" href="https://github.com/Trigger-4622/automotive-telemetry/issues" target="_blank" rel="noopener">
-            <span class="k">Open Issues</span>
-            <span class="v" id="ghIssuesVal">0</span>
-          </a>
-        </div>
+          <div class="trio-rounds">
+            <div class="round-unit">
+              <div class="bezel-round">
+                <img id="trioDailyImg" src="assets/sim/round/dash.png" alt="1.28-inch regular round display">
+              </div>
+              <div class="device-label">
+                <span>Regular round</span>
+                <span id="trioDailyTag">daily.json</span>
+              </div>
+            </div>
 
-        <div class="gh-meta-row">
-          <div class="gh-commit-line" id="ghLatestCommit">
-            Repository: <a href="https://github.com/Trigger-4622/automotive-telemetry" target="_blank" rel="noopener">Trigger-4622/automotive-telemetry</a> · Open-source C++ / LVGL / ESP-NOW
+            <div class="round-unit">
+              <div class="bezel-round">
+                <img id="trioRaceImg" src="assets/sim/round/tachometer.png" alt="1.28-inch race round display">
+              </div>
+              <div class="device-label">
+                <span>Race round</span>
+                <span id="trioRaceTag">race.json</span>
+              </div>
+            </div>
           </div>
-          <div class="gh-lang-wrap" aria-label="Repository language breakdown">
-            <div class="gh-lang-bar" id="ghLangBar"></div>
+
+          <div class="trio-controls">
+            <div class="scene-tabs" id="trioSceneTabs" role="tablist" aria-label="Preview driving state"></div>
+            <p class="scene-caption" id="trioSceneCaption"></p>
           </div>
-          <div class="gh-lang-legend" id="ghLangLegend"></div>
         </div>
       </div>
     </section>
 
-    <!-- More Than Gauges: The 100m Wireless Platform Section -->
+    <!-- Single-line GitHub metadata bar -->
+    <div class="gh-bar" aria-label="Repository status">
+      <div class="wrap gh-bar-inner">
+        <a class="gh-ci" id="ghCiLink" href="https://github.com/Trigger-4622/automotive-telemetry/actions/workflows/ci.yml" target="_blank" rel="noopener">
+          <span class="gh-ci-dot" aria-hidden="true"></span>
+          <span id="ghCiText">CI: passing</span>
+        </a>
+        <span class="gh-sep">·</span>
+        <a id="ghCommitsLink" href="https://github.com/Trigger-4622/automotive-telemetry/commits/main" target="_blank" rel="noopener">
+          <span id="ghCommitsText">142 commits</span>
+        </a>
+        <span class="gh-sep">·</span>
+        <a id="ghPrsLink" href="https://github.com/Trigger-4622/automotive-telemetry/pulls?q=is%3Apr+is%3Amerged" target="_blank" rel="noopener">
+          <span id="ghPrsText">39 merged PRs</span>
+        </a>
+        <span class="gh-sep">·</span>
+        <span class="gh-commit" id="ghLatestCommit">
+          <a href="https://github.com/Trigger-4622/automotive-telemetry/commit/30172b5" target="_blank" rel="noopener">30172b5</a> Merge pull request #39 (Screen layouts tuned on the car's own drives)
+        </span>
+        <span class="gh-lang" aria-label="Language share">
+          <span class="lang-bar" id="ghLangBar"></span>
+          <span id="ghLangText">C / C++ / HTML</span>
+        </span>
+        <span class="gh-sep" id="ghSocialSep" hidden>·</span>
+        <a id="ghSocialLink" href="https://github.com/Trigger-4622/automotive-telemetry" target="_blank" rel="noopener" hidden>
+          <span id="ghSocialText"></span>
+        </a>
+      </div>
+    </div>
+
+    <!-- Section 1: Wireless platform -->
     <section class="section" id="platform">
-      <div class="container">
+      <div class="wrap">
         <div class="section-head">
           <div>
-            <span class="eyebrow">Why Broadcast ESP-NOW Changes Everything</span>
-            <h2>Not Just Two Screens — It's a 100-Meter Wireless Platform</h2>
-            <p class="section-sub">
-              Because the Master Node broadcasts connectionless packets to <code>FF:FF:FF:FF:FF:FF</code> with no pairing handshake and zero extra airtime per listener, you can drop cheap ESP32 slave nodes anywhere in the cabin, under the hood, or inside your house and garage.
-            </p>
-          </div>
-          <a href="https://github.com/Trigger-4622/automotive-telemetry/blob/main/docs/ARCHITECTURE.md" class="btn btn-sm" id="arch-full-doc-btn" target="_blank" rel="noopener">Wire Protocol Spec</a>
-        </div>
-
-        <div class="platform-layout">
-          <div class="platform-nodes">
-            <article class="platform-node-card">
-              <span class="range-tag">Home &amp; Driveway · Up to ~100 m</span>
-              <h3>Home / Garage Base Station</h3>
-              <p>
-                Leave a $4 ESP32 listening in your garage connected to <strong>Home Assistant / MQTT</strong>. As soon as your car comes within ~100 m (no slow Wi-Fi association needed!), your house sees live fuel level, battery health, oil-change countdown, and instant alerts if a check-engine DTC popped up on the drive — or opens the garage lights automatically.
-              </p>
-            </article>
-
-            <article class="platform-node-card">
-              <span class="range-tag">Chassis &amp; Engine Bay · Zero Firewall Wires</span>
-              <h3>Wireless Car Automation Nodes</h3>
-              <p>
-                Trigger intercooler water sprayers when <code>BOOST</code> + <code>IAT</code> cross a threshold, open an exhaust cutout in Sport mode, switch auxiliary radiator/trans-cooler fans from real ATF temp, or auto-start an action camera on standing launches — without pulling signal wires through the bulkhead.
-              </p>
-            </article>
-
-            <article class="platform-node-card">
-              <span class="range-tag">In-Cabin · Unlimited Listeners</span>
-              <h3>Custom Gauges, Shift Lights &amp; HUDs</h3>
-              <p>
-                Run the 1.28" round pod and 4.3" widescreen cluster side by side, or build an addressable LED shift-light strip, windshield HUD, or E-Ink service badge. None of them know what car they are in — they all read standardized engineering units.
-              </p>
-            </article>
-
-            <article class="platform-node-card">
-              <span class="range-tag">Trackside · ~100 m Line-of-Sight</span>
-              <h3>Pit-Wall Fly-By Telemetry Catcher</h3>
-              <p>
-                Set an ESP32 receiver on the pit wall during track days or autocross runs. Every time the car passes within range, capture live coolant/oil temps, knock correction, and warning flags straight to a laptop or phone.
-              </p>
-            </article>
-          </div>
-
-          <div class="platform-code-card">
-            <span class="eyebrow">1 Header File · Build Your Own Slave in Minutes</span>
-            <h3>Listening from any ESP32</h3>
+            <h2>How the wireless platform fits together</h2>
             <p>
-              Copy <a href="https://github.com/Trigger-4622/automotive-telemetry/blob/main/master/include/MasterPacket.h" target="_blank" rel="noopener"><code>MasterPacket.h</code></a> into any Arduino or ESP-IDF sketch. Every channel arrives already scaled to floats (<code>°C</code>, <code>rpm</code>, <code>km/h</code>, <code>bar</code>, <code>V</code>):
-            </p>
-            <pre class="cmd-block"><code><span class="comment">#include "MasterPacket.h"</span>
-
-void onDataRecv(const uint8_t *mac, const uint8_t *buf, int len) {
-  if (!telemetry_packet_valid(buf, len)) return;
-  const auto *pkt = (const MasterTelemetryPacket *)buf;
-
-  for (uint8_t i = 0; i < pkt->metric_count; ++i) {
-    const MetricEntry &amp;m = pkt->metrics[i];
-    if (!(m.flags &amp; METRIC_FLAG_VALID)) continue;
-
-    if (m.metric_id == METRIC_ID_DTC_TOTAL &amp;&amp; m.value > 0)
-      mqttPublish("car/alerts/dtc_count", m.value);
-    if (m.metric_id == METRIC_ID_SERVICE_KM &amp;&amp; m.value < 500)
-      mqttPublish("car/alerts/oil_due_km", m.value);
-    if (m.metric_id == METRIC_ID_FUEL_LEVEL)
-      mqttPublish("car/state/fuel_pct", m.value);
-  }
-}</code></pre>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Simulator & Hardware Renders Section -->
-    <section class="section" id="simulators">
-      <div class="container">
-        <div class="section-head">
-          <div>
-            <span class="eyebrow">Real Compiled Firmware Output</span>
-            <h2>Host Simulator, Web Portal &amp; Enclosure Renders</h2>
-            <p class="section-sub">
-              Every display screenshot below is generated directly by compiling the unmodified C++ display firmware and LVGL 8 on Linux (<code>python scripts/test_all.py</code>), alongside captures of the self-hosted web portals and OpenSCAD dash pod. Click any image to inspect.
+              The master knows about CAN IDs, OBD-II PIDs, and SSM2 addresses. The listeners know none of that. They read packed float values from <code>MasterPacket.h</code>, so adding another screen, a relay box, or a garage receiver needs zero pairing and zero changes to the master.
             </p>
           </div>
+          <a href="https://github.com/Trigger-4622/automotive-telemetry/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener">docs/ARCHITECTURE.md</a>
+        </div>
 
-          <div class="filter-bar" role="tablist" aria-label="Filter simulator screenshots">
-            <button type="button" class="tab-btn active" id="gal-filter-all" data-gallery-filter="all">All (20)</button>
-            <button type="button" class="tab-btn" id="gal-filter-cluster" data-gallery-filter="cluster">4.3" Cluster</button>
-            <button type="button" class="tab-btn" id="gal-filter-round" data-gallery-filter="round">1.28" Round</button>
-            <button type="button" class="tab-btn" id="gal-filter-driving" data-gallery-filter="driving">Driving &amp; Alerts</button>
-            <button type="button" class="tab-btn" id="gal-filter-portals" data-gallery-filter="portals">Web Portals</button>
-            <button type="button" class="tab-btn" id="gal-filter-enclosure" data-gallery-filter="enclosure">3D Dash Pod</button>
+        <div class="schematic" aria-label="Data flow from OBD-II port to wireless listeners">
+          <div class="sch-box">
+            <strong>OBD-II port</strong>
+            <span>500 kbps HS-CAN (pins 6/14)<br>K-Line planned (pin 7)</span>
+          </div>
+          <div class="sch-arrow" aria-hidden="true">-&gt;</div>
+          <div class="sch-box">
+            <strong>Master (ESP32-S3)</strong>
+            <span>listen-first CAN, OBD-II, SSM2,<br>learner, DTCs, 8 MB logs</span>
+          </div>
+          <div class="sch-arrow" aria-hidden="true">-&gt;</div>
+          <div class="sch-box">
+            <strong>ESP-NOW broadcast</strong>
+            <span>FF:FF:FF:FF:FF:FF · ch 1<br>&lt;= 205 B · ~100 m range</span>
+          </div>
+          <div class="sch-arrow" aria-hidden="true">-&gt;</div>
+          <div class="sch-box">
+            <strong>Any listener</strong>
+            <span>displays, chassis relays,<br>garage MQTT, pit wall</span>
           </div>
         </div>
 
-        <div class="gallery-grid" id="simulatorGalleryGrid"></div>
-      </div>
-    </section>
-
-    <!-- Organized Feature List (Verified vs Experimental) -->
-    <section class="section" id="features">
-      <div class="container">
-        <div class="section-head">
-          <div>
-            <span class="eyebrow">Honest Engineering Status</span>
-            <h2>What Works Today: Verified vs. Experimental</h2>
-            <p class="section-sub">
-              Everything tested on real hardware in a live car is marked <strong>Verified</strong>. Anything only proven in the host simulators or QEMU so far is clearly marked <strong>Experimental</strong>.
-            </p>
-          </div>
-          <a href="https://github.com/Trigger-4622/automotive-telemetry/blob/main/docs/FEATURES.md" class="btn btn-sm" id="features-md-link" target="_blank" rel="noopener">Full Markdown Matrix</a>
-        </div>
-
-        <div class="feature-legend">
-          <div>
-            <span class="status-badge status-verified">Verified</span>
-            <span>Passing host simulators <strong>and</strong> tested on real hardware in a live car (2010 Subaru Legacy B4 BM).</span>
-          </div>
-          <div>
-            <span class="status-badge status-experimental">Experimental</span>
-            <span>Built and passing C++ / LVGL / QEMU simulator suites; awaiting real-car validation or multi-model testing.</span>
-          </div>
-        </div>
-
-        <div class="catalogue-controls">
-          <div class="filter-bar" role="group" aria-label="Filter features">
-            <button type="button" class="tab-btn active" id="feat-filter-all" data-feature-filter="all">All</button>
-            <button type="button" class="tab-btn" id="feat-filter-verified" data-feature-filter="verified">Verified</button>
-            <button type="button" class="tab-btn" id="feat-filter-experimental" data-feature-filter="experimental">Experimental</button>
-            <button type="button" class="tab-btn" id="feat-filter-platform" data-feature-filter="platform">Platform</button>
-            <button type="button" class="tab-btn" id="feat-filter-master" data-feature-filter="master">Master Node</button>
-            <button type="button" class="tab-btn" id="feat-filter-displays" data-feature-filter="displays">Displays &amp; Studio</button>
-            <button type="button" class="tab-btn" id="feat-filter-safety" data-feature-filter="safety">Bus Safety &amp; OTA</button>
-          </div>
-
-          <input type="search" class="search-input" id="featureSearchInput" placeholder="Filter features (e.g. SSM2, BIU, ESP-NOW, OTA)..." aria-label="Filter features">
-        </div>
-
-        <p class="mono" id="featureCountLabel" style="font-size:0.8rem;color:var(--text-muted);margin-bottom:16px;"></p>
-
-        <div class="feature-grid" id="featureCatalogueGrid"></div>
-      </div>
-    </section>
-
-    <!-- Embedded Web Portals Showcase -->
-    <section class="section" id="portals">
-      <div class="container">
-        <div class="section-head">
-          <div>
-            <span class="eyebrow">Self-Hosted on Every ESP32 · No App Store · No Cloud</span>
-            <h2>Built-In Browser Portals</h2>
-            <p class="section-sub">
-              Join the device's Wi-Fi AP and open <code>http://192.168.4.1</code> from any phone or laptop. Both portals are compiled straight into the firmware binary and tested in CI with Node.js.
-            </p>
-          </div>
-        </div>
-
-        <div class="portal-showcase">
-          <article class="portal-card">
-            <img src="assets/portals/master_portal.png" alt="CAN Master Web Portal live telemetry view" data-portal-preview loading="lazy">
-            <div class="portal-card-body">
-              <h3>CAN Master Portal (<code>Telemetry-Master-Config</code>)</h3>
-              <p>
-                Inspect live values by source (<code>bus</code>, <code>OBD-II</code>, <code>SSM2</code>), watch the autonomous signal learner, run guided <strong>Teach by Doing</strong> captures, check TWAI bus error registers, read/clear DTCs, download CSV drive logs, and upload OTA updates.
-              </p>
+        <div class="platform-cols">
+          <dl class="def-list">
+            <div class="def-item">
+              <dt>
+                <span>Home or garage station</span>
+                <span class="range">~100 m range</span>
+              </dt>
+              <dd>
+                Put a cheap ESP32 indoors listening on channel 1 and talking to Home Assistant or MQTT. Because ESP-NOW needs no Wi-Fi association, the house picks up fuel level, battery voltage, oil-change distance, and any trouble code set during the drive as soon as you pull into the street.
+              </dd>
             </div>
-          </article>
-
-          <article class="portal-card">
-            <img src="assets/portals/gauge_studio.png" alt="Telemetry Dash Studio layout editor and live preview" data-portal-preview loading="lazy">
-            <div class="portal-card-body">
-              <h3>Gauge &amp; Dash Studio (<code>Telemetry-Gauge-Config</code>)</h3>
-              <p>
-                Edit screen layouts, needle/arc scales, warning lamps, background watchdogs, Day/Night brightness, and conditional <strong>AutoScreen</strong> rules with a live HTML5 canvas preview using exact <code>Palette.h</code> firmware colors.
-              </p>
+            <div class="def-item">
+              <dt>
+                <span>Relays around the car</span>
+                <span class="range">no firewall wire</span>
+              </dt>
+              <dd>
+                A slave board in the engine bay or trunk can switch an intercooler water spray, auxiliary fan, exhaust valve, or camera from real CAN/SSM values without routing signal wires through the bulkhead.
+              </dd>
             </div>
-          </article>
-        </div>
-      </div>
-    </section>
+            <div class="def-item">
+              <dt>
+                <span>Multiple cabin displays</span>
+                <span class="range">3 in reference car</span>
+              </dt>
+              <dd>
+                The 2010 Legacy runs two 1.28" round displays in the driver's line of sight (one for alerts and health, one for tach, G-meter, and timers) plus a 4.3" display on the center console for car info and diagnostics. Broadcast traffic costs the same whether 1 or 50 nodes listen.
+              </dd>
+            </div>
+            <div class="def-item">
+              <dt>
+                <span>Trackside receiver</span>
+                <span class="range">~100 m line-of-sight</span>
+              </dt>
+              <dd>
+                Set a receiver on the pit wall to catch coolant temp, CVT fluid temp, knock correction, and warning flags each time the car passes within radio range.
+              </dd>
+            </div>
+          </dl>
 
-    <!-- Multi-Vehicle & Protocol Expansion Roadmap -->
-    <section class="section" id="roadmap">
-      <div class="container">
-        <div class="section-head">
-          <div>
-            <span class="eyebrow">Where We Are Going Next</span>
-            <h2>Roadmap: Subaru Fleet &rarr; SSM Versions &rarr; K-Line &rarr; Generic OBD-II</h2>
-            <p class="section-sub">
-              Moving from one 2010 Legacy B4 to a multi-car open platform — while keeping every existing wireless display and listener node 100% compatible. Click any phase for engineering details.
-            </p>
-          </div>
-          <a href="https://github.com/Trigger-4622/automotive-telemetry/blob/main/docs/ROADMAP.md" class="btn btn-sm" id="roadmap-md-link" target="_blank" rel="noopener">Read docs/ROADMAP.md</a>
-        </div>
-
-        <div class="roadmap-track" id="roadmapSelectorTrack" role="tablist" aria-label="Expansion Roadmap Phases"></div>
-
-        <div class="phase-detail" id="roadmapPhaseDetail" aria-live="polite"></div>
-      </div>
-    </section>
-
-    <!-- Open-Source Community & Contribution Section -->
-    <section class="section" id="community">
-      <div class="container">
-        <div class="section-head">
-          <div>
-            <span class="eyebrow">Built in the Open · Hackers &amp; Makers Welcome</span>
-            <h2>Join the Community &amp; Build With Us</h2>
-            <p class="section-sub">
-              You don't even need the hardware on your desk to hack on the code — the entire Master bus simulator and LVGL screen harnesses compile and run natively on PC.
-            </p>
-          </div>
-        </div>
-
-        <div class="community-grid">
-          <article class="community-card">
-            <span class="range-tag">01 · Vehicle Profiles</span>
-            <h3>Share Car Configs &amp; Logs</h3>
-            <p>
-              Mapped passive CAN IDs with Teach-by-Doing or captured a <code>candump</code> log on another Subaru (or any CAN vehicle)? Open a PR adding your JSON preset to <code>master/configs/</code> so the next owner gets plug-and-play signals.
-            </p>
-            <a class="btn btn-sm" id="comm-configs-btn" href="https://github.com/Trigger-4622/automotive-telemetry/tree/main/master/configs" target="_blank" rel="noopener">View Presets</a>
-          </article>
-
-          <article class="community-card">
-            <span class="range-tag">02 · Wireless Nodes</span>
-            <h3>Build New ESP-NOW Slaves</h3>
-            <p>
-              Build a Home Assistant / MQTT garage receiver, a NeoPixel shift light, an active-aero/fan relay controller, or port a new ESP32 display panel using <code>MasterPacket.h</code>.
-            </p>
-            <a class="btn btn-sm" id="comm-packet-btn" href="https://github.com/Trigger-4622/automotive-telemetry/blob/main/master/include/MasterPacket.h" target="_blank" rel="noopener">Read MasterPacket.h</a>
-          </article>
-
-          <article class="community-card">
-            <span class="range-tag">03 · Hardware Testing</span>
-            <h3>Test Experimental Modules</h3>
-            <p>
-              Help test the Experimental multi-ECU scanner, 5th-gen Subaru BIU blocks, or upcoming K-Line &amp; generic OBD-II branches on real cars and share what your ECUs answer.
-            </p>
-            <a class="btn btn-sm" id="comm-issues-btn" href="https://github.com/Trigger-4622/automotive-telemetry/issues/new" target="_blank" rel="noopener">Open an Issue</a>
-          </article>
-
-          <article class="community-card">
-            <span class="range-tag">04 · Sim-First PRs</span>
-            <h3>Contribute Protocol Code</h3>
-            <p>
-              Every PR runs 348 host simulator checks and compiles all three firmwares in GitHub Actions, attaching rendered LVGL PNGs so UI and protocol changes are easy to review.
-            </p>
-            <a class="btn btn-sm" id="comm-pulls-btn" href="https://github.com/Trigger-4622/automotive-telemetry/pulls" target="_blank" rel="noopener">Pull Requests</a>
-          </article>
-        </div>
-      </div>
-    </section>
-
-    <!-- Documentation Index & Quickstart Commands -->
-    <section class="section" id="docs">
-      <div class="container">
-        <div class="section-head">
-          <div>
-            <span class="eyebrow">Clone · Simulate · Flash</span>
-            <h2>Quickstart &amp; Technical Documentation</h2>
-            <p class="section-sub">
-              Three standalone PlatformIO projects backed by host C++ simulators, LVGL screenshot harnesses, Node.js portal tests, and dual-core ESP32-S3 QEMU emulation.
-            </p>
-          </div>
-        </div>
-
-        <div class="docs-grid">
           <div class="code-panel">
-            <h3>Run Host Simulators on PC (No Hardware Needed)</h3>
-            <p>Compiles the unmodified Master and Display firmwares natively and renders every LVGL screenshot into <code>test_host/shots/</code>:</p>
-            <pre class="cmd-block"><code><span class="comment"># Install multilib + pinned ArduinoJson &amp; LVGL on Linux</span>
+            <div class="code-tabs">
+              <div class="tab-strip" role="tablist" aria-label="Wire protocol views">
+                <button type="button" class="code-tab active" id="platTabListener" data-plat-tab="listener" role="tab" aria-selected="true">Minimal listener (C++)</button>
+                <button type="button" class="code-tab" id="platTabPacket" data-plat-tab="packet" role="tab" aria-selected="false">Packet layout (205 B)</button>
+              </div>
+              <button type="button" class="copy-btn" id="platCopyBtn">Copy</button>
+            </div>
+            <pre class="code-body" id="platCodeBody"></pre>
+            <div class="code-foot" id="platCodeFoot"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 2: Screens, web portals & 3D housing -->
+    <section class="section" id="screens">
+      <div class="wrap">
+        <div class="section-head">
+          <div>
+            <h2>Screens, web portals &amp; 3D housing</h2>
+            <p>
+              All display images are rendered by compiling the unmodified C++ UI code and LVGL 8.4 on Linux (<code>python3 scripts/test_all.py</code>). Click any frame to view it full size.
+            </p>
+          </div>
+          <div class="filter-strip" role="tablist" aria-label="Filter renders">
+            <button type="button" class="f-btn active" id="gal-all" data-gal="all">All</button>
+            <button type="button" class="f-btn" id="gal-cluster" data-gal="cluster">4.3" Cluster</button>
+            <button type="button" class="f-btn" id="gal-round" data-gal="round">1.28" Round</button>
+            <button type="button" class="f-btn" id="gal-enclosure" data-gal="enclosure">3D Housing</button>
+          </div>
+        </div>
+
+        <div class="gallery-grid" id="galleryGrid"></div>
+
+        <h3 class="subhead">Built-in web pages (<code>192.168.4.1</code>)</h3>
+        <div class="portal-grid">
+          <article class="browser-card">
+            <div class="browser-bar">
+              <span>Telemetry-Master-Config</span>
+              <span class="browser-addr">http://192.168.4.1</span>
+            </div>
+            <button type="button" class="browser-shot" data-portal-src="assets/portals/master_portal.png" data-portal-title="Master Web Portal" data-portal-desc="Redesigned 5-tab master portal (gzipped in flash): live values by source, learner state, BT ELM327 status, bus error registers, DTCs, drive logs, and OTA update.">
+              <img src="assets/portals/master_portal.png" alt="Master node web portal Home tab showing live bus, OBD-II, SSM2, and ELM327 bridge status" loading="lazy">
+            </button>
+            <div class="browser-body">
+              <h4>Master Web Portal</h4>
+              <p>Gzipped straight into the master firmware. Five tabs, polling only what is visible on screen.</p>
+              <ul>
+                <li><strong>Home:</strong> Live bus load, ESP-NOW rate, Bluetooth ELM327 cache hit rate, and filterable metrics tagged <code>BUS</code>, <code>OBD-II</code>, or <code>SSM2</code>.</li>
+                <li><strong>Signals:</strong> Autonomous learner progress, manual signal mapping, and Teach-by-Doing wizard.</li>
+                <li><strong>Bus:</strong> Error-code capture register, frame miss stats, raw recorder, and PSRAM black box controls.</li>
+                <li><strong>Car &amp; Settings:</strong> DTC reader/clearer, oil-change reset, computer discovery, CSV drive logs, CAN pins, and Wi-Fi OTA upload.</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="browser-card">
+            <div class="browser-bar">
+              <span>Telemetry-Gauge-Config</span>
+              <span class="browser-addr">http://192.168.4.1</span>
+            </div>
+            <button type="button" class="browser-shot" data-portal-src="assets/portals/gauge_studio.png" data-portal-title="Gauge & Dash Studio" data-portal-desc="Embedded display editor showing the 4.3-inch race_dash live preview, shift-light settings, theme tab, and 269 named metrics from MasterPacket.h.">
+              <img src="assets/portals/gauge_studio.png" alt="Gauge Studio editor showing 4.3-inch race_dash layout preview" loading="lazy">
+            </button>
+            <div class="browser-body">
+              <h4>Gauge Studio (displays)</h4>
+              <p>Hold the touch screen 5 s (or the side button 2.5 s) to open the display's own AP and edit layouts without reflashing.</p>
+              <ul>
+                <li><strong>Screens &amp; Themes:</strong> Live canvas preview for round and 4.3" boards, plus built-in themes and drag-and-drop Custom Canvas on the cluster.</li>
+                <li><strong>Lamps &amp; Watchdog:</strong> Telltale assignments and global raw-value safety limits evaluated across all screens.</li>
+                <li><strong>Settings &amp; Device:</strong> Live Day/Night backlight sliders, network channel, background images, and streamed layout saves (~1.5 KB RAM peak).</li>
+              </ul>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 3: Verified vs. Experimental status table -->
+    <section class="section" id="status">
+      <div class="wrap">
+        <div class="section-head">
+          <div>
+            <h2>What works today</h2>
+            <p>
+              <strong>On-car</strong> means tested in the host simulators and used on the 2010 Subaru Legacy B4. <strong>Experimental</strong> means built and passing host simulator or QEMU tests, waiting on full car validation.
+            </p>
+          </div>
+          <a href="https://github.com/Trigger-4622/automotive-telemetry/blob/main/docs/FEATURES.md" target="_blank" rel="noopener">docs/FEATURES.md</a>
+        </div>
+
+        <div class="table-toolbar">
+          <div class="filter-strip" role="group" aria-label="Filter by status">
+            <button type="button" class="f-btn active" id="st-all" data-st="all">All</button>
+            <button type="button" class="f-btn" id="st-oncar" data-st="oncar">On-car</button>
+            <button type="button" class="f-btn" id="st-exp" data-st="exp">Experimental</button>
+          </div>
+          <div class="table-controls">
+            <select class="select-box" id="statusAreaSelect" aria-label="Filter by area">
+              <option value="all">All areas</option>
+              <option value="Platform">Wireless platform</option>
+              <option value="Master">Master node</option>
+              <option value="Safety & logs">Bus safety &amp; logs</option>
+              <option value="Bluetooth ELM327">Bluetooth ELM327</option>
+              <option value="Displays">Displays &amp; Studio</option>
+            </select>
+            <input type="search" class="search-box" id="statusSearch" placeholder="Filter by keyword..." aria-label="Search features">
+          </div>
+        </div>
+
+        <div class="table-count" id="statusCount"></div>
+
+        <div class="table-wrap">
+          <table class="data-table status-table">
+            <thead>
+              <tr>
+                <th>Feature</th>
+                <th>Area</th>
+                <th>Status</th>
+                <th>Details</th>
+                <th>Source</th>
+              </tr>
+            </thead>
+            <tbody id="statusTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 4: Hardware & wiring -->
+    <section class="section" id="hardware">
+      <div class="wrap">
+        <div class="section-head">
+          <div>
+            <h2>Hardware &amp; wiring</h2>
+            <p>
+              Three standalone PlatformIO projects built from off-the-shelf ESP32 boards. Full pin maps and board quirks live in each project's header and README.
+            </p>
+          </div>
+        </div>
+
+        <div class="filter-strip" role="tablist" aria-label="Select hardware node">
+          <button type="button" class="f-btn active" id="hw-tab-master" data-hw="master" role="tab" aria-selected="true">Master Node (ESP32-S3)</button>
+          <button type="button" class="f-btn" id="hw-tab-round" data-hw="round" role="tab" aria-selected="false">1.28" Round Pod (ESP32-C3)</button>
+          <button type="button" class="f-btn" id="hw-tab-cluster" data-hw="cluster" role="tab" aria-selected="false">4.3" Dash Cluster (JC4827W543)</button>
+        </div>
+
+        <div class="hw-panel" id="hwPanel"></div>
+      </div>
+    </section>
+
+    <!-- Section 5: Roadmap -->
+    <section class="section" id="roadmap">
+      <div class="wrap">
+        <div class="section-head">
+          <div>
+            <h2>Roadmap</h2>
+            <p>
+              Expanding from one Legacy B4 to more Subarus, more SSM versions, K-Line, and generic OBD-II. All protocol work stays inside the master node, so existing displays and listener nodes keep working.
+            </p>
+          </div>
+          <a href="https://github.com/Trigger-4622/automotive-telemetry/blob/main/docs/ROADMAP.md" target="_blank" rel="noopener">docs/ROADMAP.md</a>
+        </div>
+
+        <div class="roadmap-list">
+          <div class="rm-row">
+            <div class="rm-phase">
+              <span class="badge badge-ok">Now</span>
+              <strong>Baseline</strong>
+              <span class="rm-cars">2010 Legacy B4 (BM)<br>EJ204 · TR690 CVT</span>
+            </div>
+            <div class="rm-content">
+              <h3>500 kbps Subaru CAN, SSM2-over-CAN, and OBD-II</h3>
+              <p>Running daily with three displays, passive signal learning, drive logging, raw bus recording, and Wi-Fi OTA rollback.</p>
+            </div>
+          </div>
+
+          <div class="rm-row">
+            <div class="rm-phase">
+              <span class="badge badge-plan">Phase 1</span>
+              <strong>Subaru CAN fleet</strong>
+              <span class="rm-cars">BL/BP · GR/GV · SH<br>GP/GJ · SJ · VA · SGP</span>
+            </div>
+            <div class="rm-content">
+              <h3>Cover more Subaru CAN generations (2005–2024+)</h3>
+              <ul>
+                <li><strong>JSON presets:</strong> Turn the 2005–2009 open-can-db maps and QEMU-replayed 2012 Impreza / 2017 Forester captures into uploadable files in <code>master/configs/</code>, and handle gatewayed SGP ports.</li>
+                <li><strong>Learner fixes:</strong> Resolve the 12-bit vs. 14-bit RPM width tie on drives under 4,095 rpm, prefer whole-vehicle speed (<code>0x0D1</code>/<code>0x333</code>) over one wheel, and anchor unsigned speed/RPM fits at 0.</li>
+                <li><strong>Preset matching:</strong> Suggest a matching config from VIN WMI, SSM ROM ID, and active CAN IDs on first plug-in.</li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="rm-row">
+            <div class="rm-phase">
+              <span class="badge badge-plan">Phase 2</span>
+              <strong>SSM versions</strong>
+              <span class="rm-cars">4EAT/5EAT · CVT<br>FA20/FA24 · EE20</span>
+            </div>
+            <div class="rm-content">
+              <h3>Decouple SSM2 and add TCM, UDS, and optional SSM1</h3>
+              <ul>
+                <li><strong>Transport split:</strong> Move <code>Ssm2.cpp</code> to a transport-independent <code>Ssm2Codec</code> with <code>IsoTpCanTransport</code> first and <code>KLineSsmTransport</code> ready for Phase 3.</li>
+                <li><strong>TCM &amp; DIT parameters:</strong> Poll transmission controllers (<code>0x7E1</code>) for ATF/CVTF temp, pulley speeds, and line pressure; add FA20/FA24 DIT and diesel parameter definitions.</li>
+                <li><strong>SSM-III / IV over UDS:</strong> Add a <code>ReadDataByIdentifier</code> (<code>0x22</code>/<code>0x2A</code>) poll table for newer Subarus that dropped <code>0xA8</code> memory reads, plus optional 1953 baud SSM1 for pre-1999 cars.</li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="rm-row">
+            <div class="rm-phase">
+              <span class="badge badge-plan">Phase 3</span>
+              <strong>K-Line</strong>
+              <span class="rm-cars">1999–2008 Subarus<br>ISO 9141 / KWP2000</span>
+            </div>
+            <div class="rm-content">
+              <h3>Add K-Line hardware alongside CAN on the master node</h3>
+              <ul>
+                <li><strong>Unified board:</strong> Keep <code>SN65HVD230</code> / <code>TJA1051T/3</code> on pins 6/14 and add an <code>L9637D</code> or <code>MC33660</code> on <code>UART1</code> (GPIO 17/18 to OBD pin 7) plus an <code>ADC1</code> battery divider to wake on alternator voltage.</li>
+                <li><strong>SSM2 over K-Line:</strong> Run <code>Ssm2Codec</code> at 4800 baud 8N1 with local-echo stripping (<code>0x80</code> framing to ECM <code>0x10</code> and TCM <code>0x18</code>) for GD/GG WRX/STI, SG Forester, and BE/BH Legacy.</li>
+                <li><strong>ISO 14230-4 &amp; ISO 9141-2:</strong> Add timed 25 ms fast init and 5-baud slow init (<code>0x33</code>) at 10.4 kbps with automatic P3 keep-alive, plus a K-Line mock in <code>master/test_host</code>.</li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="rm-row">
+            <div class="rm-phase">
+              <span class="badge badge-plan">Phase 4</span>
+              <strong>Generic OBD-II &amp; nodes</strong>
+              <span class="rm-cars">1996+ / 2001+ cars<br>Home &amp; relay slaves</span>
+            </div>
+            <div class="rm-content">
+              <h3>Auto-detect any OBD-II car and add reference slave sketches</h3>
+              <ul>
+                <li><strong>Auto protocol detection:</strong> CAN done (simulator-tested): the bitrate found by listening (500/250/125/1000 kbps), 11-bit or 29-bit OBD-II, the make from the VIN, SSM2 only on Subarus. Still to come: K-Line fallbacks and gateway cars.</li>
+                <li><strong>Full J1979 &amp; OpenDBC:</strong> Walk PID bitmaps <code>0x00–0xC0</code>, compute boost from <code>MAP - BARO</code>, and ship a <code>dbc_to_config.py</code> converter for comma.ai <code>opendbc</code> files.</li>
+                <li><strong>Extra listener sketches (<code>nodes/</code>):</strong> Reference ESP32 firmware for a garage/home MQTT receiver (~100 m Home Assistant alerts) and a rule-driven chassis relay board.</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 6: Build, simulate & contribute -->
+    <section class="section" id="build">
+      <div class="wrap">
+        <div class="section-head">
+          <div>
+            <h2>Build, simulate &amp; contribute</h2>
+            <p>
+              GitHub Actions runs five test suites (<code>sync</code>, <code>master</code>, <code>master-psram</code>, <code>screen1</code>, <code>screen2</code>) and builds all three firmwares on every PR and push to <code>main</code>.
+            </p>
+          </div>
+        </div>
+
+        <div class="build-grid">
+          <div>
+            <div class="cmd-box">
+              <div class="cmd-head">
+                <span>Run host simulators (no hardware needed)</span>
+                <button type="button" class="copy-btn" data-copy-target="cmdSim">Copy</button>
+              </div>
+              <pre id="cmdSim"><span class="c"># One-time Linux setup (gcc-multilib, ArduinoJson, LVGL)</span>
 SKIP_PIO=1 bash scripts/cloud-setup.sh --force
 
-<span class="comment"># Run contract sync + Master car sim + Screen 1 &amp; 2 LVGL suites</span>
+<span class="c"># Run sync checks + master sim + both display harnesses</span>
 python3 scripts/test_all.py
 
-<span class="comment"># Convert a raw bus capture from the Master portal to candump</span>
-python3 master/tools/canrec.py canrec.bin --events</code></pre>
-          </div>
+<span class="c"># Convert a raw recording or black box dump to candump</span>
+python3 master/tools/canrec.py canrec.bin --events</pre>
+            </div>
 
-          <div class="code-panel">
-            <h3>Build &amp; Flash Firmware (PlatformIO)</h3>
-            <p>Plain uploads keep saved settings, learned CAN signals, custom layouts, and touch calibration intact. <strong>Never run <code>uploadfs</code> on a display.</strong></p>
-            <pre class="cmd-block"><code><span class="comment"># Build &amp; flash Master Node (ESP32-S3 16 MB)</span>
-pio run -d master -t upload
-
-<span class="comment"># Build &amp; flash Screen 1 (1.28" Round ESP32-C3)</span>
+            <div class="cmd-box">
+              <div class="cmd-head">
+                <span>Build &amp; flash with PlatformIO</span>
+                <button type="button" class="copy-btn" data-copy-target="cmdFlash">Copy</button>
+              </div>
+              <pre id="cmdFlash">pio run -d master -t upload
 pio run -d screens/screen1-round -t upload
-
-<span class="comment"># Build &amp; flash Screen 2 (4.3" Cluster JC4827W543)</span>
-pio run -d screens/screen2-cluster -t upload</code></pre>
+pio run -d screens/screen2-cluster -t upload</pre>
+            </div>
+            <p class="warn-line">
+              Do not run <code>pio run -t uploadfs</code> on the displays: it wipes the layout and touch calibration. Plain <code>upload</code> keeps settings on all three boards.
+            </p>
           </div>
-        </div>
 
-        <div class="doc-links-grid">
-          <a class="doc-link-card" id="doc-card-features" href="https://github.com/Trigger-4622/automotive-telemetry/blob/main/docs/FEATURES.md" target="_blank" rel="noopener">
-            <span class="doc-path">docs/FEATURES.md</span>
-            <h4>Verified vs. Experimental</h4>
-            <p>Full technical list of what is car-tested vs. simulator-only across Master, Displays, and Platform.</p>
-          </a>
+          <div>
+            <div class="table-wrap">
+              <table class="data-table doc-table">
+                <thead>
+                  <tr>
+                    <th>Document</th>
+                    <th>What is in it</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><a href="https://github.com/Trigger-4622/automotive-telemetry/blob/main/master/BRINGUP.md" target="_blank" rel="noopener">master/BRINGUP.md</a></td>
+                    <td>Bench check, first plug-in, transceiver wiring, sleep, and safety notes.</td>
+                  </tr>
+                  <tr>
+                    <td><a href="https://github.com/Trigger-4622/automotive-telemetry/blob/main/master/ELM327_SMART_BRIDGE.md" target="_blank" rel="noopener">master/ELM327_SMART_BRIDGE.md</a></td>
+                    <td>BLE dual-profile GATT, HC-05 Classic UART1 wiring, and safety gates.</td>
+                  </tr>
+                  <tr>
+                    <td><a href="https://github.com/Trigger-4622/automotive-telemetry/blob/main/master/P1718_DIAGNOSIS.md" target="_blank" rel="noopener">master/P1718_DIAGNOSIS.md</a></td>
+                    <td>Why active error frames caused Subaru P1718 and how passive TX fixes it.</td>
+                  </tr>
+                  <tr>
+                    <td><a href="https://github.com/Trigger-4622/automotive-telemetry/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener">docs/ARCHITECTURE.md</a></td>
+                    <td><code>MasterPacket.h</code> bytes, metric ID ranges, partitions, and QEMU tests.</td>
+                  </tr>
+                  <tr>
+                    <td><a href="https://github.com/Trigger-4622/automotive-telemetry/blob/main/screens/screen1-round/enclosure/README.md" target="_blank" rel="noopener">enclosure/README.md</a></td>
+                    <td>OpenSCAD measurements, PETG/ASA print settings, and magnet assembly.</td>
+                  </tr>
+                  <tr>
+                    <td><a href="https://github.com/Trigger-4622/automotive-telemetry/blob/main/screens/screen1-round/layouts/README.md" target="_blank" rel="noopener">layouts/README.md</a></td>
+                    <td>How the three displays divide alerts and thresholds from real drives.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
 
-          <a class="doc-link-card" id="doc-card-roadmap" href="https://github.com/Trigger-4622/automotive-telemetry/blob/main/docs/ROADMAP.md" target="_blank" rel="noopener">
-            <span class="doc-path">docs/ROADMAP.md</span>
-            <h4>Multi-Vehicle Roadmap</h4>
-            <p>Subaru CAN generations, SSM2/SSM-III UDS, UART1 K-Line hardware, generic OBD-II &amp; Home nodes.</p>
-          </a>
-
-          <a class="doc-link-card" id="doc-card-arch" href="https://github.com/Trigger-4622/automotive-telemetry/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener">
-            <span class="doc-path">docs/ARCHITECTURE.md</span>
-            <h4>Architecture &amp; Pinouts</h4>
-            <p>MasterPacket.h wire contract, ESP32-S3 / C3 pin maps, partition tables, and simulator internals.</p>
-          </a>
-
-          <a class="doc-link-card" id="doc-card-bringup" href="https://github.com/Trigger-4622/automotive-telemetry/blob/main/master/BRINGUP.md" target="_blank" rel="noopener">
-            <span class="doc-path">master/BRINGUP.md</span>
-            <h4>Vehicle Bring-Up &amp; Safety</h4>
-            <p>Step-by-step bench check, first car plug-in, passive TX bus safety, and Teach-by-Doing guide.</p>
-          </a>
-
-          <a class="doc-link-card" id="doc-card-screen1" href="https://github.com/Trigger-4622/automotive-telemetry/blob/main/screens/screen1-round/README.md" target="_blank" rel="noopener">
-            <span class="doc-path">screens/screen1-round/</span>
-            <h4>1.28" Round Display &amp; Pod</h4>
-            <p>Controls, gestures, watchdog behavior, daily/race presets, and 3D-printable magnetic dash housing.</p>
-          </a>
-
-          <a class="doc-link-card" id="doc-card-screen2" href="https://github.com/Trigger-4622/automotive-telemetry/blob/main/screens/screen2-cluster/README.md" target="_blank" rel="noopener">
-            <span class="doc-path">screens/screen2-cluster/</span>
-            <h4>4.3" Widescreen Cluster</h4>
-            <p>Quad-SPI NV3041A setup, GT911 touch calibration, widescreen cluster/bars screens, and DMA notes.</p>
-          </a>
+            <ul class="contrib-list">
+              <li><strong>Car presets:</strong> Mapped a car with Teach-by-Doing? Add its JSON to <a href="https://github.com/Trigger-4622/automotive-telemetry/tree/main/master/configs" target="_blank" rel="noopener"><code>master/configs/</code></a>.</li>
+              <li><strong>Experimental testing:</strong> Try the ELM327 bridge, PSRAM black box, computer scanner, or CAN Pal and report results in <a href="https://github.com/Trigger-4622/automotive-telemetry/issues" target="_blank" rel="noopener">Issues</a>.</li>
+              <li><strong>New listeners:</strong> Share a garage MQTT bridge, shift light, or relay sketch using <code>MasterPacket.h</code>.</li>
+            </ul>
+          </div>
         </div>
       </div>
     </section>
 
   </main>
 
-  <!-- Footer -->
   <footer class="site-footer">
-    <div class="container footer-inner">
-      <div>
-        <strong style="color:var(--text-primary);">Automotive Telemetry</strong> · 100% Free &amp; Open-Source Community Project (No Cloud, No Subscriptions, Build It Yourself)
-      </div>
-      <div class="mono">
-        <a href="https://github.com/Trigger-4622/automotive-telemetry" target="_blank" rel="noopener">github.com/Trigger-4622/automotive-telemetry</a>
-      </div>
+    <div class="wrap footer-inner">
+      <span>Automotive Telemetry — free and open source, built to run locally on your own hardware.</span>
+      <a class="mono" href="https://github.com/Trigger-4622/automotive-telemetry" target="_blank" rel="noopener">Trigger-4622/automotive-telemetry</a>
     </div>
   </footer>
 
-  <!-- Full-Resolution Simulator Lightbox -->
-  <div class="lightbox" id="galleryLightbox" role="dialog" aria-modal="true" aria-labelledby="lightboxTitle" hidden>
-    <div class="lightbox-dialog">
-      <div class="lightbox-stage">
-        <img id="lightboxImg" src="" alt="">
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-labelledby="lbTitle" hidden>
+    <div class="lb-dialog">
+      <div class="lb-stage" id="lbStage">
+        <img id="lbImg" src="" alt="">
       </div>
-      <div class="lightbox-bar">
+      <div class="lb-bar">
         <div>
-          <h3 id="lightboxTitle"></h3>
-          <p id="lightboxDesc"></p>
+          <h3 id="lbTitle"></h3>
+          <p id="lbDesc"></p>
         </div>
-        <div style="display:flex;gap:8px;flex:none;">
-          <button type="button" class="btn btn-sm" id="lightboxPrevBtn" aria-label="Previous image">&larr;</button>
-          <button type="button" class="btn btn-sm" id="lightboxNextBtn" aria-label="Next image">&rarr;</button>
-          <button type="button" class="btn btn-sm btn-primary" id="lightboxCloseBtn">Close</button>
+        <div class="lb-actions">
+          <button type="button" class="btn btn-sm" id="lbPrev" aria-label="Previous image">&lt;</button>
+          <button type="button" class="btn btn-sm" id="lbNext" aria-label="Next image">&gt;</button>
+          <button type="button" class="btn btn-sm btn-accent" id="lbClose">Close</button>
         </div>
       </div>
     </div>
