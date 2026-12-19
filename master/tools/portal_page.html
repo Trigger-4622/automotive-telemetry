@@ -1173,6 +1173,10 @@ const SET_ADV=[
  ['Requests',[
   ['obd_addr','OBD-II addressing','sel',[[0,'Auto (engine ECU first)'],[1,'Engine ECU only (0x7E0)'],[2,'All ECUs (0x7DF)']]],
   ['obd_id_bits','OBD-II identifiers','sel',[[0,'Auto: 11-bit, else 29-bit'],[11,'11-bit (0x7DF, 0x7E0…)'],[29,'29-bit (0x18DB33F1, 0x18DA10F1…)']],'ISO 15765-4 · most cars answer on 11-bit identifiers; some (many VW group, GM, Volvo) on 29-bit ones'],
+  ['obd_wake','Ask an OBD port that says nothing','sel',[[0,'Never - nothing is sent on a quiet bus'],[1,'While the supply says the engine runs'],[2,'Whenever the master is on (a switched supply)']],'for a car with a gateway: its OBD port carries nothing until a scan tool asks, so to the master it always looks off · 1 needs the supply wired to a GPIO (below) · 2 only with the master on an ignition-switched supply, never OBD pin 16 (always live)'],
+  ['vbat_pin','Supply voltage on GPIO','num',[-1,10],'-1 = not wired · OBD pin 16 (+12 V) through a divider (47k over 10k: ratio 5.7) to a free ADC1 GPIO: 1, 2, 7-10'],
+  ['vbat_div','Supply divider ratio','num',[1,20],'the supply over the voltage at the pin: 5.7 for 47k over 10k · compare the Home tab with a meter to trim it'],
+  ['vbat_run_v','Engine running at','num',[11.5,15],'V · at or above it (2 s) the alternator is charging: the engine runs'],
   ['obd_gap','Pause between OBD-II requests','num',[0,255],'ms'],
   ['obd_order','When more OBD-II values are due than there is time for','sel',[[0,'The most overdue for its period first'],[1,'Each in turn']]],
   ['obd_multi','Pack multiple OBD-II PIDs per request','bool',0,'packs up to 6 due Mode 01 PIDs into one 0x7E0 query (3–5× faster refresh); falls back to single-PID automatically if an ECU refuses'],
@@ -1519,7 +1523,8 @@ function renderBusTiles(){
  $('#bTx').textContent=RATES.tx.toFixed(0);
  $('#bErr').textContent=d.bus.err;$('#bErr').className='v '+(RATES.errs>0?'crit':d.bus.err?'warn':'ok');
  $('#bErrS').textContent=`TEC ${d.bus.tec} / REC ${d.bus.rec}`+(C.tx_passive&&!d.silent&&d.bus.tec>=128?' (passive ok)':'')+(d.bus.lom_rp?` · LOM ${d.bus.lom_rp}×`:'');
- $('#bXcvr').innerHTML=(d.bus.xcvr===1?('CAN Pal (TJA1051)'+(d.bus.slnt===1?' · <span class="warn">SLNT high: transmitter off</span>':d.bus.slnt===0?' · <span class="ok">SLNT low: transmitting</span>':' · <span class="muted">SLNT not wired</span>')):'SN65HVD230')+(d.bus.tx_pin!==undefined?` · TX GPIO ${d.bus.tx_pin}, RX GPIO ${d.bus.rx_pin}`:'');
+ $('#bXcvr').innerHTML=(d.bus.xcvr===1?('CAN Pal (TJA1051)'+(d.bus.slnt===1?' · <span class="warn">SLNT high: transmitter off</span>':d.bus.slnt===0?' · <span class="ok">SLNT low: transmitting</span>':' · <span class="muted">SLNT not wired</span>')):'SN65HVD230')+(d.bus.tx_pin!==undefined?` · TX GPIO ${d.bus.tx_pin}, RX GPIO ${d.bus.rx_pin}`:'')+
+  (d.vbat?(d.vbat.v!==undefined?` · supply ${d.vbat.v.toFixed(1)} V${d.vbat.running?' (engine running)':''}`:'')+(d.vbat.quiet?' · <span class="ok">asking a quiet port</span>':d.vbat.wake?' · <span class="muted">quiet port: waiting for the car</span>':''):'');
  $('#bFps').textContent=(RATES.fps||0).toFixed(0)+'/s';$('#bIds').textContent=d.bus.ids+' unique IDs';
  let s;
  if(!d.bus.alive)s='<span class="crit">No CAN traffic.</span>';

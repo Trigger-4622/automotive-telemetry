@@ -441,6 +441,22 @@ void WebPortal::setupRoutes() {
         // with the portal up that is the AP interface, not the station's.
         doc["mac"]    = Portal.running() ? WiFi.softAPmacAddress() : WiFi.macAddress();
         doc["make"]   = vehicleMake();
+        if (Cfg.vbatPin >= 0 || Cfg.obdWake) {
+            JsonObject vb = doc["vbat"].to<JsonObject>();
+            const float v = masterSupplyV();
+            if (!isnan(v)) vb["v"] = roundf(v * 100.0f) / 100.0f;
+            vb["running"] = masterEngineByVolts();
+            vb["quiet"]   = masterQuietPortOn();
+            vb["wake"]    = Cfg.obdWake;
+        }
+        {
+            JsonObject vh = doc["vehicle"].to<JsonObject>();
+            vh["key"]  = vehicle().key;
+            vh["name"] = vehicle().name;
+            char chain[64];
+            vehicleChain(chain, sizeof chain);
+            vh["chain"] = (const char *)chain;      // copied: the buffer goes
+        }
         doc["mode"]   = Cfg.diagMode;
         doc["silent"] = st.silent;
         doc["settle"] = st.settleMs;

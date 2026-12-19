@@ -91,6 +91,7 @@ public:
 extern EspClassMock ESP;
 
 int analogRead(uint8_t pin);
+uint32_t analogReadMilliVolts(uint8_t pin);
 inline void analogReadResolution(uint8_t) {}
 
 /* Digital IO — only what the CAN-TX recessive hold uses. The mock records the

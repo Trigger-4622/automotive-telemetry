@@ -378,11 +378,12 @@ static ReadResult readCodes(CodesRuntime &rt, bool byUser, bool scanAll) {
     if (scanAll) heard7xx(heard);
 
     // 1. Engine (0x7E0) and Transmission / Lineartronic CVT (0x7E1) - or
-    // their 29-bit addresses, on a car that answers OBD-II that way.
-    for (uint8_t m = 0; m < 2; m++) {
-        rt.slots[m].tx = obdRequestId(m);
-        rt.slots[m].rx = obdResponseId(m);
-    }
+    // their 29-bit addresses, on a car found to answer OBD-II that way.
+    if (obdIds29())
+        for (uint8_t m = 0; m < 2; m++) {
+            rt.slots[m].tx = obdRequestId(m);
+            rt.slots[m].rx = obdResponseId(m);
+        }
     for (uint8_t m = 0; m < 2; m++) {
         EcuSlotState &slot = rt.slots[m];
         if (m == DTC_TRANSMISSION && !byUser && slot.silent >= SILENT_READS) {
@@ -472,10 +473,10 @@ static ReadResult readCodes(CodesRuntime &rt, bool byUser, bool scanAll) {
     if (scanAll) {
         for (uint8_t s = 2; s < rt.nSlots; s++) {
             EcuSlotState &slot = rt.slots[s];
-            // The built-in body and chassis addresses are a Subaru BM's: on
-            // another make they may be anything. The computers the scan found
-            // (after them) are asked on every car.
-            if (s < BASE_ECU_N && !vehicleIsSubaru()) {
+            // The built-in body and chassis addresses are the BM Legacy's: its
+            // fork asks them; on another car they may be anything. The
+            // computers the scan found (after them) are asked on every car.
+            if (s < BASE_ECU_N && !vehicle().bmBodyComputers) {
                 slot.state = LIST_NOT_ASKED;
                 continue;
             }

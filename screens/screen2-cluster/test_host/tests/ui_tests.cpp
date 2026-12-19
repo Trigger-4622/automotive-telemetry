@@ -2614,6 +2614,74 @@ SCENARIO(layout_tour_race) {
     tourLayout("race", r);
 }
 
+/* The generic fork's layout for this board (vehicles/generic/layouts/): any
+ * car with CAN OBD-II, standard PIDs only, nothing of the owner's car. */
+static bool genericLayout(JsonDocument &d) {
+    const std::string s = readFile(env("PROJECT_DIR") + "/../../vehicles/generic/layouts/" +
+                                   (LCD_WIDTH == LCD_HEIGHT ? "round.json" : "cluster.json"));
+    return !s.empty() && !deserializeJson(d, s);
+}
+/** A car at 62 km/h with nothing but standard OBD-II values to give. */
+static void genericCruise() {
+    engineOn();
+    const struct { uint16_t id; float v; } k[] = {
+        {METRIC_ID_RPM, 1850}, {METRIC_ID_SPEED, 62}, {METRIC_ID_COOLANT_TEMP, 88}, {METRIC_ID_IAT, 28},
+        {METRIC_ID_BATT_VOLTAGE, 14.2f}, {METRIC_ID_AMBIENT_TEMP, 17}, {METRIC_ID_FUEL_LEVEL, 54},
+        {METRIC_ID_OIL_TEMP, 95}, {METRIC_ID_ENGINE_LOAD, 30}, {METRIC_ID_TIMING_ADV, 22},
+        {METRIC_ID_STFT_B1, 1.5f}, {METRIC_ID_LTFT_B1, -2.3f}, {METRIC_ID_MAF, 14}, {METRIC_ID_MAP, 45},
+        {METRIC_ID_THROTTLE, 16}, {METRIC_ID_FUEL_RATE, 5.1f}, {METRIC_ID_BARO, 101}, {METRIC_ID_CMD_AFR, 1.0f},
+        {METRIC_ID_ODOMETER, 123456}, {METRIC_ID_SERVICE_KM, 4000}, {METRIC_ID_DTC_TOTAL, 0},
+        {METRIC_ID_MIL, 0}, {METRIC_ID_CAT_TEMP_B1S1, 600}, {METRIC_ID_BOOST, -0.55f},
+    };
+    for (auto &x : k) car.set(x.id, x.v);
+}
+/* Every screen of the generic layout, drawn on standard values alone. */
+SCENARIO(layout_tour_generic) {
+    JsonDocument d;
+    CHECK(genericLayout(d), "vehicles/generic/layouts: the board's layout does not read");
+    genericCruise();
+    layoutBoots("generic", d);
+    run(1500);
+    JsonArray s = d["screens"].as<JsonArray>();
+    for (size_t i = 0; i < UI._screens.size() && i < s.size(); i++) {
+        UI.loadScreen(i, true);
+        run(900);
+        char n[96];
+        snprintf(n, sizeof n, "tour_generic_%02zu_%s", i, (const char *)(s[i]["id"] | "screen"));
+        shot(n);
+        CHECK((int)UI._active == (int)i, "generic: screen %zu would not stay up while cruising (on %zu)", i,
+              UI._active);
+    }
+}
+/* Its rules: cruising brings up nothing; the coolant at 105 C held 3 s brings
+ * up the big gauge (round) or the vitals (rectangle), cooled it goes back; the
+ * fuel at 10 % held 10 s brings up the fuel figures (round) or the trip. */
+SCENARIO(layout_generic) {
+    JsonDocument d;
+    CHECK(genericLayout(d), "vehicles/generic/layouts: the board's layout does not read");
+    genericCruise();
+    layoutBoots("generic", d);
+    const bool round = LCD_WIDTH == LCD_HEIGHT;
+    const int hot = screenId(round ? "coolant" : "vitals"), fuel = screenId(round ? "fuel" : "trip");
+    CHECK(hot > 0 && fuel > 0, "generic: a screen missing (%d %d)", hot, fuel);
+    if (hot <= 0 || fuel <= 0) return;
+    run(20000);
+    CHECK((int)UI._active == 0, "generic: cruising brought up %zu", UI._active);
+    car.set(METRIC_ID_COOLANT_TEMP, 106);
+    run(2000);
+    CHECK((int)UI._active == 0, "generic: coolant 106 for 2 s already moved to %zu", UI._active);
+    run(1500);
+    CHECK((int)UI._active == hot, "generic: coolant 106 for 3.5 s, on %zu, want %d", UI._active, hot);
+    shot("generic_coolant_hot");
+    car.set(METRIC_ID_COOLANT_TEMP, 90);
+    run(800);
+    CHECK((int)UI._active == 0, "generic: cooled, on %zu, want home", UI._active);
+    run(30000);                                            // the card it raised is gone
+    car.set(METRIC_ID_FUEL_LEVEL, 9);
+    run(11000);
+    CHECK((int)UI._active == fuel, "generic: fuel 9 %% for 11 s, on %zu, want %d", UI._active, fuel);
+}
+
 /* Each board's two layouts (layouts/daily.json, layouts/race.json) for the
  * 2010 Legacy BM 2.0 CVT, one a scenario: each boots within the LVGL heap with
  * nothing to warn about, and its rules do what its note says. The owner's car

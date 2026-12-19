@@ -388,6 +388,20 @@ void EspClassMock::restart() {
     std::_Exit(5);
 }
 int analogRead(uint8_t) { return 2000; }
+namespace sim {
+float supplyV = 14.2f;
+int   vbatPin = -1;
+float vbatDivider = 5.7f;
+int   wakeCause = 0;
+uint64_t sleepTimerUs = 0;
+}
+/** The supply through its divider on the pin a scenario wired it to; the ADC
+ *  reads up to about 3.1 V at 11 dB. Any other pin reads nothing. */
+uint32_t analogReadMilliVolts(uint8_t pin) {
+    if ((int)pin != sim::vbatPin || sim::vbatDivider <= 0) return 0;
+    const double mv = sim::supplyV / sim::vbatDivider * 1000.0;
+    return (uint32_t)std::min(3100.0, std::max(0.0, mv));
+}
 
 /* ─────────────── reset reason, GPIO hold, digital IO ─────────────── */
 
@@ -705,6 +719,7 @@ esp_err_t esp_now_register_send_cb(esp_now_send_cb_t cb) { s_sendCb = cb; return
 /* A display's view: validate the packet exactly as the slaves do, then merge. */
 esp_err_t esp_now_send(const uint8_t *, const uint8_t *data, size_t len) {
     if (!s_espInit) return ESP_FAIL;
+    { extern void simTraceRadio(const uint8_t *, size_t); simTraceRadio(data, len); }
     if (len > 250) { sim::espBadPackets++; return ESP_FAIL; }
     sim::radioQueue(len, s_sendCb);             // on air, whatever it carries
     const MasterTelemetryPacket *p = (const MasterTelemetryPacket *)data;
@@ -736,7 +751,8 @@ esp_err_t esp_now_send(const uint8_t *, const uint8_t *data, size_t len) {
     return ESP_OK;
 }
 
-esp_sleep_wakeup_cause_t esp_sleep_get_wakeup_cause() { return ESP_SLEEP_WAKEUP_UNDEFINED; }
+esp_sleep_wakeup_cause_t esp_sleep_get_wakeup_cause() { return (esp_sleep_wakeup_cause_t)sim::wakeCause; }
+esp_err_t esp_sleep_enable_timer_wakeup(uint64_t us) { sim::sleepTimerUs = us; return ESP_OK; }
 esp_err_t esp_sleep_enable_ext0_wakeup(gpio_num_t, int) { return ESP_OK; }
 void esp_deep_sleep_start() {
     sim::sleepEntered = true;

@@ -447,3 +447,152 @@ daily_rect = {
     "watchdog": {"enabled": True, "show_popup": True, "items": [W_COOLANT, W_ATF]},
 }
 write("screens/screen2-cluster/layouts/daily.json", daily_rect)
+
+
+# ══════════════════════════════ the generic fork ═══════════════════════════════
+# vehicles/generic/layouts/: one display of each board for any car with CAN OBD-II.
+# Only what every such car's master can publish - standard OBD-II PIDs (those the
+# car supports) and what the master derives from them - and no limit a car type
+# would set: no redline or shift light (a diesel's is half a petrol's), coolant
+# hot at 105 C. Nothing here reads the owner's layouts above: its own globals.
+OIL_TEMP, FUEL_RATE, BARO, STFT1, LTFT1 = "0x015C", "0x015E", "0x0133", "0x0106", "0x0107"
+CMD_LAMBDA, CAT1, BOOST, MIL = "0x0144", "0x013C", "0x1001", "0x0101"
+G_COOL_WARN, G_COOL_CRIT = 105, 112
+G = {
+    "coolant": cell(COOLANT, "COOLANT", "°C", 0, 40, 130, th(G_COOL_WARN, G_COOL_CRIT, crit_text="OVERHEAT")),
+    "oil": cell(OIL_TEMP, "OIL", "°C", 0, 40, 150, th(130, 140)),
+    "iat": cell(IAT, "IAT", "°C", 0, -20, 80, th(60, 70)),
+    "batt": cell(BATT, "BATT", "V", 1, 10, 16, th(12.0, 11.5, below=True, hyst=0.2)),
+    "load": cell(LOAD, "LOAD", "%", 0, 0, 100),
+    "timing": cell(TIMING, "TIMING", "°", 0, -10, 50),
+    "stft": cell(STFT1, "STFT", "%", 1, -25, 25),
+    "ltft": cell(LTFT1, "LTFT", "%", 1, -25, 25, th(-15, -20, below=True, hyst=1)),
+    "maf": cell(MAF, "MAF", "g/s", 1, 0, 300),
+    "map": cell(MAP, "MAP", "kPa", 0, 0, 255),
+    "boost": cell(BOOST, "BOOST", "bar", 2, -1.0, 2.0),
+    "lambda": cell(CMD_LAMBDA, "LAMBDA", "", 2, 0.7, 1.5),
+    "throttle": cell(THROTTLE, "THROTTLE", "%", 0, 0, 100),
+    "fuel": cell(FUEL, "FUEL", "%", 0, 0, 100, th(15, 10, below=True)),
+    "rate": cell(FUEL_RATE, "FUEL RATE", "L/h", 1, 0, 40),
+    "outside": cell(OUTSIDE, "OUTSIDE", "°C", 0, -20, 50, th(3, None, below=True, hyst=1)),
+    "baro": cell(BARO, "BARO", "kPa", 0, 60, 110),
+    "odo": cell(ODO, "ODO", "km", 0, 0, 999999),
+    "oil_due": cell(OIL_DUE, "OIL DUE", "km", 0, -1000, 30000, th(500, 0, below=True, hyst=50)),
+    "codes": cell(DTC, "CODES", "", 0, 0, 8, th(1, None, hyst=0)),
+    "cat": cell(CAT1, "CAT", "°C", 0, 0, 1000, th(850, 950)),
+}
+
+
+def gcells(*names):
+    return [copy.deepcopy(G[n]) for n in names]
+
+
+GR_COOLANT_HOT = {"hold_ms": 3000, "max_s": 20, "back_after_s": 10,
+                  "show_when": [{"metric_id": COOLANT, "op": ">=", "value": G_COOL_WARN}],
+                  "back_now_when": [{"metric_id": COOLANT, "op": "<=", "value": G_COOL_WARN - 6}]}
+GR_FUEL_LOW = {"hold_ms": 10000, "max_s": 10, "back_after_s": 2,
+               "show_when": [{"metric_id": FUEL, "op": "<=", "value": 10}]}
+GR_CHARGING = {"hold_ms": 10000, "max_s": 15, "back_after_s": 5,
+               "show_when": [{"metric_id": BATT, "op": "<=", "value": 12.8},
+                             {"metric_id": RPM, "op": ">=", "value": 1500}]}
+G_NO_SOURCE = {"oil": False, "cruise": False, "knock": False}   # no OBD-II PID for these
+G_WATCH = {"metric_id": COOLANT, "label": "COOLANT", "units": "°C", "decimals": 0,
+           "warning": {"value": G_COOL_WARN, "hysteresis": 3, "color": "#FF9E00"},
+           "critical": {"value": G_COOL_CRIT, "hysteresis": 3, "color": "#FF2D16", "overlay_text": "OVERHEAT"}}
+G_ROUND_GLOBAL = {"smoothing_alpha": 0.35, "lerp_speed": 0.18, "stale_timeout_ms": 1500, "swipe_anim": "over",
+                  "swipe_easing": "ease_out", "swipe_anim_ms": 240, "gauge_alarm_colors": True,
+                  "alert_ack_ms": 30000, "button_gpio": 9, "button_discovery": True,
+                  "day_bg": "#101418", "night_bg": "#000000"}
+G_CLUSTER_GLOBAL = {"smoothing_alpha": 0.5, "lerp_speed": 0.3, "stale_timeout_ms": 1500, "swipe_anim": "over",
+                    "swipe_easing": "ease_out", "swipe_anim_ms": 180, "alert_ack_ms": 30000,
+                    "gauge_alarm_colors": True, "color_gain_r": 1.0, "color_gain_g": 1.0, "color_gain_b": 1.0,
+                    "bgr_order": False, "button_gpio": 0, "button_discovery": True, "day_bg": "#101418",
+                    "night_bg": "#000000", "theme_day": "motec", "theme_night": "night", "units_speed": "kmh",
+                    "units_temp": "c", "units_pressure": "bar"}
+G_TACH = 8000
+
+
+def generic_dash(label):
+    return {"id": "dash", "type": "dash", "label": label,
+            "tach": {"metric_id": RPM, "label": "RPM", "max": G_TACH, "redline": G_TACH},
+            "speed": {"metric_id": SPEED, "units": "km/h", "max": 260},
+            "gear": {"metric_id": GEAR},
+            "fuel": {"metric_id": FUEL, "units": "%",
+                     "thresholds": {"warning": {"value": 10, "hysteresis": 3, "direction": "below"}}},
+            "temp": {"metric_id": COOLANT, "min": 40, "max": 130,
+                     "thresholds": {"warning": {"value": G_COOL_WARN, "hysteresis": 3},
+                                    "critical": {"value": G_COOL_CRIT, "hysteresis": 3}}},
+            "lamps": True, "ghost_lamps": False, "shift_light": False}
+
+
+os.makedirs(os.path.join(ROOT, "vehicles", "generic", "layouts"), exist_ok=True)
+generic_round = {
+    "_doc": "GENERIC round (240x240) for any car with CAN OBD-II (vehicles/generic): one display that shows "
+            "what every such car's master can give - standard OBD-II PIDs, where the car supports them. Home: "
+            "the dash (speed, RPM, fuel, coolant). Swipe: coolant (big), vitals (coolant, oil, battery, intake "
+            "air), engine (load, timing, the bank 1 fuel trims), air (throttle, MAP, MAF, boost), fuel (level, "
+            "rate, outside, trouble codes), the timers, trip (odometer, oil change due, outside, codes), "
+            "diagnostics. By itself: the coolant gauge at 105 C (held 3 s), the vitals when the battery reads "
+            "12.8 V or less above 1500 rpm for 10 s, the fuel at 10 % (10 s, once). No redline or shift light - "
+            "set them in the Gauge Studio for the car.",
+    "version": 7,
+    "global": G_ROUND_GLOBAL,
+    "screens": [
+        generic_dash("DASH"),
+        arc("coolant", "COOLANT", G["coolant"], GR_COOLANT_HOT),
+        quad("vitals", "VITALS", gcells("coolant", "oil", "batt", "iat"), GR_CHARGING, **GT),
+        quad("engine", "ENGINE", gcells("load", "timing", "stft", "ltft"), **GT),
+        quad("air", "AIR", gcells("throttle", "map", "maf", "boost"), **GT),
+        quad("fuel", "FUEL", gcells("fuel", "rate", "outside", "codes"), GR_FUEL_LOW, **GT),
+        screen("perf", "perf", "TIMERS"),
+        screen("trip", "text_list", "TRIP", rows=gcells("odo", "oil_due", "outside", "codes"), **GT),
+        screen("diag", "diag"),
+    ],
+    "warnings": {"enabled": True, "strip": True, "strip_position": "bottom", "strip_mode": "peek",
+                 "peek_secs": 6, "popups": True,
+                 "lamps": dict(G_NO_SOURCE, **{"charging": CHARGING, "custom_1": L_ICE,
+                                               "custom_2": L_VOLT_HIGH})},
+    "watchdog": {"enabled": True, "show_popup": True, "items": [G_WATCH]},
+}
+write("vehicles/generic/layouts/round.json", generic_round)
+
+grd = {"id": "race_dash", "type": "race_dash", "label": "DASH",
+       "shift_bar": {"enabled": False, "metric_id": RPM, "segments": 15, "start": 5000, "rpm": 6000,
+                     "redline": G_TACH, "flash_hz": 10, "style": "mirror"},
+       "rpm_strip": {"enabled": True, "metric_id": RPM, "min": 0, "max": G_TACH, "redline": G_TACH,
+                     "tick_label_div": 1000, "units": "(x1000)"},
+       "hero": {"metric_id": SPEED, "units": "km/h", "decimals": 0, "min": 0, "max": 260, "value_font": 96},
+       "gear": {"enabled": True, "metric_id": GEAR, "label": "GEAR"},
+       "sub_hero": {"enabled": True, "metric_id": RPM, "units": "RPM", "decimals": 0},
+       "left": gcells("coolant", "oil", "iat", "batt"),
+       "right": gcells("load", "timing") + [dict(gcells("throttle")[0], bar=True), dict(gcells("fuel")[0], bar=True)]}
+generic_cluster = {
+    "_doc": "GENERIC rectangle (480x272) for any car with CAN OBD-II (vehicles/generic): standard OBD-II PIDs "
+            "only, where the car supports them. Swipe: the dash (speed, RPM; coolant, oil, intake air, battery; "
+            "load, timing, throttle, fuel), engine (load, timing, fuel trims, MAF, MAP, boost, lambda), vitals as "
+            "bars, trip (fuel level and rate, outside, barometer, odometer, oil change due, codes, catalyst), "
+            "inputs over 30 s, the timers, diagnostics. By itself: the vitals at 105 C coolant (held 3 s), the "
+            "trip at 10 % fuel; a battery not charging lights the strip's lamp. No redline or shift light - set them in the "
+            "Gauge Studio for the car.",
+    "version": 7,
+    "global": G_CLUSTER_GLOBAL,
+    "screens": [
+        grd,
+        quad("engine", "ENGINE", gcells("load", "timing", "stft", "ltft", "maf", "map", "boost", "lambda")),
+        screen("vitals", "bars", "VITALS", GR_COOLANT_HOT, rows=gcells("coolant", "oil", "iat", "batt", "fuel",
+                                                                        "outside")),
+        quad("trip", "TRIP", gcells("fuel", "rate", "outside", "baro", "odo", "oil_due", "codes", "cat"),
+             GR_FUEL_LOW),
+        screen("inputs", "chart", "INPUTS", min=0, max=100, points=120, sample_ms=250,
+               series=[{"metric_id": THROTTLE, "label": "THROTTLE", "units": "%", "decimals": 0, "color": "#69F0AE"},
+                       {"metric_id": LOAD, "label": "LOAD", "units": "%", "decimals": 0, "color": "#00E5FF"}]),
+        screen("perf", "perf", "TIMERS"),
+        screen("diag", "diag"),
+    ],
+    "warnings": {"enabled": True, "strip": True, "strip_position": "bottom", "strip_mode": "always",
+                 "popups": True,
+                 "lamps": dict(G_NO_SOURCE, **{"charging": CHARGING, "custom_1": L_ICE,
+                                               "custom_2": L_VOLT_HIGH})},
+    "watchdog": {"enabled": True, "show_popup": True, "items": [G_WATCH]},
+}
+write("vehicles/generic/layouts/cluster.json", generic_cluster)

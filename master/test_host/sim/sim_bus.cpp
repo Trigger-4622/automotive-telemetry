@@ -310,7 +310,11 @@ static void schedule(uint64_t atUs, const twai_message_t &m) {
 }
 void sim::injectFrame(const twai_message_t &m) { schedule(simrtos::nowUs(), m); }
 
+/** A frame on its way is an answer to a request (scheduled), not the car's own
+ *  traffic: what a gateway (ecu.gateway) lets through to the OBD port. */
+static bool s_isReply = false;
 static void deliver(const twai_message_t &m) {
+    if (ecu.gateway && !s_isReply) return;              // behind the gateway: never on the port
     if (!C.installed || C.state != TWAI_STATE_RUNNING || C.inReset) return;
     if ((int)C.rateKbps != sim::busKbps) {             // the wrong bitrate: errors, no frames
         const bool active = masterFlagsActive();
@@ -1609,7 +1613,9 @@ static void busTask(void *) {
         while (!s_pending.empty() && s_pending.begin()->first <= now) {
             const twai_message_t m = s_pending.begin()->second;
             s_pending.erase(s_pending.begin());
+            s_isReply = true;
             deliver(m);
+            s_isReply = false;
         }
         radioCallbacks(now);
         txService(now);

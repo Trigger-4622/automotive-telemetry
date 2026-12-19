@@ -88,12 +88,24 @@ struct EcuConfig {
     /** With ssmEnabled false: refuse SSM2's AA / A8 (7F xx 11) instead of
      *  leaving them unanswered. */
     bool     ssmRefuse       = false;
+    /** A gateway between the OBD port and the car's buses: the master hears
+     *  the answers to its requests and nothing of the car's own traffic. */
+    bool     gateway         = false;
     std::string vin          = "JF1BL5KS59G000123";   ///< Service 09 02.
 };
 
 /** The car's bus bitrate [kbit/s]. A controller installed at another one
  *  hears every frame as a bus error and nobody acknowledges what it sends. */
 extern int busKbps;
+/** The car's supply (V) and the divider a scenario wires to the master's
+ *  vbat_pin: analogReadMilliVolts(vbatPin) reads supplyV / vbatDivider. */
+extern float supplyV;
+extern int   vbatPin;
+extern float vbatDivider;
+/** esp_sleep_get_wakeup_cause() at boot (esp_sleep_wakeup_cause_t), and the
+ *  timer a deep sleep armed (0: none). */
+extern int      wakeCause;
+extern uint64_t sleepTimerUs;
 /** At the wrong bitrate: active error flags the master drove onto the car's
  *  frames (each one destroyed for every module), and frames it sent. */
 extern int wrongRateFlags, wrongRateTx;

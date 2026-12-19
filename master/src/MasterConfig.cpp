@@ -3,6 +3,7 @@
  * @brief LittleFS-backed runtime configuration.
  */
 #include "MasterConfig.h"
+#include "Vehicle.h"
 #include "JsonFile.h"
 #include "Mem.h"
 #include "MasterTelemetry.h"
@@ -206,9 +207,10 @@ void MasterConfig::loadDefaults() {
     broadcastMs = BROADCAST_PERIOD_MS;
     metricTtlMs = METRIC_TTL_MS;
     nightSource = NIGHT_SOURCE;
-    // A new master finds the car's bitrate (0). A stored file from before there
-    // was a choice says nothing, and meant 500 (fromJson).
-    bitrateKbps = 0;
+    // A new master's bitrate is its fork's: the owner's and every Subaru's
+    // 500, a generic master's 0 - found by listening. A stored file from
+    // before there was a choice says nothing, and meant 500 (fromJson).
+    bitrateKbps = vehicle().bitrateKbps;
     wifiChannel = TELEMETRY_WIFI_CHANNEL;
     strlcpy(apSsid, AP_SSID_DEFAULT, sizeof(apSsid));
     apPass[0] = '\0';
@@ -224,7 +226,7 @@ void MasterConfig::loadDefaults() {
     learnExcl.clear();
     attPitch0 = 0.0f; attRoll0 = 0.0f;
     obdGapMs = 8; obdTimeoutMs = 80; reqMaxHz = 0; obdAddressing = 0; obdOrder = 0; obdMulti = true;
-    obdIdBits = 0;
+    obdIdBits = vehicle().obdIdBits;   // a Subaru fork: 11; generic: 0 (11, then 29)
     ssmTimeoutMs = 1000; coverMs = 2500;
     keepaliveMs = 300; sourceHoldMs = 500; ldrDark = NIGHT_LDR_DARK_ADC; ldrLight = NIGHT_LDR_LIGHT_ADC;
     sleepEnabled = true;
@@ -242,6 +244,7 @@ void MasterConfig::loadDefaults() {
     elmFastMs = 100; elmSlowMs = 1000;
     elmLink = 0; elmRxPin = 18; elmTxPin = 17; elmBaud = 9600; elmKeyPin = -1; elmStatePin = -1;
     canXcvr = XCVR_SN65HVD230; canSlntPin = -1; canTxPin = CAN_TX_GPIO; canRxPin = CAN_RX_GPIO;
+    obdWake = 0; vbatPin = -1; vbatDiv = 5.7f; vbatRunV = 13.2f;
 
     unlock();
     reseedPids();
@@ -663,6 +666,10 @@ void MasterConfig::toJson(JsonDocument &doc) const {
     doc["can_slnt"]     = canSlntPin;
     doc["can_tx"]       = canTxPin;
     doc["can_rx"]       = canRxPin;
+    doc["obd_wake"]     = obdWake;
+    doc["vbat_pin"]     = vbatPin;
+    doc["vbat_div"]     = vbatDiv;
+    doc["vbat_run_v"]   = vbatRunV;
     JsonArray li = doc["log_ids"].to<JsonArray>();
     for (uint16_t id : logIds) li.add(id);
     JsonArray ra = doc["reads"].to<JsonArray>();
@@ -764,6 +771,12 @@ bool MasterConfig::slntPinFree(int pin) { return pin <= 21 && elmPinFree(pin); }
  *  (19, 20). */
 bool MasterConfig::canPinOk(int pin) {
     return pin == 1 || pin == 2 || pin == 4 || pin == 5 || (pin >= 7 && pin <= 18) || pin == 21;
+}
+
+/** A GPIO the supply may be read on: ADC1 (GPIO 1-10 - ADC2 cannot be read
+ *  while Wi-Fi is on) but the strapping pin 3 and the light sensor (6). */
+bool MasterConfig::vbatPinFree(int pin) {
+    return pin == 1 || pin == 2 || pin == 4 || pin == 5 || (pin >= 7 && pin <= 10);
 }
 
 /** A GPIO the HC-05 may have: not the CAN pair, BOOT or the light sensor, not
@@ -937,7 +950,8 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
         const int tx = jint(v["can_tx"], canTxPin, 0, 48);
         const int rx = jint(v["can_rx"], canRxPin, 0, 48);
         bool ok = canPinOk(tx) && canPinOk(rx) && tx != rx;
-        for (int p : { (int)elmRxPin, (int)elmTxPin, (int)elmKeyPin, (int)elmStatePin, (int)canSlntPin })
+        for (int p : { (int)elmRxPin, (int)elmTxPin, (int)elmKeyPin, (int)elmStatePin, (int)canSlntPin,
+                       (int)vbatPin })
             if (p >= 0 && (p == tx || p == rx)) ok = false;
         if (ok) { canTxPin = (int8_t)tx; canRxPin = (int8_t)rx; }
         else if (tx != canTxPin || rx != canRxPin)
@@ -957,8 +971,9 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
         bool ok = elmPinFree(rx) && elmPinFree(tx) && (key < 0 || elmPinFree(key)) &&
                   (st < 0 || elmPinFree(st));
         for (int i = 0; ok && i < 4; i++)
-            if (pins[i] >= 0 && (pins[i] == canSlntPin || pins[i] == canTxPin || pins[i] == canRxPin))
-                ok = false;                                   // the CAN Pal's SLNT, the CAN pair
+            if (pins[i] >= 0 && (pins[i] == canSlntPin || pins[i] == canTxPin || pins[i] == canRxPin ||
+                                 pins[i] == vbatPin))
+                ok = false;                                   // the CAN Pal's SLNT, the CAN pair, the supply
         for (int i = 0; ok && i < 4; i++)
             for (int j = i + 1; ok && j < 4; j++)
                 if (pins[i] >= 0 && pins[i] == pins[j]) ok = false;
@@ -976,11 +991,29 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
         // transceiver's own TX or RX, or the flash.
         const int p = jint(v["can_slnt"], canSlntPin, -1, 48);
         const bool ok = p < 0 || (slntPinFree(p) && p != canTxPin && p != canRxPin && p != elmRxPin && p != elmTxPin &&
-                                  p != elmKeyPin && p != elmStatePin);
+                                  p != elmKeyPin && p != elmStatePin && p != vbatPin);
         if (ok) canSlntPin = (int8_t)p;
         else if (p != canSlntPin)
             log_w("config: CAN Pal SLNT on GPIO %d not taken - a free GPIO 1, 2, 7-18 or 21, "
                   "not one of the HC-05's", p);
+    }
+    {
+        // The supply's pin: ADC1, not the CAN pair's, SLNT's or the HC-05's;
+        // else as it was. Asking a quiet port by it needs it wired.
+        const int p = jint(v["vbat_pin"], vbatPin, -1, 48);
+        const bool ok = p < 0 || (vbatPinFree(p) && p != canTxPin && p != canRxPin && p != canSlntPin &&
+                                  p != elmRxPin && p != elmTxPin && p != elmKeyPin && p != elmStatePin);
+        if (ok) vbatPin = (int8_t)p;
+        else if (p != vbatPin)
+            log_w("config: supply on GPIO %d not taken - a free ADC1 GPIO: 1, 2, 7-10 (4 or 5 when the CAN pair "
+                  "is moved off them)", p);
+        // Out of range is a mistake, not "ask whenever powered": left as it was.
+        const int w = jint(v["obd_wake"], obdWake, -1, 99);
+        if (w >= 0 && w <= 2) obdWake = (uint8_t)w;
+        else log_w("config: obd_wake %d not taken - 0 (never), 1 (the supply says the engine runs) "
+                   "or 2 (a switched supply)", w);
+        vbatDiv  = constrain(v["vbat_div"] | vbatDiv, 1.0f, 20.0f);
+        vbatRunV = constrain(v["vbat_run_v"] | vbatRunV, 11.5f, 15.0f);
     }
     {
         const int b = jint(v["elm_baud"], (int)elmBaud, 1200, 1382400);

@@ -561,6 +561,23 @@ public:
     int8_t   canRxPin    = CAN_RX_GPIO;
     /** @return true for a GPIO the CAN pair may be on: 1, 2, 4, 5, 7-18, 21. */
     static bool canPinOk(int pin);
+    /** Asking an OBD port that says nothing until asked (obd_wake: a gateway
+     *  car, where the port carries no traffic until a tester asks, so to the
+     *  master the car always looks off): 0 never - nothing is sent on a quiet
+     *  bus ("Off means off", the default and the owner's); 1 while the supply
+     *  on vbat_pin says the engine runs (vbat_run_v); 2 whenever the master
+     *  is on - only for a master on a switched (ignition) supply, never OBD
+     *  pin 16, which is live with the car off. Read as it changes. */
+    uint8_t  obdWake     = 0;
+    /** The car's supply, through a divider, on an ADC1 GPIO (vbatPinFree),
+     *  -1 = not wired. vbat_div is the divider's ratio (47k over 10k: 5.7). */
+    int8_t   vbatPin     = -1;
+    float    vbatDiv     = 5.7f;
+    /** At or above it the engine runs: the alternator charging (13.2 V). */
+    float    vbatRunV    = 13.2f;
+    /** @return true for a GPIO the supply may be read on: ADC1 (1-10) but the
+     *  strapping pin 3 and the light sensor (6). */
+    static bool vbatPinFree(int pin);
     /** @brief What a drive log records out of the box: enough to compare
      *         SI-Drive modes (boost against its target, load, timing). */
     static void defaultLogIds(std::vector<uint16_t> &ids);
