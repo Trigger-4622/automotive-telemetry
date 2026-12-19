@@ -28,6 +28,7 @@
 #include "MasterConfig.h"
 #include "Mem.h"
 #include "MasterTelemetry.h"
+#include "ObdChip.h"
 #include "Ssm2.h"
 
 static size_t parseHexBytes(const char *s, uint8_t *out, size_t maxBytes) {
@@ -441,6 +442,19 @@ void WebPortal::setupRoutes() {
         // with the portal up that is the AP interface, not the station's.
         doc["mac"]    = Portal.running() ? WiFi.softAPmacAddress() : WiFi.macAddress();
         doc["make"]   = vehicleMake();
+        if (Cfg.chipOn) {
+            ObdChipStatus cs;
+            obdChipGetStatus(cs);
+            JsonObject ch = doc["chip"].to<JsonObject>();
+            ch["state"]   = cs.state;
+            ch["version"] = (const char *)cs.version;
+            ch["proto"]   = cs.proto;
+            ch["proto_name"] = obdChipProtoName(cs.proto);
+            ch["pids"]    = cs.pids;
+            ch["answers"] = cs.answers;
+            ch["no_data"] = cs.noData;
+            ch["why"]     = (const char *)cs.why;
+        }
         if (Cfg.vbatPin >= 0 || Cfg.obdWake) {
             JsonObject vb = doc["vbat"].to<JsonObject>();
             const float v = masterSupplyV();
@@ -566,6 +580,7 @@ void WebPortal::setupRoutes() {
 
         JsonObject so = doc["ssm"].to<JsonObject>();
         so["answers"]   = st.ssmAnswers;
+        if (diagSsmGated()) so["gated"] = true;   // only then: a Subaru's page as it was
         so["init"]      = ss.initOk;
         so["active"]    = ss.active;
         so["ecu_id"]    = ss.initOk ? ss.ecuId : Cfg.ecuId;

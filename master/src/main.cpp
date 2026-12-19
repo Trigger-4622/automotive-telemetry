@@ -56,6 +56,7 @@
 #include "Ssm2.h"
 #include "Computers.h"
 #include "DiagCodes.h"
+#include "ObdChip.h"
 #include "FwUpdate.h"
 #include "DriveLog.h"
 #include "RawRec.h"
@@ -569,7 +570,17 @@ bool diagSsmWanted() {
     }
 }
 
+/** In Auto, SSM2 left out on this car: another make by its VIN, or (not known
+ *  to be a Subaru) an engine computer that refused it or left it unanswered.
+ *  For the portal; a Subaru fork never is. */
+bool diagSsmGated() {
+    return Cfg.diagMode == DIAG_MODE_AUTO && !vehicleIsSubaru() && (Cfg.vin[0] || s_ssmNotHere);
+}
+
 bool diagObdWanted() {
+    // A car read through the OBD chip (ObdChip.h) has no CAN on its port: the
+    // CAN poller stands down. Never true without chip_on.
+    if (obdChipReading()) return false;
     switch (Cfg.diagMode) {
         case DIAG_MODE_OBD: case DIAG_MODE_BOTH: return true;
         case DIAG_MODE_AUTO: return true;
@@ -662,6 +673,7 @@ static struct { TaskHandle_t h; const char *name; uint16_t size; } s_tasks[] = {
     // not in this table.
     { nullptr, "rawrec", 4096 },
     { nullptr, "elm327", 6144 },
+    { nullptr, "chip", 5120 },          // ObdChip.cpp, only with chip_on
 };
 
 void masterWatchStack(const char *name, uint16_t size) {
@@ -837,6 +849,10 @@ static uint32_t txSettleLeft(uint32_t graceMs = 0) {
 float masterSupplyV() { return s_vbat; }
 bool masterEngineByVolts() { return s_engineByVolts; }
 bool masterQuietPortOn() { return s_quietUpMs != 0; }
+uint32_t masterQuietPortForMs() {
+    const uint32_t up = s_quietUpMs;               // the stamp first, then the clock
+    return up ? millis() - up : 0;
+}
 
 uint32_t diagSettleLeftMs() { return txSettleLeft(); }
 
@@ -2188,6 +2204,10 @@ static bool decodeObdPidData(uint8_t pid, const uint8_t *d, uint8_t avail) {
     if (any) s_obdResponses++;
     return any;
 }
+
+/** One Mode 01 answer read another way (ObdChip.cpp: a car without CAN),
+ *  decoded and published exactly as a CAN answer is. */
+bool masterObdDecode(uint8_t pid, const uint8_t *d, uint8_t n) { return decodeObdPidData(pid, d, n); }
 
 /** @brief How one request went. */
 enum AskResult : uint8_t {
@@ -5326,6 +5346,7 @@ void setup() {
     rawRecBegin();
     driveLogBegin();
     elmBegin();
+    obdChipBegin();                  // a car without CAN, through an ELM327-type chip (chip_on)
     // Last: the learner sizes its tables to the heap free now, keeping 95 KB
     // for Wi-Fi, the portal and its saves. Anything started after it would
     // take its share out of that reserve - the trouble codes and the drive

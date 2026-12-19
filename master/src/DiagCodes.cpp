@@ -775,6 +775,20 @@ static void publish() {
         publishMetric(METRIC_ID_DTC_1 + i, dtcPack(out[i].raw, out[i].kind, out[i].module), SRC_DERIVED);
 }
 
+/** Stored codes read through the OBD chip (ObdChip.cpp, a car without CAN):
+ *  the engine's, published as a CAN read's are. */
+void codesFromChip(const uint16_t *raw, uint8_t n) {
+    const uint8_t total = n < DTC_SLOTS ? n : (uint8_t)DTC_SLOTS;
+    publishMetric(METRIC_ID_DTC_TOTAL, (float)n, SRC_DERIVED);
+    for (uint8_t i = 0; i < total; i++)
+        publishMetric(METRIC_ID_DTC_1 + i, dtcPack(raw[i], DTC_STORED, DTC_ENGINE), SRC_DERIVED);
+    if (n) {
+        char c[6];
+        dtcCode(raw[0], c);
+        log_i("OBD chip: %u stored code(s), first %s", (unsigned)n, c);
+    }
+}
+
 static void codesTask(void *) {
     masterWatchStack("codes");
     CodesRuntime *rt = ensureRuntime();

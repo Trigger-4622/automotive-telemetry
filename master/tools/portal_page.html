@@ -1135,7 +1135,7 @@ async function save(andReboot){
 
 /* ───────────── settings: every one in one place ───────────── */
 /*<settings>*/
-const REBOOT_KEYS=['bitrate_kbps','wifi_channel','ap_ssid','ap_pass','portal_on','can_sp875','can_timing','bb_on','elm_on','elm_name','elm_link','elm_rx','elm_tx','elm_key','elm_state','elm_baud','can_xcvr','can_slnt','can_tx','can_rx'];
+const REBOOT_KEYS=['chip_on','chip_rx','chip_tx','chip_baud','bitrate_kbps','wifi_channel','ap_ssid','ap_pass','portal_on','can_sp875','can_timing','bb_on','elm_on','elm_name','elm_link','elm_rx','elm_tx','elm_key','elm_state','elm_baud','can_xcvr','can_slnt','can_tx','can_rx'];
 const SET_MAIN=[
  ['Requests and learning',[
   ['diag_mode','What the master may ask','sel',[[0,'Auto: listen → OBD-II → SSM2'],[1,'SSM2 requests only'],[2,'OBD-II requests only'],[3,'Both, no preference'],[4,'Listen only - nothing is transmitted']],
@@ -1177,6 +1177,11 @@ const SET_ADV=[
   ['vbat_pin','Supply voltage on GPIO','num',[-1,10],'-1 = not wired · OBD pin 16 (+12 V) through a divider (47k over 10k: ratio 5.7) to a free ADC1 GPIO: 1, 2, 7-10'],
   ['vbat_div','Supply divider ratio','num',[1,20],'the supply over the voltage at the pin: 5.7 for 47k over 10k · compare the Home tab with a meter to trim it'],
   ['vbat_run_v','Engine running at','num',[11.5,15],'V · at or above it (2 s) the alternator is charging: the engine runs'],
+  ['chip_on','A car without CAN: ELM327-type chip on UART2','bool',0,'for the K-line (ISO 9141-2, KWP2000 - OBD pin 7) and J1850 (pins 2 and 10): most cars before 2008 · an ELM327 or STN chip wired to the OBD port, its serial line to the GPIOs below · reads the car only while Ask an OBD port that says nothing says it is on, and only when no CAN is heard · reboot'],
+  ['chip_rx','Chip TX to GPIO','num',[1,48],"the master's receive pin, to the chip's TX · free GPIOs: 1, 2, 7-18, 21, 38-42, 47, 48"],
+  ['chip_tx','Chip RX to GPIO','num',[1,48],"the master's transmit pin, to the chip's RX"],
+  ['chip_baud','Chip baud rate','sel',[[9600,'9600 (STN1110)'],[38400,'38400 (ELM327)'],[115200,'115200'],[19200,'19200'],[57600,'57600']]],
+  ['chip_proto','Chip protocol','sel',[[0,'Find it: the K-line, then J1850'],[3,'3 ISO 9141-2'],[4,'4 ISO 14230-4 KWP (5-baud init)'],[5,'5 ISO 14230-4 KWP (fast init)'],[1,'1 J1850 PWM (Ford)'],[2,'2 J1850 VPW (GM)']],'never a CAN protocol: the master reads CAN cars itself'],
   ['obd_gap','Pause between OBD-II requests','num',[0,255],'ms'],
   ['obd_order','When more OBD-II values are due than there is time for','sel',[[0,'The most overdue for its period first'],[1,'Each in turn']]],
   ['obd_multi','Pack multiple OBD-II PIDs per request','bool',0,'packs up to 6 due Mode 01 PIDs into one 0x7E0 query (3–5× faster refresh); falls back to single-PID automatically if an ECU refuses'],
@@ -1524,7 +1529,9 @@ function renderBusTiles(){
  $('#bErr').textContent=d.bus.err;$('#bErr').className='v '+(RATES.errs>0?'crit':d.bus.err?'warn':'ok');
  $('#bErrS').textContent=`TEC ${d.bus.tec} / REC ${d.bus.rec}`+(C.tx_passive&&!d.silent&&d.bus.tec>=128?' (passive ok)':'')+(d.bus.lom_rp?` · LOM ${d.bus.lom_rp}×`:'');
  $('#bXcvr').innerHTML=(d.bus.xcvr===1?('CAN Pal (TJA1051)'+(d.bus.slnt===1?' · <span class="warn">SLNT high: transmitter off</span>':d.bus.slnt===0?' · <span class="ok">SLNT low: transmitting</span>':' · <span class="muted">SLNT not wired</span>')):'SN65HVD230')+(d.bus.tx_pin!==undefined?` · TX GPIO ${d.bus.tx_pin}, RX GPIO ${d.bus.rx_pin}`:'')+
-  (d.vbat?(d.vbat.v!==undefined?` · supply ${d.vbat.v.toFixed(1)} V${d.vbat.running?' (engine running)':''}`:'')+(d.vbat.quiet?' · <span class="ok">asking a quiet port</span>':d.vbat.wake?' · <span class="muted">quiet port: waiting for the car</span>':''):'');
+  (d.vbat?(d.vbat.v!==undefined?` · supply ${d.vbat.v.toFixed(1)} V${d.vbat.running?' (engine running)':''}`:'')+(d.vbat.quiet?' · <span class="ok">asking a quiet port</span>':d.vbat.wake?' · <span class="muted">quiet port: waiting for the car</span>':''):'')+
+  (d.chip?` · chip${d.chip.version?' '+esc(d.chip.version):''}: <span class="${d.chip.state===5?'ok':'muted'}">${esc(d.chip.why||'')}</span>`:'')+
+  (d.vehicle?` · firmware for ${esc(d.vehicle.name)}`:'');
  $('#bFps').textContent=(RATES.fps||0).toFixed(0)+'/s';$('#bIds').textContent=d.bus.ids+' unique IDs';
  let s;
  if(!d.bus.alive)s='<span class="crit">No CAN traffic.</span>';
@@ -2129,7 +2136,7 @@ function updateSourceText(){
  if(!L)return;const o=L.obd,s=L.ssm;
  $('#oSub').textContent=o.answers===1?`Supports ${o.supported} PIDs · ${o.active?'active':'idle'} · ${o.physical?(o.ids29?'0x18DA10F1 only':'0x7E0 only'):(o.ids29?'all ECUs, 29-bit':'all ECUs')}`+
   (o.lat?` · ${o.lat.toFixed(0)} ms (max ${o.lat_max.toFixed(0)} ms)`:'')+(o.late?` · ${o.late} late`:''):o.answers===2?'ECU does not answer':'not asked yet';
- $('#mSub').textContent=(s.init?`Supports ${s.supported}/${s.total} · ${s.active?(s.rate||0).toFixed(0)+' req/s, batch '+s.batch:'idle (OBD-II covers)'}`:s.answers===2?'ECU does not answer':'waits for OBD-II')+
+ $('#mSub').textContent=(s.gated?`not asked: ${L.make&&L.make!=='Subaru'?'a '+L.make+' - SSM2 is Subaru\'s':'the engine computer does not speak it'}`:s.init?`Supports ${s.supported}/${s.total} · ${s.active?(s.rate||0).toFixed(0)+' req/s, batch '+s.batch:'idle (OBD-II covers)'}`:s.answers===2?'ECU does not answer':'waits for OBD-II')+
   (s.refused?` · ${s.refused} refused`:'')+(s.last_err?` · ${s.last_err}`:'');
  $('#sEcu').innerHTML=s.ecu_id?`ECU <b>${esc(s.ecu_id)}</b> · SYS <b>${esc(s.sys_id)}</b> · ${s.flags} cap bytes · Master MAC <span class="mono">${esc(L.mac)}</span>`:`Master MAC <span class="mono">${esc(L.mac)}</span>`;
  $('#hdrSub').textContent=(L.make?`${L.make} · `:'')+(s.ecu_id?`ECU ${s.ecu_id} · `:'')+`${L.bus&&L.bus.bitrate||C.bitrate_kbps||500} kbps${L.bus&&L.bus.rate_found===false?' (finding the rate)':''} · ${L.mac||''}`}

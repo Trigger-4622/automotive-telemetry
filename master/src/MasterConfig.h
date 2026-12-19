@@ -578,6 +578,16 @@ public:
     /** @return true for a GPIO the supply may be read on: ADC1 (1-10) but the
      *  strapping pin 3 and the light sensor (6). */
     static bool vbatPinFree(int pin);
+    /** An ELM327-compatible chip on UART2 for a car without CAN on its OBD
+     *  port (ObdChip.h): chip_on (read at boot), its pins (free GPIOs, as the
+     *  HC-05's; they count as taken only with chip_on), its baud rate (an
+     *  ELM327's 38400, an STN1110's 9600) and the protocol (0: search the
+     *  K-line and J1850 ones; 1-9 the ELM numbers, one alone). */
+    bool     chipOn      = false;
+    int8_t   chipRxPin   = 16;
+    int8_t   chipTxPin   = 15;
+    uint32_t chipBaud    = 38400;
+    uint8_t  chipProto   = 0;
     /** @brief What a drive log records out of the box: enough to compare
      *         SI-Drive modes (boost against its target, load, timing). */
     static void defaultLogIds(std::vector<uint16_t> &ids);

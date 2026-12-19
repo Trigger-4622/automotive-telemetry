@@ -879,6 +879,16 @@ static void obdRequest(uint32_t id, uint8_t pid) {
     }
 }
 
+int sim::ecmPidAnswer(uint8_t pid, uint8_t *d) {
+    if ((pid & 0x1F) == 0 && pid <= 0xC0) {
+        if (pid != 0 && !has(ECM_PIDS, pid)) return -1;
+        bitmap(ECM_PIDS, pid, d);
+        return 4;
+    }
+    if (!has(ECM_PIDS, pid)) return -1;
+    return obdData(pid, d);
+}
+
 /* ═══════════════════════════ SSM2 responder ══════════════════════════════ */
 
 /* One ISO 15765-2 node per computer: the engine ECU (0x7E0 -> 0x7E8, SSM2 and

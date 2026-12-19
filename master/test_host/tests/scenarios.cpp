@@ -21,6 +21,7 @@
 #include "DriveLog.h"
 #include "RawRec.h"
 #include "Elm327.h"
+#include "ObdChip.h"
 #include "esp_sleep.h"
 #include "Biu.h"
 #include "Computers.h"
@@ -485,6 +486,15 @@ static bool isObd11(const twai_message_t &m) { return !m.extd && (isObd(m) || is
 static bool isSsmInit(const twai_message_t &m) {
     return !m.extd && m.identifier == 0x7E0 && m.data[0] == 0x01 && m.data[1] == 0xAA;
 }
+/** Run until @p cond first holds (or @p untilS): the time it did, or -1. */
+static double runUntilTrue(double untilS, std::function<bool()> cond) {
+    while (tNow() < untilS && !sim::sleepEntered) {
+        loop();
+        if (cond()) return tNow();
+    }
+    return -1;
+}
+/** Run to @p untilS, noting when @p cond first held (-1: never). */
 static double runWatching(double untilS, std::function<bool()> cond) {
     double at = -1;
     while (tNow() < untilS && !sim::sleepEntered) {
@@ -573,6 +583,7 @@ static void scOtherMakeSsmRefused() {
     check(!std::strcmp(vehicleMake(), "Toyota") && !vehicleIsSubaru(), "named a Toyota by its VIN", vehicleMake());
     check(sim::ssmInits <= 1, "SSM2's init sent at most once", fmt("%d", sim::ssmInits));
     check(txCount(isSsm, 30) == 0, "nothing of SSM2's after that", fmt("%llu", (unsigned long long)txCount(isSsm, 30)));
+    check(diagSsmGated(), "the portal says SSM2 is not asked of it");
     std::string info;
     check(freshNear(METRIC_ID_COOLANT_TEMP, truth().coolant, 3, info), "values flow from OBD-II", info);
     check(learnedFor(METRIC_ID_RPM).found, "the learner learns from the bus", sigStr(learnedFor(METRIC_ID_RPM)));
@@ -746,6 +757,7 @@ static void scForkOwnerDefaults() {
           fmt("%llu", (unsigned long long)txCount([](const twai_message_t &m) { return m.extd; }, 0)));
     check(txCount(isSsmInit, 0) > 3 && txCount(isSsmInit, 90) > 0, "SSM2 never given up on",
           fmt("%llu inits", (unsigned long long)txCount(isSsmInit, 0)));
+    check(!diagSsmGated(), "and never shown as left out");
     ecu.obdEnabled = true;
     runUntil(150);
     codesRequestRead(true);                 // every computer, as the portal's "all"
@@ -970,6 +982,144 @@ static void scQuietPortRules() {
           fmt("%.2f, %.2f", Cfg.vbatDiv, Cfg.vbatRunV));
     Cfg.loadBusDefaults();
     check(Cfg.obdWake == 2 && Cfg.vbatPin == 7, "Safe bus settings keep them (wiring and car type)");
+}
+
+/* ── a car without CAN: an ELM327-type chip on UART2 (ObdChip.cpp) ────────── */
+
+/** A car with no CAN on its OBD port - the K-line or J1850 - and an ELM327
+ *  chip wired to the master: the master's own CAN controller hears nothing. */
+static void kLineCar() {
+    vehicleSelect(VEH_GENERIC);
+    ecu.gateway = true;
+    ecu.obdEnabled = ecu.tcmEnabled = ecu.ssmEnabled = false;
+    sim::chip.present = true;
+}
+
+/** A K-line car (ISO 9141-2) on a switched supply: after 15 s with no CAN the
+ *  chip finds the protocol and the car's PIDs, and they are read at their
+ *  periods, decoded as CAN answers are; the VIN names the make; the stored
+ *  code is read; the CAN poller stands down; never a CAN protocol asked. */
+static void scChipKLineCar() {
+    kLineCar();
+    ecu.vin = "VF1BB05CF22000123";                   // a Renault
+    ecu.ecmStored = {0x0301};                        // P0301
+    simfs::files["/config.json"] = fmt(R"({"cfg_ver":%d,"obd_wake":2,"chip_on":true})", (int)MasterConfig::CFG_VERSION);
+    boot();
+    const double reading = runUntilTrue(90, [] { return obdChipReading(); });
+    ObdChipStatus cs; obdChipGetStatus(cs);
+    check(reading > 15 && reading < 40, "reading the car through the chip, after 15 s without CAN",
+          fmt("at %.1f s", reading));
+    check(cs.proto == 3 && !std::strcmp(cs.version, "ELM327 v1.5"), "ISO 9141-2, through an ELM327 v1.5",
+          fmt("%u, '%s'", (unsigned)cs.proto, cs.version));
+    check(cs.pids > 10, "the car's PIDs read", fmt("%u", (unsigned)cs.pids));
+    if (reading < 0) return;
+    runUntil(reading + 25);
+    // The K-line answers in about 60 ms a PID, so a fast-changing value is a
+    // moment behind: engine speed is compared at a steady 2400 rpm.
+    sim::rpmOverride = [](double) { return 2400.0; };
+    runUntil(reading + 30);
+    std::string info;
+    check(freshNear(METRIC_ID_COOLANT_TEMP, truth().coolant, 3, info), "coolant through the chip", info);
+    check(freshNear(METRIC_ID_RPM, 2400, 50, info), "engine speed through the chip", info);
+    check(std::string(Cfg.vin) == ecu.vin && !std::strcmp(vehicleMake(), "Renault"), "the VIN read: a Renault",
+          Cfg.vin);
+    const sim::Shown *dtc = shown(METRIC_ID_DTC_TOTAL);
+    check(dtc && dtc->value == 1, "its stored code read", fmt("%.0f", dtc ? dtc->value : -1.0));
+    check(txCount(anyFrame, reading + 1, reading + 30) == 0, "not one CAN frame while the chip reads the car",
+          fmt("%llu", (unsigned long long)txCount(anyFrame, reading + 1, reading + 30)));
+    check(sim::chip.canRequests == 0 && !(sim::chip.protosTried & 0x3C0u), "never a CAN protocol through the chip",
+          fmt("tried 0x%X", (unsigned)sim::chip.protosTried));
+    obdChipGetStatus(cs);
+    check(cs.answers > 60, "answers decoded", fmt("%u in 30 s", (unsigned)cs.answers));
+    commonChecks();
+}
+
+/** A J1850 VPW car: the search tries the three K-line protocols and J1850 PWM
+ *  first, each refusing, then finds VPW. */
+static void scChipJ1850Search() {
+    kLineCar();
+    sim::chip.carProto = 2;
+    simfs::files["/config.json"] = fmt(R"({"cfg_ver":%d,"obd_wake":2,"chip_on":true})", (int)MasterConfig::CFG_VERSION);
+    boot();
+    const double reading = runUntilTrue(120, [] { return obdChipReading(); });
+    ObdChipStatus cs; obdChipGetStatus(cs);
+    check(reading > 15 && cs.proto == 2, "J1850 VPW found", fmt("protocol %u at %.1f s", (unsigned)cs.proto, reading));
+    check((sim::chip.protosTried & 0x3E) == 0x3E, "after ISO 9141-2, both KWP inits and J1850 PWM",
+          fmt("tried 0x%X", (unsigned)sim::chip.protosTried));
+    runUntil(reading + 20);
+    std::string info;
+    check(freshNear(METRIC_ID_COOLANT_TEMP, truth().coolant, 3, info), "values flow", info);
+}
+
+/** chip_on on a CAN car: CAN is heard, so the chip is never even reset - the
+ *  master reads the car its own way. */
+static void scChipCanCar() {
+    vehicleSelect(VEH_GENERIC);
+    sim::chip.present = true;
+    simfs::files["/config.json"] = fmt(R"({"cfg_ver":%d,"obd_wake":2,"chip_on":true})", (int)MasterConfig::CFG_VERSION);
+    boot();
+    runUntil(60);
+    ObdChipStatus cs; obdChipGetStatus(cs);
+    check(cs.state == CHIP_CAN_CAR && sim::chip.commands == 0, "the chip left alone on a CAN car",
+          fmt("state %u, %d commands", (unsigned)cs.state, sim::chip.commands));
+    std::string info;
+    check(freshNear(METRIC_ID_COOLANT_TEMP, truth().coolant, 3, info), "the master reads it over CAN", info);
+    commonChecks();
+}
+
+/** chip_on with no chip answering (not wired, or the wrong baud rate): said
+ *  in words, tried again every 10 s, nothing else disturbed. */
+static void scChipAbsent() {
+    kLineCar();
+    sim::chip.baud = 9600;                           // an STN1110 at its own default
+    simfs::files["/config.json"] = fmt(R"({"cfg_ver":%d,"obd_wake":2,"chip_on":true})", (int)MasterConfig::CFG_VERSION);
+    boot();
+    runUntil(60);
+    ObdChipStatus cs; obdChipGetStatus(cs);
+    check(cs.state == CHIP_NO_CHIP && std::strstr(cs.why, "no answer from the chip (RX GPIO 16, TX GPIO 15, 38400 baud)"),
+          "no chip answers: said, with its pins and rate", cs.why);
+    check(!obdChipReading(), "nothing read");
+    commonChecks();
+}
+
+/** A K-line car on a supply that says the engine is off: nothing asked of the
+ *  chip until the engine runs, then read. */
+static void scChipCarOff() {
+    kLineCar();
+    sim::vbatPin = 7;
+    sim::supplyV = 12.4f;
+    simfs::files["/config.json"] = fmt(R"({"cfg_ver":%d,"obd_wake":1,"vbat_pin":7,"chip_on":true,"sleep_idle_s":600})",
+                                       (int)MasterConfig::CFG_VERSION);
+    boot();
+    runUntil(60);
+    check(sim::chip.commands == 0 && txCount(anyFrame, 0) == 0, "the engine off: not a word to the chip or the bus",
+          fmt("%d commands, %llu frames", sim::chip.commands, (unsigned long long)txCount(anyFrame, 0)));
+    sim::supplyV = 14.1f;
+    const double reading = runUntilTrue(130, [] { return obdChipReading(); });
+    check(reading > 75 && reading < 100, "the engine started: read through the chip", fmt("at %.1f s", reading));
+}
+
+/** The chip's pins: free GPIOs, not the CAN pair's, the supply's or the
+ *  HC-05's; and they are taken from the others only while chip_on. */
+static void scChipRules() {
+    boot();
+    check(!Cfg.chipOn && Cfg.chipRxPin == 16 && Cfg.chipTxPin == 15 && Cfg.chipBaud == 38400 && Cfg.chipProto == 0,
+          "off by default: GPIO 16/15, 38400 baud, the search");
+    portalPost(R"({"can_tx":16,"can_rx":4})");
+    check(Cfg.canTxPin == 16, "while off, its pins are anyone's", fmt("CAN TX %d", (int)Cfg.canTxPin));
+    portalPost(R"({"can_tx":5,"can_rx":4})");
+    portalPost(R"({"chip_on":true})");
+    portalPost(R"({"can_tx":16,"can_rx":4})");
+    check(Cfg.canTxPin == 5, "while on, not the CAN pair's", fmt("CAN TX %d", (int)Cfg.canTxPin));
+    for (const auto &b : {std::pair<int, int>{4, 15}, {16, 18}, {0, 15}, {16, 16}, {6, 15}}) {
+        portalPost(fmt(R"({"chip_rx":%d,"chip_tx":%d})", b.first, b.second).c_str());
+        check(Cfg.chipRxPin == 16 && Cfg.chipTxPin == 15, fmt("GPIO %d/%d refused", b.first, b.second).c_str(),
+              fmt("took %d/%d", (int)Cfg.chipRxPin, (int)Cfg.chipTxPin));
+    }
+    portalPost(R"({"chip_rx":13,"chip_tx":14,"chip_baud":9600,"chip_proto":5})");
+    check(Cfg.chipRxPin == 13 && Cfg.chipTxPin == 14 && Cfg.chipBaud == 9600 && Cfg.chipProto == 5, "13/14, 9600, KWP fast");
+    portalPost(R"({"chip_baud":12345,"chip_proto":12})");
+    check(Cfg.chipBaud == 9600 && Cfg.chipProto == 5, "a rate or protocol it cannot take: left as it was");
 }
 
 /** Every third OBD-II reply lost. */
@@ -8920,7 +9070,10 @@ static const Scenario SCENARIOS[] = {
     {"fork_generic_on_subaru", scForkGenericOnSubaru, 0},
     {"gateway_off_means_off", scGatewayOffMeansOff, 0}, {"gateway_by_voltage", scGatewayByVoltage, 0},
     {"gateway_timer_wake_off", scGatewayTimerWakeOff, 0}, {"gateway_timer_wake_running", scGatewayTimerWakeRunning, 0},
-    {"gateway_switched_supply", scGatewaySwitchedSupply, 0}, {"quiet_port_rules", scQuietPortRules, 0}, {"gateway_settle_wait", scGatewaySettleWait, 0},
+    {"gateway_switched_supply", scGatewaySwitchedSupply, 0}, {"quiet_port_rules", scQuietPortRules, 0},
+    {"chip_kline_car", scChipKLineCar, 0}, {"chip_j1850_search", scChipJ1850Search, 0},
+    {"chip_can_car", scChipCanCar, 0}, {"chip_absent", scChipAbsent, 0}, {"chip_car_off", scChipCarOff, 0},
+    {"chip_rules", scChipRules, 0}, {"gateway_settle_wait", scGatewaySettleWait, 0},
     {"obd_drops", scObdDrops, 0}, {"config_migration", scConfigMigration, 0},
     {"config_faults", scConfigFaults, 0}, {"config_tmp_only", scConfigTmpOnly, 0},
     {"config_mount_glitch", scConfigMountGlitch, 0}, {"config_save_out_of_memory", scConfigSaveOutOfMemory, 0},

@@ -102,6 +102,26 @@ extern int busKbps;
 extern float supplyV;
 extern int   vbatPin;
 extern float vbatDivider;
+/** An ELM327-compatible chip on the master's UART2 with a car behind it that
+ *  has no CAN on its OBD port (sim_chip.cpp; master/src/ObdChip.cpp). */
+struct Chip {
+    bool     present   = false;   ///< A chip wired to the master's UART2.
+    uint32_t baud      = 38400;   ///< The chip's own rate (garbage at another).
+    bool     carOn     = true;    ///< The car's ignition.
+    uint8_t  carProto  = 3;       ///< The protocol the car answers (ELM number).
+    uint32_t answerMs  = 60;      ///< An answer's time on the K-line.
+    // What happened:
+    bool     wired = false;       ///< The master opened its serial line.
+    uint32_t masterBaud = 0;
+    bool     echo = true, inited = false;
+    uint8_t  proto = 0;           ///< Set by ATSP.
+    uint32_t protosTried = 0;     ///< Bit n: ATSPn was sent.
+    int      commands = 0, canRequests = 0;
+};
+extern Chip chip;
+/** The engine computer's answer to Mode 01 @p pid (the CAN car's PIDs and
+ *  values): bytes in @p d, or -1 when it does not have the PID. */
+int ecmPidAnswer(uint8_t pid, uint8_t *d);
 /** esp_sleep_get_wakeup_cause() at boot (esp_sleep_wakeup_cause_t), and the
  *  timer a deep sleep armed (0: none). */
 extern int      wakeCause;

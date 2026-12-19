@@ -3,7 +3,8 @@
 The root of the tree: firmware `pio run -d master -e generic` (`VEH_GENERIC`
 in `master/src/Vehicle.cpp`). For any car whose OBD-II port speaks CAN (ISO
 15765-4) - every car sold in the US from 2008 and in the EU from about 2004
-(petrol) / 2007 (diesel), many earlier.
+(petrol) / 2007 (diesel), many earlier - and, with an ELM327-type chip added,
+the K-line and J1850 cars before them (below).
 
 ## Wiring
 
@@ -73,10 +74,27 @@ Set the bitrate too (500 kbit/s for nearly every such car): a quiet port has
 nothing to listen to. Compare the Bus tab's supply reading with a meter and
 trim the ratio.
 
-## Not yet
+## A car without CAN on its OBD port
 
-- **OBD-II that is not CAN** (K-line on pin 7, J1850 on pins 2 and 10 -
-  most cars before 2008): another transceiver.
+Most cars before 2008 speak the K-line (ISO 9141-2, ISO 14230 KWP2000: OBD
+pin 7, sometimes 15) or SAE J1850 (pins 2 and 10: older Fords and GMs), which
+the master's CAN controller cannot. An ELM327-compatible chip does - the board
+inside an ELM327 dongle, or an STN1110/OBDLink board - and the master asks it
+(Settings > Advanced > Requests, "A car without CAN"):
+
+- wire the chip's OBD side to the port (its pins 4/5 ground, 16 +12 V, 7/15
+  K/L-line, 2/10 J1850), and its serial line to the master: its TX to GPIO 16
+  (`chip_rx`), its RX to GPIO 15 (`chip_tx`), the grounds together. Most
+  ELM327 boards' serial line is 5 V: put a level shifter between it and the
+  ESP32, whose pins take 3.3 V only;
+- `chip_baud`: 38400 for an ELM327, 9600 for an STN1110 out of the box;
+- the car's CAN pins are silent, so to the master the car always looks off:
+  set "Ask an OBD port that says nothing" too (the supply on a GPIO, or a
+  switched supply - above).
+
+The master waits 15 s for CAN, then finds the car's protocol (the K-line
+ones, then J1850 - never CAN), reads its PIDs at their periods, its VIN and
+its stored codes; the Bus tab says what the chip is doing.
 
 ## Forks of it
 

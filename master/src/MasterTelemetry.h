@@ -73,6 +73,8 @@ void diagReportSsm(bool answered);    /**< SSM2 init result, from its task.*/
  *  In Auto, on a car not known to be a Subaru, SSM2 stops for the power
  *  cycle after a refusal or three silences - see diagSsmWanted(). */
 void diagSsmInitFailed(bool refused);
+/** In Auto, SSM2 is left out on this car (another make; the portal says so). */
+bool diagSsmGated();
 /* Which car this is - the fork this build is, and the make from the VIN:
  * Vehicle.h (vehicle(), vehicleIs(), vehicleMake(), vehicleIsSubaru()). */
 /** @name OBD-II addressing (ISO 15765-4), as found on this car - main.cpp
@@ -90,6 +92,10 @@ uint32_t obdCarId(uint32_t appId);         /**< An app's 11-bit ID in the car's 
 float masterSupplyV();        /**< The supply, V; NAN when vbat_pin is not wired.  */
 bool  masterEngineByVolts();  /**< At the charging voltage (vbat_run_v).           */
 bool  masterQuietPortOn();    /**< Asking a quiet port is allowed now.             */
+uint32_t masterQuietPortForMs(); /**< ...for this long (0: not allowed).           */
+/** A Mode 01 answer read another way (the OBD chip), decoded and published as
+ *  a CAN one is (OBD_POLL_TABLE, SRC_OBD). @return true if it held a value. */
+bool  masterObdDecode(uint8_t pid, const uint8_t *d, uint8_t n);
 /** @} */
 /** The bitrate the controller runs at (bitrate_kbps, or the one being found). */
 uint16_t masterBitrateKbps();

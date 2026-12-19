@@ -245,6 +245,7 @@ void MasterConfig::loadDefaults() {
     elmLink = 0; elmRxPin = 18; elmTxPin = 17; elmBaud = 9600; elmKeyPin = -1; elmStatePin = -1;
     canXcvr = XCVR_SN65HVD230; canSlntPin = -1; canTxPin = CAN_TX_GPIO; canRxPin = CAN_RX_GPIO;
     obdWake = 0; vbatPin = -1; vbatDiv = 5.7f; vbatRunV = 13.2f;
+    chipOn = false; chipRxPin = 16; chipTxPin = 15; chipBaud = 38400; chipProto = 0;
 
     unlock();
     reseedPids();
@@ -670,6 +671,11 @@ void MasterConfig::toJson(JsonDocument &doc) const {
     doc["vbat_pin"]     = vbatPin;
     doc["vbat_div"]     = vbatDiv;
     doc["vbat_run_v"]   = vbatRunV;
+    doc["chip_on"]      = chipOn;
+    doc["chip_rx"]      = chipRxPin;
+    doc["chip_tx"]      = chipTxPin;
+    doc["chip_baud"]    = chipBaud;
+    doc["chip_proto"]   = chipProto;
     JsonArray li = doc["log_ids"].to<JsonArray>();
     for (uint16_t id : logIds) li.add(id);
     JsonArray ra = doc["reads"].to<JsonArray>();
@@ -951,7 +957,7 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
         const int rx = jint(v["can_rx"], canRxPin, 0, 48);
         bool ok = canPinOk(tx) && canPinOk(rx) && tx != rx;
         for (int p : { (int)elmRxPin, (int)elmTxPin, (int)elmKeyPin, (int)elmStatePin, (int)canSlntPin,
-                       (int)vbatPin })
+                       (int)vbatPin, chipOn ? (int)chipRxPin : -1, chipOn ? (int)chipTxPin : -1 })
             if (p >= 0 && (p == tx || p == rx)) ok = false;
         if (ok) { canTxPin = (int8_t)tx; canRxPin = (int8_t)rx; }
         else if (tx != canTxPin || rx != canRxPin)
@@ -972,8 +978,9 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
                   (st < 0 || elmPinFree(st));
         for (int i = 0; ok && i < 4; i++)
             if (pins[i] >= 0 && (pins[i] == canSlntPin || pins[i] == canTxPin || pins[i] == canRxPin ||
-                                 pins[i] == vbatPin))
-                ok = false;                                   // the CAN Pal's SLNT, the CAN pair, the supply
+                                 pins[i] == vbatPin ||
+                                 (chipOn && (pins[i] == chipRxPin || pins[i] == chipTxPin))))
+                ok = false;                                   // SLNT, the CAN pair, the supply, the chip
         for (int i = 0; ok && i < 4; i++)
             for (int j = i + 1; ok && j < 4; j++)
                 if (pins[i] >= 0 && pins[i] == pins[j]) ok = false;
@@ -991,7 +998,8 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
         // transceiver's own TX or RX, or the flash.
         const int p = jint(v["can_slnt"], canSlntPin, -1, 48);
         const bool ok = p < 0 || (slntPinFree(p) && p != canTxPin && p != canRxPin && p != elmRxPin && p != elmTxPin &&
-                                  p != elmKeyPin && p != elmStatePin && p != vbatPin);
+                                  p != elmKeyPin && p != elmStatePin && p != vbatPin &&
+                                  !(chipOn && (p == chipRxPin || p == chipTxPin)));
         if (ok) canSlntPin = (int8_t)p;
         else if (p != canSlntPin)
             log_w("config: CAN Pal SLNT on GPIO %d not taken - a free GPIO 1, 2, 7-18 or 21, "
@@ -1002,7 +1010,8 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
         // else as it was. Asking a quiet port by it needs it wired.
         const int p = jint(v["vbat_pin"], vbatPin, -1, 48);
         const bool ok = p < 0 || (vbatPinFree(p) && p != canTxPin && p != canRxPin && p != canSlntPin &&
-                                  p != elmRxPin && p != elmTxPin && p != elmKeyPin && p != elmStatePin);
+                                  p != elmRxPin && p != elmTxPin && p != elmKeyPin && p != elmStatePin &&
+                                  !(chipOn && (p == chipRxPin || p == chipTxPin)));
         if (ok) vbatPin = (int8_t)p;
         else if (p != vbatPin)
             log_w("config: supply on GPIO %d not taken - a free ADC1 GPIO: 1, 2, 7-10 (4 or 5 when the CAN pair "
@@ -1014,6 +1023,27 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
                    "or 2 (a switched supply)", w);
         vbatDiv  = constrain(v["vbat_div"] | vbatDiv, 1.0f, 20.0f);
         vbatRunV = constrain(v["vbat_run_v"] | vbatRunV, 11.5f, 15.0f);
+    }
+    {
+        // The OBD chip (UART2): free GPIOs as the HC-05's, two different
+        // ones, none of the CAN pair's, SLNT's, the supply's or the HC-05's;
+        // else as they were. A protocol 0-9; a baud rate an ELM chip takes.
+        chipOn = v["chip_on"] | chipOn;
+        const int rx = jint(v["chip_rx"], chipRxPin, 0, 48);
+        const int tx = jint(v["chip_tx"], chipTxPin, 0, 48);
+        bool ok = elmPinFree(rx) && elmPinFree(tx) && rx != tx;
+        for (int q : { (int)canTxPin, (int)canRxPin, (int)canSlntPin, (int)vbatPin, (int)elmRxPin, (int)elmTxPin,
+                       (int)elmKeyPin, (int)elmStatePin })
+            if (q >= 0 && (q == rx || q == tx)) ok = false;
+        if (ok) { chipRxPin = (int8_t)rx; chipTxPin = (int8_t)tx; }
+        else if (rx != chipRxPin || tx != chipTxPin)
+            log_w("config: OBD chip on GPIO %d/%d not taken - two free, different GPIOs (1, 2, 7-18, 21, 38-42, "
+                  "47, 48), not the CAN pair's, SLNT's, the supply's or the HC-05's", rx, tx);
+        const int b = jint(v["chip_baud"], (int)chipBaud, 1200, 1000000);
+        if (b == 9600 || b == 19200 || b == 38400 || b == 57600 || b == 115200 || b == 230400 || b == 500000)
+            chipBaud = (uint32_t)b;
+        const int p = jint(v["chip_proto"], chipProto, -1, 99);
+        if (p >= 0 && p <= 9) chipProto = (uint8_t)p;
     }
     {
         const int b = jint(v["elm_baud"], (int)elmBaud, 1200, 1382400);

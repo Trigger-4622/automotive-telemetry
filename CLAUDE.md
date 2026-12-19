@@ -630,10 +630,33 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
     rate (`sim::busKbps`): a controller at another one hears only errors and
     is acknowledged by nobody, and `wrongRateFlags`/`wrongRateTx` count what
     it would have done to the car's frames (0, or the test fails).
-  Not covered, and why: OBD-II that is not CAN (ISO 9141 / KWP2000 on the
-  K-line, pin 7; SAE J1850, pins 2 and 10 - most cars before 2008) needs
-  another transceiver. The learner, the teach, the computers' scan, the codes
-  and the odometer (SSM2's, else PID A6) need nothing car-specific.
+  OBD-II that is not CAN (ISO 9141 / KWP2000 on the K-line, pin 7; SAE
+  J1850, pins 2 and 10 - most cars before 2008) goes through a chip (below).
+  The learner, the teach, the computers' scan, the codes and the odometer
+  (SSM2's, else PID A6) need nothing car-specific.
+- **A car without CAN: an ELM327-type chip** (`master/src/ObdChip.*`;
+  `chip_on`, `chip_rx` 16, `chip_tx` 15, `chip_baud` 38400, `chip_proto` 0;
+  Settings > Advanced > Requests; `/api/live` `chip`; `chip_*` scenarios):
+  an ELM327 or STN chip wired to the OBD port speaks the K-line or J1850, the
+  master asks it over UART2 in its AT language - ATZ, ATE0 ATL0 ATS0 ATH0
+  ATAT1, a protocol (`chip_proto`, or the search 3, 4, 5, 1, 2: the K-line
+  first, then J1850 - never a CAN protocol 6-9, which the master reads itself
+  and which a wrong bitrate would disturb), the PID bitmaps, then `Cfg.pids`'
+  rows the car has (not faster than 250 ms), each answer decoded by the CAN
+  poller's own `decodeObdPidData()` (`masterObdDecode()`), the VIN (09 02)
+  into the settings, the stored codes (03) every minute
+  (`codesFromChip()` in DiagCodes.cpp, the one file with DtcText.h). Its task
+  (5 KB, its answer buffer and rows from the heap) starts only with `chip_on`,
+  before `learnerBegin()`, and reads a car only while `obd_wake` says it is
+  on and the master's CAN controller has heard nothing for 15 s
+  (`chip_can_car`: on a CAN car the chip is never even reset); while it reads,
+  `diagObdWanted()` is false - the CAN poller stands down (`chip_kline_car`:
+  not one CAN frame). Its pins count as taken only with `chip_on`, so the
+  owner's pin choices are as before. The simulator's chip (sim_chip.cpp) is an
+  ELM327 v1.5 with a car on `sim::chip.carProto` behind it, answering with the
+  CAN car's own PIDs (`sim::ecmPidAnswer`). Not tried on a car or a chip:
+  clones' AT dialects, the K-line's real pace. An ELM327 board's UART is
+  usually 5 V: a level shifter to the ESP32 (3.3 V only).
 - **A quiet OBD port** (`obd_wake`, `vbat_pin`, `vbat_div`, `vbat_run_v`;
   Settings > Advanced > Requests; `/api/live` `vbat` {v, running, quiet,
   wake}; `gateway_*`, `quiet_port_rules`): a car with a gateway (many newer

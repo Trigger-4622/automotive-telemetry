@@ -55,10 +55,12 @@ checkout and from `main`, runs every scenario `main` has on both, and
 compares every CAN frame and ESP-NOW packet the master sends. CI runs it on
 every pull request from the `general` branch.
 
-## Not covered by any fork yet
+## Cars that need more than the master's CAN pins
 
-- **OBD-II that is not CAN** (K-line ISO 9141-2 / ISO 14230 on pin 7, SAE
-  J1850 on pins 2 and 10 - most cars before 2008): another transceiver.
+- **A gateway** (the OBD port says nothing until asked): `obd_wake` with the
+  supply wired to a GPIO, or a switched supply.
+- **OBD-II that is not CAN** (K-line, J1850 - most cars before 2008): an
+  ELM327-type chip on the master's UART2 (`chip_on`).
 
-Cars whose OBD port says nothing until asked (a gateway) work with
-`obd_wake` and the supply wired to a GPIO - see [`generic/`](generic/).
+Both are in the generic core, off by default, and explained in
+[`generic/`](generic/).

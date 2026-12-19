@@ -458,7 +458,7 @@
             <div class="rm-content">
               <h3>Auto-detect any OBD-II car and add reference slave sketches</h3>
               <ul>
-                <li><strong>Auto protocol detection:</strong> CAN done (simulator-tested): the bitrate found by listening (500/250/125/1000 kbps), 11-bit or 29-bit OBD-II, the make from the VIN, SSM2 only on Subarus. Still to come: K-Line fallbacks and gateway cars.</li>
+                <li><strong>Auto protocol detection:</strong> done (simulator-tested): the CAN bitrate by listening, 11-bit or 29-bit OBD-II, the make from the VIN, SSM2 only on Subarus, gateway cars by the supply voltage, K-line and J1850 cars through an ELM327-type chip; car-type forks. Still to come: a native K-Line transceiver.</li>
                 <li><strong>Full J1979 &amp; OpenDBC:</strong> Walk PID bitmaps <code>0x00–0xC0</code>, compute boost from <code>MAP - BARO</code>, and ship a <code>dbc_to_config.py</code> converter for comma.ai <code>opendbc</code> files.</li>
                 <li><strong>Extra listener sketches (<code>nodes/</code>):</strong> Reference ESP32 firmware for a garage/home MQTT receiver (~100 m Home Assistant alerts) and a rule-driven chassis relay board.</li>
               </ul>
