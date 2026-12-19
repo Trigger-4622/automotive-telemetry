@@ -1,5 +1,5 @@
 {
- "_doc": "DAILY (480x272) for the 2010 Legacy BM 2.0 CVT - only what its master publishes. Swipe: the BM's digital dash (coolant, CVT fluid, outside, battery left; this km's and the last km's consumption, torque and fuel right), the analog dash, economy (consumption, flow, fuel, odometer, oil change due, outside, battery), the CVT, attitude, G-meter, timers, diagnostics. By themselves: the CVT screen in the manual gate or with its fluid at 115 C, the attitude indicator on a steep road, the cylinders' roughness on a misfire, the car with its path in R and the car from above in P or with a door open.",
+ "_doc": "DAILY (480x272) for the 2010 Legacy BM 2.0 CVT, for a rectangle on its own (in the owner's car the rectangle runs race.json beside two round screens). Swipe: the BM's digital dash (coolant, CVT fluid, outside, battery; this km and the last, knock, fuel), the analog dash, economy and trip, engine, the CVT, attitude, G-meter, timers, diagnostics. By themselves: the CVT screen in the manual gate or with its fluid at 110 C, the engine figures on knock, the cylinders' roughness on a misfire (not in the swipe order), the attitude on a 10 % road, the car with its path in R, the car from above in P or with a door open. Cards: the car's lamps, ICE RISK, CVT HOT, VOLTAGE HIGH, the watchdog's coolant and CVT fluid.",
  "version": 7,
  "global": {
   "smoothing_alpha": 0.35,
@@ -34,7 +34,7 @@
     "metric_id": "0x010C",
     "segments": 15,
     "start": 3500,
-    "rpm": 6000,
+    "rpm": 6200,
     "redline": 6500,
     "flash_hz": 8,
     "style": "leds"
@@ -75,14 +75,14 @@
      "units": "°C",
      "decimals": 0,
      "min": 40,
-     "max": 130,
+     "max": 120,
      "thresholds": {
       "warning": {
-       "value": 105,
+       "value": 103,
        "hysteresis": 3
       },
       "critical": {
-       "value": 112,
+       "value": 108,
        "hysteresis": 3,
        "overlay_text": "OVERHEAT"
       }
@@ -94,7 +94,7 @@
      "units": "°C",
      "decimals": 0,
      "min": 20,
-     "max": 135,
+     "max": 130,
      "thresholds": {
       "warning": {
        "value": 110,
@@ -111,7 +111,7 @@
      "label": "OUTSIDE",
      "units": "°C",
      "decimals": 0,
-     "min": -30,
+     "min": -20,
      "max": 50,
      "thresholds": {
       "warning": {
@@ -126,16 +126,16 @@
      "label": "BATT",
      "units": "V",
      "decimals": 1,
-     "min": 8,
+     "min": 10,
      "max": 16,
      "thresholds": {
       "warning": {
-       "value": 12.2,
+       "value": 12.4,
        "hysteresis": 0.2,
        "direction": "below"
       },
       "critical": {
-       "value": 11.6,
+       "value": 11.8,
        "hysteresis": 0.2,
        "direction": "below"
       }
@@ -149,17 +149,7 @@
      "units": "L/100",
      "decimals": 1,
      "min": 0,
-     "max": 30,
-     "thresholds": {
-      "warning": {
-       "value": 12,
-       "hysteresis": 1
-      },
-      "critical": {
-       "value": 18,
-       "hysteresis": 1
-      }
-     }
+     "max": 30
     },
     {
      "metric_id": "0x1025",
@@ -167,25 +157,27 @@
      "units": "L/100",
      "decimals": 1,
      "min": 0,
-     "max": 30,
-     "thresholds": {
-      "warning": {
-       "value": 12,
-       "hysteresis": 1
-      },
-      "critical": {
-       "value": 18,
-       "hysteresis": 1
-      }
-     }
+     "max": 30
     },
     {
-     "metric_id": "0x1013",
-     "label": "TORQUE",
-     "units": "Nm",
-     "decimals": 0,
-     "min": -20,
-     "max": 220
+     "metric_id": "0x2002",
+     "label": "KNOCK",
+     "units": "°",
+     "decimals": 1,
+     "min": -8,
+     "max": 1,
+     "thresholds": {
+      "warning": {
+       "value": -2.0,
+       "hysteresis": 0.5,
+       "direction": "below"
+      },
+      "critical": {
+       "value": -4.0,
+       "hysteresis": 0.5,
+       "direction": "below"
+      }
+     }
     },
     {
      "metric_id": "0x012F",
@@ -201,7 +193,7 @@
        "direction": "below"
       },
       "critical": {
-       "value": 8,
+       "value": 10,
        "hysteresis": 3,
        "direction": "below"
       }
@@ -217,7 +209,7 @@
    "tach": {
     "metric_id": "0x010C",
     "label": "RPM",
-    "max": 8000,
+    "max": 7000,
     "redline": 6500
    },
    "speed": {
@@ -242,14 +234,14 @@
    "temp": {
     "metric_id": "0x0105",
     "min": 40,
-    "max": 130,
+    "max": 120,
     "thresholds": {
      "warning": {
-      "value": 105,
+      "value": 103,
       "hysteresis": 3
      },
      "critical": {
-      "value": 110,
+      "value": 108,
       "hysteresis": 3
      }
     }
@@ -260,7 +252,7 @@
      "label": "BATT",
      "units": "V",
      "decimals": 1,
-     "min": 8,
+     "min": 10,
      "max": 16
     },
     {
@@ -269,14 +261,14 @@
      "units": "°C",
      "decimals": 0,
      "min": 20,
-     "max": 135
+     "max": 130
     },
     {
      "metric_id": "0x0146",
      "label": "OUTSIDE",
      "units": "°C",
      "decimals": 0,
-     "min": -30,
+     "min": -20,
      "max": 50
     },
     {
@@ -298,7 +290,7 @@
   {
    "id": "economy",
    "type": "quad",
-   "label": "ECONOMY",
+   "label": "ECONOMY & TRIP",
    "cells": [
     {
      "metric_id": "0x1024",
@@ -306,17 +298,7 @@
      "units": "L/100",
      "decimals": 1,
      "min": 0,
-     "max": 30,
-     "thresholds": {
-      "warning": {
-       "value": 12,
-       "hysteresis": 1
-      },
-      "critical": {
-       "value": 18,
-       "hysteresis": 1
-      }
-     }
+     "max": 30
     },
     {
      "metric_id": "0x1025",
@@ -324,17 +306,7 @@
      "units": "L/100",
      "decimals": 1,
      "min": 0,
-     "max": 30,
-     "thresholds": {
-      "warning": {
-       "value": 12,
-       "hysteresis": 1
-      },
-      "critical": {
-       "value": 18,
-       "hysteresis": 1
-      }
-     }
+     "max": 30
     },
     {
      "metric_id": "0x1020",
@@ -358,7 +330,7 @@
        "direction": "below"
       },
       "critical": {
-       "value": 8,
+       "value": 10,
        "hysteresis": 3,
        "direction": "below"
       }
@@ -397,7 +369,7 @@
      "label": "OUTSIDE",
      "units": "°C",
      "decimals": 0,
-     "min": -30,
+     "min": -20,
      "max": 50,
      "thresholds": {
       "warning": {
@@ -408,24 +380,133 @@
      }
     },
     {
-     "metric_id": "0x0142",
-     "label": "BATT",
-     "units": "V",
-     "decimals": 1,
-     "min": 8,
-     "max": 16,
+     "metric_id": "0x0400",
+     "label": "CODES",
+     "units": "",
+     "decimals": 0,
+     "min": 0,
+     "max": 8,
      "thresholds": {
       "warning": {
-       "value": 12.2,
-       "hysteresis": 0.2,
+       "value": 1,
+       "hysteresis": 0
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "engine",
+   "type": "quad",
+   "label": "ENGINE",
+   "cells": [
+    {
+     "metric_id": "0x2002",
+     "label": "KNOCK",
+     "units": "°",
+     "decimals": 1,
+     "min": -8,
+     "max": 1,
+     "thresholds": {
+      "warning": {
+       "value": -2.0,
+       "hysteresis": 0.5,
        "direction": "below"
       },
       "critical": {
-       "value": 11.6,
-       "hysteresis": 0.2,
+       "value": -4.0,
+       "hysteresis": 0.5,
        "direction": "below"
       }
      }
+    },
+    {
+     "metric_id": "0x010E",
+     "label": "TIMING",
+     "units": "°",
+     "decimals": 0,
+     "min": -10,
+     "max": 50
+    },
+    {
+     "metric_id": "0x2012",
+     "label": "LEARN IGN",
+     "units": "°",
+     "decimals": 1,
+     "min": -10,
+     "max": 10
+    },
+    {
+     "metric_id": "0x2003",
+     "label": "A/F LEARN",
+     "units": "%",
+     "decimals": 1,
+     "min": -25,
+     "max": 25,
+     "thresholds": {
+      "warning": {
+       "value": -15,
+       "hysteresis": 1,
+       "direction": "below"
+      },
+      "critical": {
+       "value": -20,
+       "hysteresis": 1,
+       "direction": "below"
+      }
+     }
+    },
+    {
+     "metric_id": "0x2004",
+     "label": "A/F CORR",
+     "units": "%",
+     "decimals": 1,
+     "min": -25,
+     "max": 25
+    },
+    {
+     "metric_id": "0x2023",
+     "label": "LAMBDA",
+     "units": "",
+     "decimals": 2,
+     "min": 0.7,
+     "max": 1.5
+    },
+    {
+     "metric_id": "0x0104",
+     "label": "LOAD",
+     "units": "%",
+     "decimals": 0,
+     "min": 0,
+     "max": 100
+    },
+    {
+     "metric_id": "0x010F",
+     "label": "IAT",
+     "units": "°C",
+     "decimals": 0,
+     "min": -20,
+     "max": 80,
+     "thresholds": {
+      "warning": {
+       "value": 55,
+       "hysteresis": 3
+      },
+      "critical": {
+       "value": 65,
+       "hysteresis": 3
+      }
+     }
+    }
+   ],
+   "hold_ms": 500,
+   "max_s": 12,
+   "back_after_s": 6,
+   "show_when": [
+    {
+     "metric_id": "0x2002",
+     "op": "<=",
+     "value": -3.0
     }
    ]
   },
@@ -433,8 +514,8 @@
    "id": "cvt",
    "type": "cvt",
    "label": "CVT",
-   "match": "any",
    "hold_ms": 300,
+   "back_after_s": 5,
    "show_when": [
     {
      "gear": "M"
@@ -442,10 +523,9 @@
     {
      "metric_id": "0x1011",
      "op": ">=",
-     "value": 115
+     "value": 110
     }
    ],
-   "back_after_s": 3,
    "back_now_when": [
     {
      "gear": "P"
@@ -453,7 +533,8 @@
     {
      "gear": "R"
     }
-   ]
+   ],
+   "match": "any"
   },
   {
    "id": "horizon",
@@ -462,31 +543,31 @@
    "range": 20,
    "match": "any",
    "hold_ms": 3000,
-   "max_s": 15,
+   "max_s": 20,
+   "back_after_s": 5,
    "show_when": [
     {
      "metric_id": "0x1023",
      "op": ">=",
-     "value": 12
+     "value": 10
     },
     {
      "metric_id": "0x1023",
      "op": "<=",
-     "value": -12
+     "value": -10
     }
-   ],
-   "back_after_s": 5
+   ]
   },
   {
    "id": "gmeter",
    "type": "gmeter",
    "label": "G-METER",
-   "max_g": 1.0
+   "max_g": 0.8
   },
   {
    "id": "perf",
    "type": "perf",
-   "label": "PERFORMANCE"
+   "label": "TIMERS"
   },
   {
    "id": "rough",
@@ -570,8 +651,8 @@
      "label": "KNOCK",
      "units": "°",
      "decimals": 1,
-     "min": -10,
-     "max": 2,
+     "min": -8,
+     "max": 1,
      "thresholds": {
       "warning": {
        "value": -2.0,
@@ -591,22 +672,13 @@
      "units": "",
      "decimals": 2,
      "min": 0.7,
-     "max": 1.3,
-     "thresholds": {
-      "warning": {
-       "value": 1.08,
-       "hysteresis": 0.02
-      },
-      "critical": {
-       "value": 1.15,
-       "hysteresis": 0.02
-      }
-     }
+     "max": 1.5
     }
    ],
    "match": "any",
-   "hold_ms": 500,
+   "hold_ms": 400,
    "max_s": 20,
+   "back_after_s": 10,
    "show_when": [
     {
      "metric_id": "0x202D",
@@ -629,7 +701,6 @@
      "value": 10
     }
    ],
-   "back_after_s": 10,
    "swipe": false
   },
   {
@@ -641,12 +712,13 @@
    "steer_ratio": 15,
    "wheelbase_mm": 2750,
    "hold_ms": 300,
+   "back_after_s": 5,
+   "swipe": false,
    "show_when": [
     {
      "gear": "R"
     }
    ],
-   "back_after_s": 5,
    "back_now_when": [
     {
      "gear": "P"
@@ -656,8 +728,7 @@
      "op": ">",
      "value": 10
     }
-   ],
-   "swipe": false
+   ]
   },
   {
    "id": "parked",
@@ -669,6 +740,8 @@
    "match": "any",
    "hold_ms": 300,
    "max_s": 8,
+   "back_after_s": 2,
+   "swipe": false,
    "show_when": [
     {
      "gear": "P"
@@ -689,7 +762,6 @@
      "value": 1
     }
    ],
-   "back_after_s": 2,
    "back_now_when": [
     {
      "gear": "D"
@@ -702,8 +774,7 @@
      "op": ">",
      "value": 5
     }
-   ],
-   "swipe": false
+   ]
   },
   {
    "id": "diag",
@@ -715,18 +786,31 @@
   "strip": true,
   "strip_position": "bottom",
   "strip_mode": "always",
-  "peek_secs": 6,
   "popups": true,
   "lamps": {
+   "oil": false,
+   "cruise": false,
    "seatbelt": {
     "popup": "repeat",
     "popup_speed": 10,
     "blink_speed": 10
    },
+   "charging": {
+    "threshold": 12.6,
+    "hysteresis": 0.3,
+    "debounce_ms": 20000
+   },
+   "coolant_hot": {
+    "threshold": 108,
+    "hysteresis": 3
+   },
    "knock": {
     "metric_id": "0x2002",
-    "threshold": -2.5,
-    "hysteresis": 0.5
+    "threshold": -3.0,
+    "hysteresis": 0.5,
+    "debounce_ms": 500,
+    "hold_ms": 5000,
+    "popup": "off"
    },
    "custom_1": {
     "enabled": true,
@@ -754,15 +838,31 @@
     "title": "CVT HOT",
     "detail": "EASE OFF, LET IT COOL",
     "units": "°C",
+    "debounce_ms": 3000,
     "popup": "once",
     "popup_secs": 10
+   },
+   "custom_3": {
+    "enabled": true,
+    "metric_id": "0x0142",
+    "rule": "above",
+    "threshold": 15.2,
+    "hysteresis": 0.3,
+    "engine": true,
+    "tone": "red",
+    "icon": "battery",
+    "title": "VOLTAGE HIGH",
+    "detail": "CHARGING SYSTEM FAULT",
+    "units": "V",
+    "decimals": 1,
+    "popup": "once",
+    "debounce_ms": 5000
    }
   }
  },
  "watchdog": {
   "enabled": true,
   "show_popup": true,
-  "alert_style": "bar",
   "items": [
    {
     "metric_id": "0x0105",
@@ -770,12 +870,12 @@
     "units": "°C",
     "decimals": 0,
     "warning": {
-     "value": 105,
+     "value": 103,
      "hysteresis": 3,
      "color": "#FF9E00"
     },
     "critical": {
-     "value": 112,
+     "value": 108,
      "hysteresis": 3,
      "color": "#FF2D16",
      "overlay_text": "OVERHEAT"

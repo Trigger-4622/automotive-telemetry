@@ -1154,6 +1154,17 @@ SCENARIO(gear_manual_gate) {
     car.drop(METRIC_ID_SHIFT_DOWN_OK);
     run(2500);
     CHECK(badge() == "M", "manual gear with no arrows on the bus: '%s'", badge().c_str());
+    // In D the virtual step alone ("M4" read as the manual gate), and nothing
+    // for the neutral idle control's 6.
+    car.drop(METRIC_ID_GEAR_MANUAL);
+    car.set(METRIC_ID_GEAR_LEVER, 'D');
+    car.set(METRIC_ID_GEAR, 4);
+    run(300);
+    CHECK(std::string(lv_label_get_text(c->valueLabel)) == "D" && badge() == "4", "CVT card in D, step 4: '%s' '%s'",
+          lv_label_get_text(c->valueLabel), badge().c_str());
+    car.set(METRIC_ID_GEAR, 6);
+    run(300);
+    CHECK(badge().empty(), "CVT card in D at the neutral idle control: '%s'", badge().c_str());
 #endif
 }
 
@@ -2542,35 +2553,99 @@ static int screenId(const char *id) {
     return -1;
 }
 
+/** The car at a steady 62 km/h in D, warm, figures as the owner's drives had them
+ *  (Dec 2 and Dec 4: coolant 91, CVT fluid 58, 14.3 V, A/F learning about -9 %). */
+static void cruise() {
+    engineOn();
+    const struct { uint16_t id; float v; } k[] = {
+        {METRIC_ID_RPM, 1850}, {METRIC_ID_SPEED, 62}, {METRIC_ID_COOLANT_TEMP, 91},
+        {METRIC_ID_ATF_TEMP, 58}, {METRIC_ID_IAT, 31}, {METRIC_ID_BATT_VOLTAGE, 14.3f},
+        {METRIC_ID_AMBIENT_TEMP, 17}, {METRIC_ID_FUEL_LEVEL, 54}, {METRIC_ID_FUEL_ECON, 7.4f},
+        {METRIC_ID_FUEL_ECON_LAST, 6.9f}, {METRIC_ID_FUEL_FLOW, 4.6f}, {METRIC_ID_ODOMETER, 242905.7f},
+        {METRIC_ID_SERVICE_KM, 3120}, {METRIC_ID_DTC_TOTAL, 0}, {METRIC_ID_SSM_FINE_KNOCK, 0},
+        {METRIC_ID_TIMING_ADV, 28}, {METRIC_ID_SSM_LEARNED_IGN, 0}, {METRIC_ID_SSM_AF_LEARN, -9.4f},
+        {METRIC_ID_SSM_AF_CORR, 1.6f}, {METRIC_ID_SSM_LAMBDA, 1.0f}, {METRIC_ID_ENGINE_LOAD, 24},
+        {METRIC_ID_MAP, 48}, {METRIC_ID_MAF, 12.5f}, {METRIC_ID_SSM_IVVT_R, 18}, {METRIC_ID_SSM_IVVT_L, 19},
+        {METRIC_ID_SSM_IOCV_R, 42}, {METRIC_ID_SSM_IOCV_L, 41}, {METRIC_ID_SSM_INJ_PW1, 3.1f},
+        {METRIC_ID_SSM_CPC_DUTY, 18}, {METRIC_ID_SSM_O2_R, 0.72f}, {METRIC_ID_TORQUE_NM, 62},
+        {METRIC_ID_TORQUE_REQ_NM, 64}, {METRIC_ID_POWER_KW, 12}, {METRIC_ID_THROTTLE, 18},
+        {METRIC_ID_REL_PEDAL, 9}, {METRIC_ID_TURBINE_RPM, 1850}, {METRIC_ID_TC_SLIP, 0},
+        {METRIC_ID_CVT_RATIO, 0.92f}, {METRIC_ID_CVT_MODE, 0}, {METRIC_ID_TC_STATE, 2},
+        {METRIC_ID_WHEEL_FL, 62.1f}, {METRIC_ID_WHEEL_FR, 62.0f}, {METRIC_ID_WHEEL_RL, 61.9f},
+        {METRIC_ID_WHEEL_RR, 62.0f}, {METRIC_ID_LAT_ACCEL, 0.06f}, {METRIC_ID_LON_ACCEL, 0.02f},
+        {METRIC_ID_STEERING_ANGLE, -4}, {METRIC_ID_YAW_RATE, 1}, {METRIC_ID_BRAKE_PRESSURE, 0},
+        {METRIC_ID_GEAR, 4}, {METRIC_ID_ROAD_GRADE, 3.2f}, {METRIC_ID_ROAD_PITCH, 1.8f},
+        {METRIC_ID_ROAD_ROLL, -1.2f}, {METRIC_ID_SSM_ROUGH_C1, 0}, {METRIC_ID_SSM_ROUGH_C2, 0},
+        {METRIC_ID_SSM_ROUGH_C3, 0}, {METRIC_ID_SSM_ROUGH_C4, 0}, {METRIC_ID_DOOR_FL, 0},
+        {METRIC_ID_SEATBELT, 0}, {METRIC_ID_HANDBRAKE, 0}, {METRIC_ID_MIL, 0},
+    };
+    for (auto &x : k) car.set(x.id, x.v);
+    car.set(METRIC_ID_GEAR_LEVER, 'D');
+}
+
+/** Every screen of a layout, the rule-only ones too, drawn with the car cruising:
+ *  SHOT_DIR/tour_<name>_NN_<id>.png - what the owner will see on each. */
+static void tourLayout(const char *name, JsonDocument &d) {
+    cruise();
+    layoutBoots(name, d);
+    run(1500);
+    JsonArray s = d["screens"].as<JsonArray>();
+    for (size_t i = 0; i < UI._screens.size() && i < s.size(); i++) {
+        UI.loadScreen(i, true);
+        run(900);
+        char n[96];
+        snprintf(n, sizeof n, "tour_%s_%02zu_%s", name, i, (const char *)(s[i]["id"] | "screen"));
+        shot(n);
+        CHECK((int)UI._active == (int)i, "%s: screen %zu would not stay up while cruising (on %zu)", name, i,
+              UI._active);
+    }
+}
+
+/* Every screen of each shipped layout, drawn while cruising (the renders CI keeps):
+ * none comes up by itself, or leaves, at a steady 62 km/h. */
+SCENARIO(layout_tour_daily) {
+    JsonDocument d;
+    CHECK(layoutFile("daily.json", d), "layouts/daily.json does not read");
+    tourLayout("daily", d);
+}
+SCENARIO(layout_tour_race) {
+    JsonDocument r;
+    CHECK(layoutFile("race.json", r), "layouts/race.json does not read");
+    tourLayout("race", r);
+}
+
 /* Each board's two layouts (layouts/daily.json, layouts/race.json) for the
  * 2010 Legacy BM 2.0 CVT, one a scenario: each boots within the LVGL heap with
- * nothing to warn about, and its rules do what its note says - the same rules
- * on both boards. The daily one: the car from above only when it helps - in R
- * with its path (held 300 ms, so passing through R on the gate shows nothing),
- * in P or with a door open (match "any", gone by itself after 8 s so idling in
- * Park never traps the screen; a door opening later brings it back) - the CVT
- * screen in the manual gate, the attitude indicator on a steep road (held 3 s),
- * the cylinders' roughness on a misfire; the car views and the roughness out
- * of the swipe order; ICE RISK at 3 degrees outside, knock from the fine knock
- * correction (the one this ECU answers). In the car the round daily layout is the regular
- * screen in the driver's sight (the dash at home, the cards), the round race
- * one the other (below), and the rectangle's race layout is out of sight on
- * the console: the rest of the information, no rule, no card. */
+ * nothing to warn about, and its rules do what its note says. The owner's car
+ * has three displays at once (layouts/README.md): the round board with
+ * daily.json (the regular one) and a second with race.json, both in the
+ * driver's sight, and the rectangle with race.json on the centre console, out
+ * of it. The regular round comes up by itself only for the car's own
+ * condition, the race round only for the road and the driving, the rectangle
+ * only to show the car's information while it stands in P. The thresholds are
+ * the car's own drives' (Dec 2 and Dec 4): so a single reading of fine knock
+ * (the ECU pulled -6.75 deg for one reading, 49 times in one drive), the
+ * 12.9 V of the first minute's idle and an everyday 0.4 g corner bring up
+ * nothing, and a launch keeps the timers up while the car speeds up. */
+#if LCD_WIDTH == LCD_HEIGHT
 SCENARIO(layout_daily) {
     JsonDocument d;
     CHECK(layoutFile("daily.json", d), "layouts/daily.json does not read");
-    engineOn();
-    car.set(METRIC_ID_COOLANT_TEMP, 88);
-    car.set(METRIC_ID_GEAR_LEVER, 'D');
-    car.set(METRIC_ID_ROAD_GRADE, 0);
-    car.set(METRIC_ID_AMBIENT_TEMP, 12);
-    car.set(METRIC_ID_SSM_ROUGH_C1, 0);
+    cruise();
+    car.set(METRIC_ID_SPEED, 0);
+    car.set(METRIC_ID_RPM, 750);
     layoutBoots("daily", d);
-    const int parked = screenOf("car"), reversing = screenOf("park"), cvt = screenOf("cvt"),
-              horizon = screenOf("horizon"), rough = screenId("rough");
-    CHECK(parked >= 0 && reversing >= 0 && cvt >= 0 && horizon >= 0 && rough >= 0,
-          "daily: a screen missing (%d %d %d %d %d)", parked, reversing, cvt, horizon, rough);
-    if (parked < 0 || reversing < 0 || cvt < 0 || horizon < 0 || rough < 0) return;
+    const int dash = screenId("dash"), coolant = screenId("coolant"), vitals = screenId("vitals"),
+              fuel = screenId("fuel"), cvt = screenId("cvt"), engine = screenId("engine"),
+              rough = screenId("rough"), reversing = screenId("reversing"), parked = screenId("parked");
+    CHECK(dash == 0 && coolant > 0 && vitals > 0 && fuel > 0 && cvt > 0 && engine > 0 && rough > 0 &&
+              reversing > 0 && parked > 0,
+          "daily: a screen missing or the dash not at home (%d %d %d %d %d %d %d %d %d)", dash, coolant, vitals,
+          fuel, cvt, engine, rough, reversing, parked);
+    if (dash != 0 || rough < 0 || reversing < 0 || parked < 0 || vitals < 0 || engine < 0) return;
+    CHECK(screenOf("gmeter") < 0 && screenOf("perf") < 0 && screenOf("horizon") < 0,
+          "daily: the race round's screens on the regular one");
+    CHECK(UI._watchEnabled && UI._watchPopups && UI._lamps.popups(), "daily: the regular round must say it");
     CHECK(!UI._screens[parked].inSwipe && !UI._screens[reversing].inSwipe && !UI._screens[rough].inSwipe,
           "daily: a rule-only screen in the swipe order");
     for (int i = 0; i < 14; i++) {
@@ -2579,7 +2654,6 @@ SCENARIO(layout_daily) {
               "daily: swiped onto a rule-only screen (%zu)", UI._active);
     }
     gotoScreen(0);
-    shot("daily_dash");
 
     // D - R - D through the gate in 120 ms: nothing comes up.
     car.set(METRIC_ID_GEAR_LEVER, 'R');
@@ -2591,260 +2665,379 @@ SCENARIO(layout_daily) {
     car.set(METRIC_ID_GEAR_LEVER, 'P');
     run(800);
     CHECK((int)UI._active == parked, "daily: in P on %zu, want the car %d", UI._active, parked);
-    shot("daily_parked");
     run(8000);                                             // still in P: it goes by itself
     CHECK((int)UI._active == 0, "daily: 8.8 s in P, still on %zu, want the dash", UI._active);
-    run(5000);
-    CHECK((int)UI._active == 0, "daily: idling in P brought the car back (%zu)", UI._active);
-
     car.set(METRIC_ID_DOOR_FL, 1);                         // a door opens, still in P: back
     run(800);
     CHECK((int)UI._active == parked, "daily: door open in P on %zu, want the car %d", UI._active, parked);
-    shot("daily_door_open");
     car.set(METRIC_ID_DOOR_FL, 0);
-    run(1000);
-    CHECK((int)UI._active == parked, "daily: left before its 2 s after the door shut");
-    run(1500);
+    run(2500);
     CHECK((int)UI._active == 0, "daily: door shut 2.5 s, on %zu, want the dash", UI._active);
 
     car.set(METRIC_ID_GEAR_LEVER, 'R');
     car.set(METRIC_ID_STEERING_ANGLE, 120);
     run(800);
-    CHECK((int)UI._active == reversing, "daily: in R on %zu, want the reversing view %d", UI._active, reversing);
-    CHECK(UI._parks[UI._screens[reversing].park].pathView, "daily: reversing without the path view");
+    CHECK((int)UI._active == reversing && UI._parks[UI._screens[reversing].park].pathView,
+          "daily: in R on %zu, want the reversing path %d", UI._active, reversing);
     shot("daily_reversing");
     car.set(METRIC_ID_GEAR_LEVER, 'D');
-    car.set(METRIC_ID_SPEED, 20);
+    car.set(METRIC_ID_STEERING_ANGLE, -4);
+    car.set(METRIC_ID_SPEED, 50);
+    car.set(METRIC_ID_RPM, 1800);
     run(1500);
     CHECK((int)UI._active == 0, "daily: driving off, on %zu, want the dash", UI._active);
 
-#if LCD_WIDTH == LCD_HEIGHT
-    // The regular round in the car: only the car's own faults bring a screen
-    // up - the manual gate and a steep road are the race round's.
-    car.set(METRIC_ID_SPEED, 50);
+    // The road and the driving are the race round's: the manual gate, a steep
+    // road and a hard corner leave the regular round on the dash.
     car.set(METRIC_ID_GEAR_MANUAL, 3);
     car.set(METRIC_ID_GEAR_LEVER, 'M');
     car.set(METRIC_ID_ROAD_GRADE, 15);
+    car.set(METRIC_ID_LAT_ACCEL, 0.6f);
     run(4000);
-    CHECK((int)UI._active == 0, "daily: M or a steep road moved the regular round to %zu", UI._active);
+    CHECK((int)UI._active == 0 && !alertShown(), "daily: the road moved the regular round to %zu", UI._active);
     car.set(METRIC_ID_GEAR_LEVER, 'D');
-    car.set(METRIC_ID_ROAD_GRADE, 0);
+    car.set(METRIC_ID_ROAD_GRADE, 2);
+    car.set(METRIC_ID_LAT_ACCEL, 0.05f);
     run(500);
 
-    // The engine hot: temperatures; the CVT fluid hot: the CVT; fuel low: economy.
-    car.set(METRIC_ID_COOLANT_TEMP, 108);
+    // The engine hot: the card at once, the big gauge after 3 s, the dash
+    // back as soon as it reads 98.
+    car.set(METRIC_ID_COOLANT_TEMP, 105);
     run(1500);
-    CHECK((int)UI._active == screenId("temps"), "daily: coolant 108, on %zu, want the temperatures %d",
-          UI._active, screenId("temps"));
-    shot("daily_hot");
-    car.set(METRIC_ID_COOLANT_TEMP, 90);
+    CHECK(alertShown() && alertName() == "COOLANT", "daily: coolant 105, card %d", alertShown());
+    CHECK((int)UI._active == 0, "daily: the gauge before its 3 s (%zu)", UI._active);
+    run(2000);
+    CHECK((int)UI._active == coolant, "daily: coolant 105 for 3.5 s, on %zu, want the gauge %d", UI._active,
+          coolant);
+    shot("daily_coolant_hot");
+    car.set(METRIC_ID_COOLANT_TEMP, 95);
     run(800);
-    CHECK((int)UI._active == 0, "daily: cooled, on %zu", UI._active);
-    car.set(METRIC_ID_ATF_TEMP, 118);
-    run(2600);
-    CHECK((int)UI._active == cvt, "daily: CVT fluid 118, on %zu, want the CVT %d", UI._active, cvt);
+    CHECK((int)UI._active == 0, "daily: cooled to 95, on %zu, want the dash", UI._active);
+
+    // The CVT fluid at 112: its card at once, the CVT screen after 5 s.
+    car.set(METRIC_ID_ATF_TEMP, 112);
+    run(4000);
+    CHECK((int)UI._active == 0, "daily: the CVT screen before its 5 s (%zu)", UI._active);
+    run(1500);
+    CHECK((int)UI._active == cvt, "daily: CVT fluid 112 for 5.5 s, on %zu, want the CVT %d", UI._active, cvt);
     car.set(METRIC_ID_ATF_TEMP, 90);
     run(800);
-    CHECK((int)UI._active == 0, "daily: CVT cooled, on %zu", UI._active);
-    car.set(METRIC_ID_FUEL_LEVEL, 8);
-    run(5600);
-    CHECK((int)UI._active == screenId("economy"), "daily: fuel 8 %%, on %zu, want economy %d", UI._active,
-          screenId("economy"));
-    run(10000);
-    CHECK((int)UI._active == 0, "daily: fuel low 15 s, on %zu, want the dash back", UI._active);
-    car.set(METRIC_ID_FUEL_LEVEL, 50);
-    run(14000);                                            // the cards those raised time out
-#else
-    // The manual gate: the CVT screen while it is used, back 3 s after.
-    car.set(METRIC_ID_SPEED, 50);
-    car.set(METRIC_ID_GEAR_MANUAL, 3);
-    car.set(METRIC_ID_GEAR_LEVER, 'M');
-    run(800);
-    CHECK((int)UI._active == cvt, "daily: in M on %zu, want the CVT %d", UI._active, cvt);
-    run(5000);
-    CHECK((int)UI._active == cvt, "daily: the CVT screen went while still in M (%zu)", UI._active);
-    shot("daily_manual");
-    car.set(METRIC_ID_GEAR_LEVER, 'D');
-    run(3800);
-    CHECK((int)UI._active == 0, "daily: back in D 3.8 s, on %zu, want the dash", UI._active);
+    CHECK((int)UI._active == 0, "daily: CVT fluid cooled, on %zu, want the dash", UI._active);
+    run(30000);                                            // the cards those raised are gone
 
-    // A steep road: the attitude indicator after 3 s at 12 % or more, not before.
-    car.set(METRIC_ID_ROAD_GRADE, 15);
+    // Knock: one reading of -6.75 (the drive of Dec 2 had 49) brings up
+    // nothing; the ECU pulling 3.5 deg for three readings in a row does.
+    car.set(METRIC_ID_SSM_FINE_KNOCK, -6.75f);
+    run(250);
+    car.set(METRIC_ID_SSM_FINE_KNOCK, 0);
     run(2000);
-    CHECK((int)UI._active == 0, "daily: the attitude indicator before its 3 s (%zu)", UI._active);
-    run(1800);
-    CHECK((int)UI._active == horizon, "daily: 15 %% for 3.8 s, on %zu, want the attitude %d", UI._active, horizon);
-    car.set(METRIC_ID_ROAD_GRADE, 2);
-    run(5800);
-    CHECK((int)UI._active == 0, "daily: back on the level, on %zu, want the dash", UI._active);
+    CHECK((int)UI._active == 0 && !lampOn("knock"), "daily: one knock reading: screen %zu, lamp %d", UI._active,
+          lampOn("knock"));
+    car.set(METRIC_ID_SSM_FINE_KNOCK, -3.5f);
+    run(800);
+    CHECK((int)UI._active == engine && lampOn("knock"), "daily: knock -3.5 held, on %zu (want %d), lamp %d",
+          UI._active, engine, lampOn("knock"));
+    shot("daily_knock");
+    car.set(METRIC_ID_SSM_FINE_KNOCK, 0);
+    run(6600);
+    CHECK((int)UI._active == 0, "daily: knock gone 6.6 s, on %zu, want the dash", UI._active);
 
-#endif
-
-    // A misfire on cylinder 1 (this engine's roughness reads 0): its screen.
-    car.set(METRIC_ID_SSM_ROUGH_C1, 22);
-    run(900);
+    car.set(METRIC_ID_SSM_ROUGH_C1, 22);                   // a misfire (this engine reads 0)
+    run(700);
     CHECK((int)UI._active == rough, "daily: misfire, on %zu, want the roughness %d", UI._active, rough);
     shot("daily_misfire");
     car.set(METRIC_ID_SSM_ROUGH_C1, 0);
     run(10600);
     CHECK((int)UI._active == 0, "daily: misfire gone 10.6 s, on %zu, want the dash", UI._active);
 
-    // Knock from the fine knock correction; ice risk at 3 degrees outside.
-    car.set(METRIC_ID_SSM_FINE_KNOCK, -3.5f);
-    run(1200);
-    CHECK(lampOn("knock"), "daily: knock -3.5 degrees, no knock lamp");
-    car.set(METRIC_ID_SSM_FINE_KNOCK, 0);
-    car.set(METRIC_ID_AMBIENT_TEMP, 1);
+    // The battery: the first minute's 12.9 V at idle brings up nothing; 12.5 V
+    // while driving brings up the vitals after 10 s and CHARGING after 20.
+    car.set(METRIC_ID_SPEED, 0);
+    car.set(METRIC_ID_RPM, 700);
+    car.set(METRIC_ID_BATT_VOLTAGE, 12.9f);
+    run(45000);
+    CHECK((int)UI._active == 0 && !lampOn("charging"), "daily: 12.9 V at idle: screen %zu, lamp %d", UI._active,
+          lampOn("charging"));
+    car.set(METRIC_ID_SPEED, 60);
+    car.set(METRIC_ID_RPM, 2000);
+    car.set(METRIC_ID_BATT_VOLTAGE, 12.5f);
+    run(9000);
+    CHECK((int)UI._active == 0, "daily: the vitals before their 10 s (%zu)", UI._active);
+    run(1500);
+    CHECK((int)UI._active == vitals, "daily: 12.5 V driving, on %zu, want the vitals %d", UI._active, vitals);
+    run(10000);
+    CHECK(lampOn("charging"), "daily: 12.5 V for 20 s, no CHARGING lamp");
+    car.set(METRIC_ID_BATT_VOLTAGE, 14.3f);
+    run(16000);
+    CHECK((int)UI._active == 0, "daily: charging again, on %zu, want the dash", UI._active);
+    run(30000);
+
+    // Fuel at 10 %: economy and the level after 10 s, for 10 s.
+    car.set(METRIC_ID_FUEL_LEVEL, 10);
+    run(9000);
+    CHECK((int)UI._active == 0, "daily: the fuel screen before its 10 s (%zu)", UI._active);
+    run(1500);
+    CHECK((int)UI._active == fuel, "daily: fuel 10 %%, on %zu, want the fuel %d", UI._active, fuel);
+    run(10000);
+    CHECK((int)UI._active == 0, "daily: fuel low 20 s, on %zu, want the dash back", UI._active);
+    car.set(METRIC_ID_FUEL_LEVEL, 54);
+    run(30000);
+
+    car.set(METRIC_ID_AMBIENT_TEMP, 1);                    // ice risk at 3 degrees outside
     run(11000);
-    CHECK(lampOn("custom_1"), "daily: 1 degree outside, no ICE RISK lamp");
+    CHECK(lampOn("custom_1") && alertIsLamp("custom_1"), "daily: 1 degree outside, no ICE RISK lamp and card");
     for (auto &l : host::logs) CHECK(l[0] != 'E', "daily: error logged: %s", l.c_str());
 }
+#else
+/* The rectangle's daily layout, for a rectangle on its own: the regular
+ * round's rules and the race round's attitude and manual gate in one. */
+SCENARIO(layout_daily) {
+    JsonDocument d;
+    CHECK(layoutFile("daily.json", d), "layouts/daily.json does not read");
+    cruise();
+    car.set(METRIC_ID_SPEED, 0);
+    car.set(METRIC_ID_RPM, 750);
+    layoutBoots("daily", d);
+    const int parked = screenOf("car"), reversing = screenOf("park"), cvt = screenOf("cvt"),
+              horizon = screenOf("horizon"), rough = screenId("rough"), engine = screenId("engine");
+    CHECK(parked > 0 && reversing > 0 && cvt > 0 && horizon > 0 && rough > 0 && engine > 0,
+          "daily: a screen missing (%d %d %d %d %d %d)", parked, reversing, cvt, horizon, rough, engine);
+    if (parked < 0 || reversing < 0 || rough < 0) return;
+    CHECK(!UI._screens[parked].inSwipe && !UI._screens[reversing].inSwipe && !UI._screens[rough].inSwipe,
+          "daily: a rule-only screen in the swipe order");
+    car.set(METRIC_ID_GEAR_LEVER, 'R');
+    run(120);
+    car.set(METRIC_ID_GEAR_LEVER, 'D');
+    run(800);
+    CHECK((int)UI._active == 0, "daily: passing through R flashed screen %zu", UI._active);
+    car.set(METRIC_ID_GEAR_LEVER, 'P');
+    run(800);
+    CHECK((int)UI._active == parked, "daily: in P on %zu, want the car %d", UI._active, parked);
+    run(8000);
+    CHECK((int)UI._active == 0, "daily: 8.8 s in P, still on %zu", UI._active);
+    car.set(METRIC_ID_GEAR_LEVER, 'R');
+    run(800);
+    CHECK((int)UI._active == reversing, "daily: in R on %zu, want the reversing view %d", UI._active, reversing);
+    car.set(METRIC_ID_GEAR_LEVER, 'D');
+    car.set(METRIC_ID_SPEED, 50);
+    car.set(METRIC_ID_RPM, 1800);
+    run(1500);
+    CHECK((int)UI._active == 0, "daily: driving off, on %zu", UI._active);
+    car.set(METRIC_ID_GEAR_MANUAL, 3);
+    car.set(METRIC_ID_GEAR_LEVER, 'M');
+    run(800);
+    CHECK((int)UI._active == cvt, "daily: in M on %zu, want the CVT %d", UI._active, cvt);
+    car.set(METRIC_ID_GEAR_LEVER, 'D');
+    run(5800);
+    CHECK((int)UI._active == 0, "daily: back in D, on %zu", UI._active);
+    car.set(METRIC_ID_ROAD_GRADE, 12);
+    run(3800);
+    CHECK((int)UI._active == horizon, "daily: 12 %% for 3.8 s, on %zu, want the attitude %d", UI._active, horizon);
+    car.set(METRIC_ID_ROAD_GRADE, 2);
+    run(5800);
+    CHECK((int)UI._active == 0, "daily: level again, on %zu", UI._active);
+    car.set(METRIC_ID_SSM_FINE_KNOCK, -6.75f);
+    run(250);
+    car.set(METRIC_ID_SSM_FINE_KNOCK, 0);
+    run(2000);
+    CHECK((int)UI._active == 0 && !lampOn("knock"), "daily: one knock reading moved it (%zu)", UI._active);
+    car.set(METRIC_ID_SSM_FINE_KNOCK, -3.5f);
+    run(800);
+    CHECK((int)UI._active == engine && lampOn("knock"), "daily: knock held, on %zu, want the engine %d",
+          UI._active, engine);
+    car.set(METRIC_ID_SSM_FINE_KNOCK, 0);
+    run(6600);
+    car.set(METRIC_ID_SSM_ROUGH_C1, 22);
+    run(700);
+    CHECK((int)UI._active == rough, "daily: misfire, on %zu, want the roughness %d", UI._active, rough);
+    car.set(METRIC_ID_SSM_ROUGH_C1, 0);
+    run(10600);
+    CHECK((int)UI._active == 0, "daily: misfire gone, on %zu", UI._active);
+    for (auto &l : host::logs) CHECK(l[0] != 'E', "daily: error logged: %s", l.c_str());
+}
+#endif
 
 #if LCD_WIDTH == LCD_HEIGHT
 /* The round race layout, in the driver's sight: RPM at home, and the screen an
- * event needs comes up by itself - sharp G, a launch, a steep road, heat, a
- * misfire - with the lamps on the strip and never a card (the regular round
- * carries those). */
+ * event of the road or the driving needs comes up by itself - sharp G, a
+ * launch, a steep road, the manual gate - with SHIFT and OVER-REV under it and
+ * never a card; the car's own faults are the regular round's. */
 SCENARIO(layout_race) {
     JsonDocument r;
     CHECK(layoutFile("race.json", r), "layouts/race.json does not read");
-    engineOn();
-    car.set(METRIC_ID_COOLANT_TEMP, 90);
-    car.set(METRIC_ID_ATF_TEMP, 85);
-    car.set(METRIC_ID_GEAR_LEVER, 'D');
-    car.set(METRIC_ID_SPEED, 80);
-    car.set(METRIC_ID_RPM, 4000);
-    car.set(METRIC_ID_ROAD_GRADE, 0);
-    car.set(METRIC_ID_LAT_ACCEL, 0);
-    car.set(METRIC_ID_LON_ACCEL, 0);
-    car.set(METRIC_ID_SSM_ROUGH_C1, 0);
+    cruise();
     layoutBoots("race", r);
-    CHECK(screenOf("meter_gauge") == 0 && !UI._lamps.popups() && !UI._watchPopups, "race: home %d, cards %d/%d",
-          screenOf("meter_gauge"), UI._lamps.popups(), UI._watchPopups);
+    const int tach = screenOf("meter_gauge"), g = screenOf("gmeter"), perf = screenOf("perf"),
+              dash = screenOf("dash"), horizon = screenOf("horizon");
+    CHECK(tach == 0 && g > 0 && perf > 0 && dash > 0 && horizon > 0, "race: home %d, screens %d %d %d %d", tach, g,
+          perf, dash, horizon);
+    CHECK(!UI._watchEnabled && UI._lamps.strip() && !UI._lamps.popups(), "race: watchdog %d, strip %d, cards %d",
+          UI._watchEnabled, UI._lamps.strip(), UI._lamps.popups());
     run(800);
     shot("race_rpm");
 
-    car.set(METRIC_ID_RPM, 6600);                          // RPM is home: over-rev on the strip
-    run(2000);
-    CHECK((int)UI._active == 0 && lampOn("custom_2") && !alertShown(), "race: over-rev, on %zu", UI._active);
-    car.set(METRIC_ID_RPM, 4000);
+    // The car's own faults are the regular round's: nothing moves, no lamp, no card.
+    car.set(METRIC_ID_COOLANT_TEMP, 109);
+    car.set(METRIC_ID_ATF_TEMP, 118);
+    car.set(METRIC_ID_SSM_ROUGH_C1, 18);
+    car.set(METRIC_ID_SSM_FINE_KNOCK, -4.0f);
+    car.set(METRIC_ID_SEATBELT, 1);
+    run(6000);
+    CHECK((int)UI._active == 0 && !alertShown() && !lampOn("coolant_hot") && !lampOn("seatbelt"),
+          "race: a fault moved it to %zu, card %d", UI._active, alertShown());
+    car.set(METRIC_ID_COOLANT_TEMP, 91);
+    car.set(METRIC_ID_ATF_TEMP, 58);
+    car.set(METRIC_ID_SSM_ROUGH_C1, 0);
+    car.set(METRIC_ID_SSM_FINE_KNOCK, 0);
+    car.set(METRIC_ID_SEATBELT, 0);
 
-    car.set(METRIC_ID_LON_ACCEL, -0.9f);                   // sharp G: braking, then a corner
-    run(600);
-    CHECK((int)UI._active == screenOf("gmeter"), "race: braking, on %zu, want the G-meter", UI._active);
-    shot("race_braking");
-    car.set(METRIC_ID_LON_ACCEL, 0);
-    run(4600);
-    CHECK((int)UI._active == 0, "race: 4.6 s after braking, on %zu", UI._active);
-    car.set(METRIC_ID_LAT_ACCEL, -0.8f);
-    run(600);
-    CHECK((int)UI._active == screenOf("gmeter"), "race: cornering, on %zu, want the G-meter", UI._active);
-    car.set(METRIC_ID_LAT_ACCEL, 0);
-    run(4600);
-    CHECK((int)UI._active == 0, "race: 4.6 s after the corner, on %zu", UI._active);
-
-    car.set(METRIC_ID_SPEED, 0);                           // a launch
-    car.set(METRIC_ID_RPM, 3500);
+    car.set(METRIC_ID_RPM, 6300);                          // RPM is home: SHIFT, then OVER-REV
     run(800);
-    CHECK((int)UI._active == screenOf("perf"), "race: a launch, on %zu, want the timers", UI._active);
-    car.set(METRIC_ID_SPEED, 60);
-    car.set(METRIC_ID_RPM, 5000);
-    run(23000);
-    CHECK((int)UI._active == 0, "race: 23 s after the launch, on %zu", UI._active);
+    CHECK((int)UI._active == 0 && lampOn("custom_1") && !lampOn("custom_2"), "race: SHIFT at 6300");
+    car.set(METRIC_ID_RPM, 6600);
+    run(800);
+    CHECK((int)UI._active == 0 && lampOn("custom_2") && !alertShown(), "race: OVER-REV on the strip, no card");
+    car.set(METRIC_ID_RPM, 3000);
 
-    car.set(METRIC_ID_ROAD_GRADE, -14);                    // a steep road
-    run(3800);
-    CHECK((int)UI._active == screenOf("horizon"), "race: 14 %% down, on %zu, want the attitude", UI._active);
+    // Sharp G: an everyday corner (0.4 g) brings up nothing, 0.5 g does, and so
+    // does braking at 0.5 g; speeding up is the launch's.
+    car.set(METRIC_ID_LAT_ACCEL, 0.40f);
+    run(1500);
+    CHECK((int)UI._active == 0, "race: a 0.4 g corner moved it to %zu", UI._active);
+    car.set(METRIC_ID_LAT_ACCEL, -0.5f);
+    run(500);
+    CHECK((int)UI._active == g, "race: 0.5 g across, on %zu, want the G-meter %d", UI._active, g);
+    shot("race_corner");
+    car.set(METRIC_ID_LAT_ACCEL, 0.05f);
+    run(5600);
+    CHECK((int)UI._active == 0, "race: 5.6 s after the corner, on %zu", UI._active);
+    car.set(METRIC_ID_LON_ACCEL, -0.5f);
+    run(500);
+    CHECK((int)UI._active == g, "race: braking at 0.5 g, on %zu, want the G-meter %d", UI._active, g);
+    car.set(METRIC_ID_LON_ACCEL, 0.02f);
+    run(5600);
+    CHECK((int)UI._active == 0, "race: 5.6 s after braking, on %zu", UI._active);
+
+    // A launch: the throttle 70 % open standing still - the timers, kept while
+    // the car pulls 0.4 g and for 25 s after it passed 10 km/h.
+    car.set(METRIC_ID_SPEED, 0);
+    car.set(METRIC_ID_RPM, 2200);
+    car.set(METRIC_ID_THROTTLE, 18);
+    run(1500);
+    car.set(METRIC_ID_THROTTLE, 70);
+    run(300);
+    CHECK((int)UI._active == perf, "race: a launch, on %zu, want the timers %d", UI._active, perf);
+    car.set(METRIC_ID_LON_ACCEL, 0.4f);
+    for (int v = 10; v <= 100; v += 10) {
+        car.set(METRIC_ID_SPEED, (float)v);
+        car.set(METRIC_ID_RPM, 5800);
+        run(1100);
+    }
+    CHECK((int)UI._active == perf, "race: speeding up, on %zu, want the timers still", UI._active);
+    shot("race_launch");
+    car.set(METRIC_ID_LON_ACCEL, 0.02f);
+    car.set(METRIC_ID_THROTTLE, 18);
+    car.set(METRIC_ID_RPM, 2500);
+    run(16000);
+    CHECK((int)UI._active == 0, "race: 25 s after the launch, on %zu, want the tach", UI._active);
+
+    // A steep road: the attitude after 3 s at 10 %, not before.
+    car.set(METRIC_ID_ROAD_GRADE, -11);
+    car.set(METRIC_ID_ROAD_PITCH, -6.3f);                 // atan(-0.11)
+    run(2000);
+    CHECK((int)UI._active == 0, "race: the attitude before its 3 s (%zu)", UI._active);
+    run(1500);
+    CHECK((int)UI._active == horizon, "race: 11 %% down, on %zu, want the attitude %d", UI._active, horizon);
     shot("race_steep");
-    car.set(METRIC_ID_ROAD_GRADE, 0);
+    car.set(METRIC_ID_ROAD_GRADE, 2);
+    car.set(METRIC_ID_ROAD_PITCH, 1.1f);
     run(5800);
     CHECK((int)UI._active == 0, "race: level again, on %zu", UI._active);
 
-    car.set(METRIC_ID_GEAR_MANUAL, 4);                     // the manual gate: the CVT
+    // The manual gate: the race dash (gear, arrows, shift light) while M is used.
+    car.set(METRIC_ID_GEAR_MANUAL, 3);
+    car.set(METRIC_ID_SHIFT_UP_OK, 1);
     car.set(METRIC_ID_GEAR_LEVER, 'M');
     run(800);
-    CHECK((int)UI._active == screenOf("cvt"), "race: in M, on %zu, want the CVT", UI._active);
+    CHECK((int)UI._active == dash, "race: in M, on %zu, want the race dash %d", UI._active, dash);
+    run(8000);
+    CHECK((int)UI._active == dash, "race: the race dash went while still in M (%zu)", UI._active);
+    shot("race_manual");
     car.set(METRIC_ID_GEAR_LEVER, 'D');
     run(3800);
-    CHECK((int)UI._active == 0, "race: back in D, on %zu", UI._active);
-
-    // The car's own faults are the regular round's: lamps here, the tach stays.
-    car.set(METRIC_ID_COOLANT_TEMP, 108);
-    car.set(METRIC_ID_ATF_TEMP, 118);
-    car.set(METRIC_ID_SSM_ROUGH_C1, 18);
-    run(3000);
-    CHECK((int)UI._active == 0 && lampOn("coolant_hot") && !alertShown(), "race: a fault moved it to %zu, card %d",
-          UI._active, alertShown());
+    CHECK((int)UI._active == 0, "race: back in D, on %zu, want the tach", UI._active);
     for (auto &l : host::logs) CHECK(l[0] != 'E', "race: error logged: %s", l.c_str());
 }
 #else
 /* The rectangle's race layout, on the console out of the driver's sight: the
- * rest of the information - nothing comes up by itself and no card, the two
- * round screens in sight carry the alerts; the lamps ride its strip. */
+ * rest of the information. Its one rule: car info while the car stands in P,
+ * the track dash back on driving off; no event of the road or the car moves
+ * it and it never puts up a card - the round screens in sight carry those. */
 SCENARIO(layout_race) {
     JsonDocument r;
     CHECK(layoutFile("race.json", r), "layouts/race.json does not read");
-    engineOn();
-    car.set(METRIC_ID_COOLANT_TEMP, 90);
-    car.set(METRIC_ID_ATF_TEMP, 85);
-    car.set(METRIC_ID_GEAR_LEVER, 'D');
-    car.set(METRIC_ID_SPEED, 80);
-    car.set(METRIC_ID_RPM, 4000);
-    car.set(METRIC_ID_SSM_ROUGH_C1, 0);
-    car.set(METRIC_ID_SSM_FINE_KNOCK, 0);
+    cruise();
     layoutBoots("race", r);
+    const int info = screenId("info");
+    CHECK(screenOf("race_dash") == 0 && info > 0, "race: home %d, car info %d", screenOf("race_dash"), info);
     CHECK(!UI._watchEnabled && UI._lamps.strip() && !UI._lamps.popups(), "race: watchdog %d, strip %d, cards %d",
           UI._watchEnabled, UI._lamps.strip(), UI._lamps.popups());
     for (auto &s : UI._screens) CHECK(s.inSwipe, "race: a screen out of the swipe order");
-    for (JsonObject s : r["screens"].as<JsonArray>())
-        CHECK(s["show_when"].isNull(), "race: '%s' comes up by itself", s["id"] | "?");
+    int rules = 0;
+    for (JsonObject s : r["screens"].as<JsonArray>()) rules += !s["show_when"].isNull();
+    CHECK(rules == 1, "race: %d screens come up by themselves, want only car info", rules);
     run(800);
     shot("race_dash");
 
     auto stays = [](const char *what) {
         CHECK((int)UI._active == 0 && !alertShown(), "race: %s - on %zu, card %d", what, UI._active, alertShown());
     };
-    car.set(METRIC_ID_COOLANT_TEMP, 108);
-    run(3000);
-    stays("coolant 108");
-    CHECK(lampOn("coolant_hot"), "race: ENGINE HOT not on the strip at 108 degrees");
-    shot("race_hot");
-    car.set(METRIC_ID_COOLANT_TEMP, 92);
-    car.set(METRIC_ID_RPM, 6600);
-    run(800);
-    stays("over-rev");
-    CHECK(lampOn("custom_2"), "race: OVER-REV not on the strip");
-    car.set(METRIC_ID_RPM, 4000);
-    car.set(METRIC_ID_LON_ACCEL, -0.9f);
-    run(800);
-    stays("hard braking");
-    car.set(METRIC_ID_LON_ACCEL, 0);
+    car.set(METRIC_ID_COOLANT_TEMP, 109);
     car.set(METRIC_ID_ATF_TEMP, 118);
-    run(3000);
-    stays("CVT fluid 118");
-    CHECK(lampOn("custom_1"), "race: CVT HOT not on the strip");
-    shot("race_cvt_hot");
-    car.set(METRIC_ID_ATF_TEMP, 90);
+    run(4000);
+    stays("coolant 109 and CVT fluid 118");
+    CHECK(lampOn("coolant_hot") && lampOn("custom_1"), "race: ENGINE HOT and CVT HOT not on the strip");
+    shot("race_hot");
+    car.set(METRIC_ID_COOLANT_TEMP, 91);
+    car.set(METRIC_ID_ATF_TEMP, 58);
+    car.set(METRIC_ID_LAT_ACCEL, 0.6f);
+    car.set(METRIC_ID_ROAD_GRADE, 14);
     car.set(METRIC_ID_SSM_ROUGH_C1, 18);
     car.set(METRIC_ID_SSM_FINE_KNOCK, -3.5f);
-    run(1200);
-    stays("misfire and knock");
+    run(4000);
+    stays("a corner, a steep road, a misfire and knock");
     CHECK(lampOn("knock"), "race: knock not on the strip");
+    car.set(METRIC_ID_LAT_ACCEL, 0.05f);
+    car.set(METRIC_ID_ROAD_GRADE, 2);
     car.set(METRIC_ID_SSM_ROUGH_C1, 0);
     car.set(METRIC_ID_SSM_FINE_KNOCK, 0);
-    car.set(METRIC_ID_SEATBELT, 1);
-    run(3000);
-    stays("belt unfastened");
-    CHECK(lampOn("seatbelt"), "race: the belt lamp not on the strip");
-    car.set(METRIC_ID_SEATBELT, 0);
+    car.set(METRIC_ID_GEAR_MANUAL, 2);
+    car.set(METRIC_ID_GEAR_LEVER, 'M');
+    run(1500);
+    stays("the manual gate");
+    car.set(METRIC_ID_GEAR_LEVER, 'D');
     car.set(METRIC_ID_SPEED, 0);
-    car.set(METRIC_ID_RPM, 3500);
+    car.set(METRIC_ID_THROTTLE, 70);
     run(1000);
     stays("a launch");
-    car.set(METRIC_ID_RPM, 800);
+    car.set(METRIC_ID_THROTTLE, 12);
+    car.set(METRIC_ID_RPM, 750);
     car.set(METRIC_ID_GEAR_LEVER, 'R');
     run(1000);
     stays("reverse");
+
+    // Standing in P: car info, the track dash back at once in D.
+    car.set(METRIC_ID_GEAR_LEVER, 'P');
+    run(800);
+    CHECK((int)UI._active == 0, "race: car info before its 1 s in P (%zu)", UI._active);
+    run(800);
+    CHECK((int)UI._active == info, "race: in P, on %zu, want car info %d", UI._active, info);
+    shot("race_parked_info");
+    run(20000);
+    CHECK((int)UI._active == info, "race: car info went while still in P (%zu)", UI._active);
+    car.set(METRIC_ID_GEAR_LEVER, 'D');
+    run(500);
+    CHECK((int)UI._active == 0, "race: in D, on %zu, want the track dash", UI._active);
     for (auto &l : host::logs) CHECK(l[0] != 'E', "race: error logged: %s", l.c_str());
 }
 #endif
