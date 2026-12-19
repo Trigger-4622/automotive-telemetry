@@ -30,6 +30,8 @@ python master/test_qemu/run.py --psram --blackbox   # ...the black box kept, the
 python master/tools/build_portal.py           # after editing master/tools/portal_page.html or WebPortal.cpp.in
 python master/tools/known_catalogue.py        # after adding metric IDs to MasterPacket.h
 python master/tools/canrec.py canrec.bin [--events]   # a raw bus recording or a black box (portal Bus tab) -> candump log
+python master/tools/drive_stats.py settings.json drive.log   # what the screens' rules would see in a recorded drive
+python scripts/make_layouts.py                # the shipped screen layouts (screens/*/layouts/), from one script
 ```
 
 The harnesses are the only way to exercise the firmware's logic without
@@ -1184,7 +1186,8 @@ when it does not (`lamp_hazard_switch`).
   the dash's gear box (round: chevrons inside it, the digit moved aside;
   cluster: beside the hero figure) shows the shifts the gearbox will take
   (`SHIFT_UP_OK`, `SHIFT_DOWN_OK`), and the cluster's CVT and gear cards show
-  them in their corner badge ("M" when the arrows are not on the bus). The
+  them in their corner badge ("M" when the arrows are not on the bus; in D
+  the virtual step 1-4 alone - it read "M4" in D until 2026-12-19). The
   reverse switch still wins; a screen rule's gear reads the manual gear too
   (`gear_manual_gate`).
 - **The CVT screen** (screens, `cvt`; `cvtBuild`/`cvtUpdate` in the shared
@@ -1217,27 +1220,38 @@ when it does not (`lamp_hazard_switch`).
   of the order; one with no rule that reads stays in it, with a warning
   (`rule_only_screens`).
 - **The shipped layouts** (`screens/*/layouts/`, uploaded with the studio's
-  "Upload to the display"; built by one script so both boards share their
-  rules; each board's `layouts/README.md`): for this car only - no boost or
-  oil temperature tiles; the knock lamp pointed at the fine knock correction
-  (0x2002: the ECU does not answer the coarse 0x2001 the lamp watches by
-  default, so it never lit). The owner's car has three displays at once
-(2026-12-18): the two round ones are in the driver's sight and carry every
-alert, the rectangle is on the centre console, out of sight. Regular round
-(`daily.json`): the dash at home; economy, the CVT, temperatures, the trip,
-attitude, G-meter to swipe; by itself only for the car's own condition -
-temperatures at 105 °C coolant, the CVT with its fluid at 115, the roughness
-on a misfire, economy at 10 % fuel - and the car in R, P or with a door open;
-the only cards. Race round (`race.json`): the RPM tach at home; by itself
-only for the road and the driving - the G-meter on sharp G (-0.7 braking,
-0.5 accelerating, 0.7 either way across), the timers at a launch, the
-attitude on a 12 % road, the CVT in the manual gate; lamps and watchdog on
-the strip, never a card. Rectangle (`race.json`): the rest of the information to swipe
-(track dash, car info, powertrain, chassis, roughness, inputs, CVT, attitude,
-G-meter, timers) - no rule, no card, lamps on its strip; its `daily.json` (a
-rectangle on its own) keeps the round daily's rules. `layout_daily` and
-`layout_race` boot each and drive every rule on both boards (LVGL heap,
-round: daily 47.6, race 45.8 of 56 KB).
+  "Upload to the display"; built by one script, `scripts/make_layouts.py`;
+  each board's `layouts/README.md`): for this car only -
+  no boost, oil temperature or oil pressure; the knock lamp on the fine knock
+  correction (0x2002: the ECU does not answer the coarse 0x2001 the lamp
+  watches by default, so it never lit). The owner's car has three displays at
+  once (2026-12-18/19): the two round ones in the driver's sight carry every
+  alert, the rectangle on the centre console is out of it. Regular round
+  (`daily.json`), the car's own health: the dash at home; coolant (the big
+  gauge), vitals, fuel, the CVT, engine, trip to swipe; by itself only for the
+  car's condition - the coolant gauge at 103 °C (3 s), the CVT at 110 (5 s),
+  the roughness on a misfire, the engine figures on knock, fuel at 12 %, the
+  vitals at 12.8 V above 1500 rpm - and the car in R, P or with a door open;
+  the only cards. Race round (`race.json`), the road and the driving: the RPM
+  tach at home; by itself the G-meter on 0.45 g across or braking, the timers
+  at a launch (throttle 60 % under 10 km/h), the attitude on a 10 % slope
+  (3 s), the race dash in the manual gate; only SHIFT and OVER-REV light,
+  never a card. Rectangle (`race.json`): the rest of the information, car
+  info by itself in P, never a card; its `daily.json` (a rectangle on its
+  own) has the regular round's rules and the attitude and manual gate. Every
+  threshold is from the car's drives (Dec 2 and Dec 4,
+  `master/tools/drive_stats.py`): everyday driving stays under 0.45 g across, 0.25 g
+  braking, 0.30 g speeding up and a 10 % slope held 3 s; coolant tops at 96,
+  the charging voltage at 14.0-14.5 V but 12.9-13.4 V in the first minute's
+  idle (CHARGING waits for 12.6 V, 20 s); the pedal reading stops at 44 % (a
+  launch is judged on the throttle, 78 % wide open); fine knock dips for one
+  reading at a time, to -6.75° and 49 times in one drive, so the knock rule
+  and lamp want three readings (500 ms). `layout_daily` and `layout_race`
+  drive every rule on both boards, the everyday cases that must bring up
+  nothing included; `layout_tour_daily` and `layout_tour_race` draw every
+  screen of each while cruising (`tour_*.png` in the run's renders). LVGL
+  heap, round: regular 48.5, race 39.3 of 56 KB (the regular round's dash
+  has no shift light: `"shift_light": false` saves 0.8 KB).
 - **Backlight** (screens): `global.brightness_day` and `brightness_night`, in
   percent, held to 2-100 (never quite off: the screen is how its settings are
   reached); defaults 100 and 27 (round) / 31 (cluster), the old fixed 70 and

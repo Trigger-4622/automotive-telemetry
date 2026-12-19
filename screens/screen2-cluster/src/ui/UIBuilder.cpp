@@ -2502,8 +2502,14 @@ void UIBuilder::tick() {
                     if (!reverse && (_tickManual || _tickArrows >= 0)) {
                         const char *a = arrowsText(_tickArrows, false);
                         strlcpy(subTxt, a[0] ? a : "M", sizeof(subTxt));
-                    } else if (cvtSubGear >= 1 && cvtSubGear <= 9 && (lever == 'D' || lever == 'M'))
+                    } else if (lever == 'M' && cvtSubGear >= 1 && cvtSubGear <= 9) {
                         snprintf(subTxt, sizeof(subTxt), "M%d", cvtSubGear);
+                    } else if (lever == 'D' && cvtSubGear >= 1 && cvtSubGear <= 4) {
+                        // In D the virtual step alone, as the CVT screen has
+                        // it ("D 4"): "M4" read as the manual gate. 6 is the
+                        // neutral idle control, never a step.
+                        snprintf(subTxt, sizeof(subTxt), "%d", cvtSubGear);
+                    }
                     if (strncmp(b.lastSubText, subTxt, sizeof(b.lastSubText)) != 0) {
                         strlcpy(b.lastSubText, subTxt, sizeof(b.lastSubText));
                         lv_label_set_text(b.subBadge, subTxt);
