@@ -81,7 +81,22 @@ struct EcuConfig {
      *  return true to send nothing. */
     std::function<bool(bool tcm, uint8_t svc)> ignoreIso;
     double   odometerKm      = 123456; ///< What SSM2 address 0x10E reads.
+    /** Another make: OBD-II is answered on 29-bit identifiers only (0x18DB33F1
+     *  to all, 0x18DA10F1 / 0x18DA18F1 to the engine / gearbox, answers on
+     *  0x18DAF110 / 0x18DAF118); 11-bit requests go unanswered. */
+    bool     obd29           = false;
+    /** With ssmEnabled false: refuse SSM2's AA / A8 (7F xx 11) instead of
+     *  leaving them unanswered. */
+    bool     ssmRefuse       = false;
+    std::string vin          = "JF1BL5KS59G000123";   ///< Service 09 02.
 };
+
+/** The car's bus bitrate [kbit/s]. A controller installed at another one
+ *  hears every frame as a bus error and nobody acknowledges what it sends. */
+extern int busKbps;
+/** At the wrong bitrate: active error flags the master drove onto the car's
+ *  frames (each one destroyed for every module), and frames it sent. */
+extern int wrongRateFlags, wrongRateTx;
 
 /* ── bus faults ─────────────────────────────────────────────────────────── */
 struct BusFaults {
@@ -350,6 +365,8 @@ extern int  bugUninstallWhileWaiting;          ///< Uninstall with a task blocke
 /** Requests to the ISO-TP nodes: key (request ID << 8) | service. */
 extern std::map<uint32_t, int> isoRequests;
 extern int codesCleared;                       ///< Service 04 accepted.
+extern int ssmInits;                           ///< SSM2 init requests (AA) the engine ECU got.
+extern int obd29Requests;                      ///< OBD-II requests heard in 29-bit form (ecu.obd29).
 
 /** The car's other computers, as different as they come (Computers.h finds
  *  them; off unless a scenario switches them on):

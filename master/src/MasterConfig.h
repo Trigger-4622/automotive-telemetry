@@ -427,6 +427,10 @@ public:
                                         natural rate slows learning under a
                                         flood of unknown frames.                */
     uint8_t  obdAddressing = 0;    /**< 0 auto, 1 engine ECU, 2 all ECUs.      */
+    /** OBD-II identifiers (ISO 15765-4): 11 (0x7DF/0x7E0/0x7E8), 29
+     *  (0x18DB33F1/0x18DAxxF1/0x18DAF1xx), or 0: 11-bit until a probe shows
+     *  the car answers only 29-bit (main.cpp, obdTry29). */
+    uint8_t  obdIdBits    = 0;
     uint8_t  obdOrder     = 0;     /**< Which due PID is asked first: 0 the one
                                         most overdue for its own period (so a
                                         50 ms PID keeps its share when there is
@@ -456,7 +460,7 @@ public:
 
     /** @name Boot-time — a reboot is required, and the UI says so
      *  @{ */
-    uint16_t bitrateKbps = CAN_BITRATE_KBPS;     /**< 125, 250, 500, 1000.  */
+    uint16_t bitrateKbps = CAN_BITRATE_KBPS;     /**< 125, 250, 500, 1000; 0 = find it. */
     uint8_t  wifiChannel = TELEMETRY_WIFI_CHANNEL; /**< Must match slaves.  */
     char     apSsid[33]  = "Telemetry-Master-Config";   /**< 1-32 bytes.  */
     char     apPass[64]  = "";   /**< 8-63 bytes; fewer = open AP.          */

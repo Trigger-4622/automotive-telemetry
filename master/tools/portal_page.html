@@ -1148,7 +1148,7 @@ const SET_MAIN=[
   ['guard','Bus guard','bool',0,'pauses requests if bus errors follow our frames'],
   ['rx_guard','Receive-error guard','bool',0,'switches to listen-only if our controller starts corrupting other modules\' frames (a receive-error storm) — the protection against the transmission ECU losing the engine ECU\'s messages']]],
  ['CAN connection',[
-  ['bitrate_kbps','CAN bitrate','sel',[[125,'125 kbit/s'],[250,'250 kbit/s'],[500,'500 kbit/s'],[1000,'1 Mbit/s']],'500 kbit/s on the OBD port'],
+  ['bitrate_kbps','CAN bitrate','sel',[[0,'Auto: find it by listening'],[125,'125 kbit/s'],[250,'250 kbit/s'],[500,'500 kbit/s'],[1000,'1 Mbit/s']],'most cars: 500 kbit/s on the OBD port · Auto listens (nothing sent) until frames come in clean, trying 500, 250, 125 and 1000, and remembers the rate found'],
   ['can_timing','CAN bit timing','sel',[[2,'87.5 %, triple sampling (recommended)'],[1,'87.5 %'],[0,'80 %, SJW 3 (ESP-IDF preset)']],'87.5 % with triple sampling rides out spikes; 80 % (SJW 3) gives extra resync margin on noisy buses'],
   ['can_xcvr','CAN transceiver board','sel',[[0,'SN65HVD230 (or another without a silent pin)'],[1,'TJA1051T/3 - Adafruit CAN Pal']],'CAN Pal: Vcc to 3V3, RX to GPIO 4, TX to GPIO 5, and its Termination switch OFF on a car (the car\'s bus is already terminated: a third 120 \u03a9 load is what the old board added)'],
   ['can_slnt','CAN Pal SLNT to GPIO','num',[-1,21],'-1 = not wired · the master holds it high (transmitter off) whenever it is not sending: through the power-on wait, listen-only, restarts and sleep · a free GPIO: 1, 2, 7-18 or 21, not one of the HC-05\'s (17 and 18 out of the box)'],
@@ -1172,6 +1172,7 @@ const SET_MAIN=[
 const SET_ADV=[
  ['Requests',[
   ['obd_addr','OBD-II addressing','sel',[[0,'Auto (engine ECU first)'],[1,'Engine ECU only (0x7E0)'],[2,'All ECUs (0x7DF)']]],
+  ['obd_id_bits','OBD-II identifiers','sel',[[0,'Auto: 11-bit, else 29-bit'],[11,'11-bit (0x7DF, 0x7E0…)'],[29,'29-bit (0x18DB33F1, 0x18DA10F1…)']],'ISO 15765-4 · most cars answer on 11-bit identifiers; some (many VW group, GM, Volvo) on 29-bit ones'],
   ['obd_gap','Pause between OBD-II requests','num',[0,255],'ms'],
   ['obd_order','When more OBD-II values are due than there is time for','sel',[[0,'The most overdue for its period first'],[1,'Each in turn']]],
   ['obd_multi','Pack multiple OBD-II PIDs per request','bool',0,'packs up to 6 due Mode 01 PIDs into one 0x7E0 query (3–5× faster refresh); falls back to single-PID automatically if an ECU refuses'],
@@ -2121,12 +2122,12 @@ function renderSources(){
  updateSourceText()}
 function updateSourceText(){
  if(!L)return;const o=L.obd,s=L.ssm;
- $('#oSub').textContent=o.answers===1?`Supports ${o.supported} PIDs · ${o.active?'active':'idle'} · ${o.physical?'0x7E0 only':'all ECUs'}`+
+ $('#oSub').textContent=o.answers===1?`Supports ${o.supported} PIDs · ${o.active?'active':'idle'} · ${o.physical?(o.ids29?'0x18DA10F1 only':'0x7E0 only'):(o.ids29?'all ECUs, 29-bit':'all ECUs')}`+
   (o.lat?` · ${o.lat.toFixed(0)} ms (max ${o.lat_max.toFixed(0)} ms)`:'')+(o.late?` · ${o.late} late`:''):o.answers===2?'ECU does not answer':'not asked yet';
  $('#mSub').textContent=(s.init?`Supports ${s.supported}/${s.total} · ${s.active?(s.rate||0).toFixed(0)+' req/s, batch '+s.batch:'idle (OBD-II covers)'}`:s.answers===2?'ECU does not answer':'waits for OBD-II')+
   (s.refused?` · ${s.refused} refused`:'')+(s.last_err?` · ${s.last_err}`:'');
  $('#sEcu').innerHTML=s.ecu_id?`ECU <b>${esc(s.ecu_id)}</b> · SYS <b>${esc(s.sys_id)}</b> · ${s.flags} cap bytes · Master MAC <span class="mono">${esc(L.mac)}</span>`:`Master MAC <span class="mono">${esc(L.mac)}</span>`;
- $('#hdrSub').textContent=(s.ecu_id?`ECU ${s.ecu_id} · `:'')+`${C.bitrate_kbps||500} kbps · ${L.mac||''}`}
+ $('#hdrSub').textContent=(L.make?`${L.make} · `:'')+(s.ecu_id?`ECU ${s.ecu_id} · `:'')+`${L.bus&&L.bus.bitrate||C.bitrate_kbps||500} kbps${L.bus&&L.bus.rate_found===false?' (finding the rate)':''} · ${L.mac||''}`}
 
 /* ───────────── Evidence Log & Raw Recording / Black Box ───────────── */
 const EVN={0:'Boot',1:'Bus up',2:'Settled',3:'Bus guard trip',4:'RX guard trip',5:'Bus-off',6:'Sleep',7:'Resumed'};

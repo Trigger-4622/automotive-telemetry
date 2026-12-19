@@ -68,6 +68,31 @@ bool metricCoveredAbove(uint16_t id, uint8_t below, uint32_t maxAgeMs);
 bool diagSsmWanted();                 /**< The SSM2 task should run.       */
 bool diagObdWanted();                 /**< The OBD-II poller should run.   */
 void diagReportSsm(bool answered);    /**< SSM2 init result, from its task.*/
+/** SSM2's init went unanswered or was refused (@p refused: a 7F AA reply).
+ *  In Auto, on a car not known to be a Subaru, SSM2 stops for the power
+ *  cycle after a refusal or three silences - see diagSsmWanted(). */
+void diagSsmInitFailed(bool refused);
+/** @name Which car this is
+ *  @{ */
+/** The make the VIN's manufacturer code names ("" when the VIN is not known). */
+const char *vehicleMake();
+/** A Subaru: by its VIN, or an SSM2 ROM ID the master once read off it. */
+bool vehicleIsSubaru();
+/** @} */
+/** @name OBD-II addressing (ISO 15765-4), as found on this car - main.cpp
+ *  @{ */
+bool     obdIds29();                       /**< The car answers on 29-bit IDs.  */
+uint32_t obdFunctionalId();                /**< 0x7DF, or 0x18DB33F1.           */
+uint32_t obdRequestId(uint8_t ecu);        /**< 0x7E0+n, or 0x18DAxxF1 (0 the engine, 1 the gearbox). */
+uint32_t obdResponseId(uint8_t ecu);       /**< 0x7E8+n, or 0x18DAF1xx.         */
+int      obdEcuOf(uint32_t id, bool ext);  /**< An answer's computer, -1 none.  */
+bool     obdIsDiagId(uint32_t id, bool ext); /**< A diagnostic request/answer.  */
+uint32_t obdCarId(uint32_t appId);         /**< An app's 11-bit ID in the car's form. */
+/** @} */
+/** The bitrate the controller runs at (bitrate_kbps, or the one being found). */
+uint16_t masterBitrateKbps();
+/** false while bitrate_kbps 0 is still finding the bus's rate (listen-only). */
+bool masterBitrateFound();
 void diagReportObd(bool answered);    /**< OBD-II probe result.            */
 bool diagBusAlive();                  /**< Frames seen within the last 2 s.*/
 bool masterHeardWithin(uint32_t ms);  /**< A frame within the last @p ms.  */

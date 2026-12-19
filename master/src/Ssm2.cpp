@@ -639,6 +639,7 @@ static ExResult ssm2Init() {
     size_t got;
     const ExResult r = exchange(req, 1, SSM_RSP_INIT, rsp, sizeof(rsp), got);
     if (r == EX_BUSY) return EX_BUSY;
+    if (r == EX_NRC) return EX_NRC;        // refused: not an SSM2 computer
     if (r != EX_OK || got < 9) return EX_FAIL;
     if (got != 41 && got != 57 && got != 105)
         log_w("SSM2: init reply is %u bytes (FreeSSM expects 41/57/105) - using it anyway",
@@ -1069,6 +1070,7 @@ static void ssm2Task(void *) {
                 s_initFails = ok ? 0 : (uint8_t)min(s_initFails + 1, 200);
                 if (ok) { s_okStreak = s_failStreak = 0; }
                 if (ok || s_initFails >= 2) diagReportSsm(ok);
+                if (!ok) diagSsmInitFailed(ir == EX_NRC);
                 if (!ok && s_initFails == 3)
                     log_w("SSM2: no answer to init (%s) - retrying every 15 s", s_lastErr);
             }

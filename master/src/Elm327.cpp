@@ -1305,8 +1305,9 @@ static IsoResult runCachedIso(uint32_t txId, uint32_t rxId, uint32_t fcId,
     }
     if (!diagGuardOk() || !masterHeardWithin(250)) return ISO_BUSY;
     char why[64] = "";
-    const IsoResult r = isoExchange(txId, rxId, fcId, req, reqLen, rsp, rspCap, got,
-                                    elmWaitMs(), why, sizeof why);
+    // The app speaks 11-bit OBD-II; the car may answer on 29-bit identifiers.
+    const IsoResult r = isoExchange(obdCarId(txId), obdCarId(rxId), obdCarId(fcId), req, reqLen, rsp, rspCap,
+                                    got, elmWaitMs(), why, sizeof why);
     if (cacheable) putRawCache(txId, rxId, req, reqLen, r, rsp, got);
     return r;
 }
@@ -1445,7 +1446,7 @@ static void handleHexCommand(OutBuf &out, const char *cmd) {
         uint8_t rsp[32]; size_t got = 0; char why[64] = "";
         if (sid == 0x04 && (customTx == 0 || customTx == 0x7DF)) {
             // Clear physically on ECM (0x7E0) and CVT TCM (0x7E1) under diagBusLock.
-            if (isoExchange(0x7E0, 0x7E8, 0x7E0, req, reqLen, rsp, sizeof rsp, got,
+            if (isoExchange(obdRequestId(0), obdResponseId(0), obdRequestId(0), req, reqLen, rsp, sizeof rsp, got,
                             elmWaitMs(), why, sizeof why) == ISO_OK) {
                 formatIsoReply(out, 0x7E8, rsp, got);
                 anyOk = true;
@@ -1455,7 +1456,7 @@ static void handleHexCommand(OutBuf &out, const char *cmd) {
             // Each computer's answer on its own line, as an ELM327 prints them: the
             // transmission computer's "44" was printed only with headers on, and
             // one that cleared while the engine computer refused said NO DATA.
-            if (isoExchange(0x7E1, 0x7E9, 0x7E1, req, reqLen, rspTcm, sizeof rspTcm, gotTcm,
+            if (isoExchange(obdRequestId(1), obdResponseId(1), obdRequestId(1), req, reqLen, rspTcm, sizeof rspTcm, gotTcm,
                             elmWaitMs(), why, sizeof why) == ISO_OK) {
                 formatIsoReply(out, 0x7E9, rspTcm, gotTcm);
                 anyOk = true;
@@ -1465,8 +1466,8 @@ static void handleHexCommand(OutBuf &out, const char *cmd) {
             const uint32_t txId = customTx ? customTx : 0x7E0;
             const uint32_t rxId = resolveRxId(txId);
             const uint32_t fcId = s_m->sess.fcTxId ? s_m->sess.fcTxId : txId;
-            const IsoResult r = isoExchange(txId, rxId, fcId, req, reqLen, rsp, sizeof rsp, got,
-                                            elmWaitMs(), why, sizeof why);
+            const IsoResult r = isoExchange(obdCarId(txId), obdCarId(rxId), obdCarId(fcId), req, reqLen, rsp,
+                                            sizeof rsp, got, elmWaitMs(), why, sizeof why);
             bumpStat(&ElmStatus::busQueries);
             if (r == ISO_OK || r == ISO_NRC) {
                 formatIsoReply(out, rxId, rsp, got);

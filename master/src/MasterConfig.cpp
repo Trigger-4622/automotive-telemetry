@@ -206,7 +206,9 @@ void MasterConfig::loadDefaults() {
     broadcastMs = BROADCAST_PERIOD_MS;
     metricTtlMs = METRIC_TTL_MS;
     nightSource = NIGHT_SOURCE;
-    bitrateKbps = CAN_BITRATE_KBPS;
+    // A new master finds the car's bitrate (0). A stored file from before there
+    // was a choice says nothing, and meant 500 (fromJson).
+    bitrateKbps = 0;
     wifiChannel = TELEMETRY_WIFI_CHANNEL;
     strlcpy(apSsid, AP_SSID_DEFAULT, sizeof(apSsid));
     apPass[0] = '\0';
@@ -222,6 +224,7 @@ void MasterConfig::loadDefaults() {
     learnExcl.clear();
     attPitch0 = 0.0f; attRoll0 = 0.0f;
     obdGapMs = 8; obdTimeoutMs = 80; reqMaxHz = 0; obdAddressing = 0; obdOrder = 0; obdMulti = true;
+    obdIdBits = 0;
     ssmTimeoutMs = 1000; coverMs = 2500;
     keepaliveMs = 300; sourceHoldMs = 500; ldrDark = NIGHT_LDR_DARK_ADC; ldrLight = NIGHT_LDR_LIGHT_ADC;
     sleepEnabled = true;
@@ -621,6 +624,7 @@ void MasterConfig::toJson(JsonDocument &doc) const {
     doc["obd_p2can"]    = obdP2CanMs;
     doc["req_max_hz"]   = reqMaxHz;
     doc["obd_addr"]     = obdAddressing;
+    doc["obd_id_bits"]  = obdIdBits;
     doc["obd_order"]    = obdOrder;
     doc["obd_multi"]    = obdMulti;
     doc["ssm_to"]       = ssmTimeoutMs;
@@ -795,7 +799,8 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
     broadcastMs = v["broadcast_ms"]  | broadcastMs;
     metricTtlMs = v["metric_ttl_ms"] | metricTtlMs;
     nightSource = v["night_source"]  | nightSource;
-    bitrateKbps = v["bitrate_kbps"]  | bitrateKbps;
+    if (!fromUser && !v["bitrate_kbps"].is<int>()) bitrateKbps = CAN_BITRATE_KBPS;
+    else bitrateKbps = v["bitrate_kbps"] | bitrateKbps;
     wifiChannel = v["wifi_channel"]  | wifiChannel;
     portalOn    = v["portal_on"]     | portalOn;
     ssmGapMs    = v["ssm_gap"]       | ssmGapMs;
@@ -831,6 +836,7 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
     obdP2CanMs   = (uint16_t)jint(v["obd_p2can"], obdP2CanMs, 0, 2000);
     reqMaxHz     = (uint16_t)jint(v["req_max_hz"], reqMaxHz, 0, 200);
     obdAddressing = v["obd_addr"]    | obdAddressing;
+    obdIdBits     = v["obd_id_bits"] | obdIdBits;
     obdOrder     = (uint8_t)jint(v["obd_order"], obdOrder, 0, 1);
     obdMulti     = v["obd_multi"]    | obdMulti;
     ssmTimeoutMs = v["ssm_to"]       | ssmTimeoutMs;
@@ -851,6 +857,7 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
     verifyN      = constrain(verifyN, 5, 250);
     obdTimeoutMs = constrain(obdTimeoutMs, 20, 2000);
     if (obdAddressing > 2) obdAddressing = 0;
+    if (obdIdBits != 11 && obdIdBits != 29) obdIdBits = 0;
     ssmTimeoutMs = constrain(ssmTimeoutMs, 100, 5000);
     coverMs      = constrain(coverMs, 100, 30000);
     keepaliveMs  = constrain(keepaliveMs, 50, 1400);
@@ -864,7 +871,8 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
     if (metricTtlMs < 200) metricTtlMs = 200;
     // Down to 1 for ECUs that reject multi-address 0xA8 with NRC 0x12; FreeSSM ceiling is 33.
     ssmBatchMax  = constrain(ssmBatchMax, 1, 33);
-    if (bitrateKbps != 125 && bitrateKbps != 250 && bitrateKbps != 500 && bitrateKbps != 1000)
+    if (bitrateKbps != 0 && bitrateKbps != 125 && bitrateKbps != 250 && bitrateKbps != 500 &&
+        bitrateKbps != 1000)
         bitrateKbps = CAN_BITRATE_KBPS;
     if (sleepIdleS < 10) sleepIdleS = 10;
     if (wifiChannel < 1 || wifiChannel > 13) wifiChannel = TELEMETRY_WIFI_CHANNEL;
