@@ -175,7 +175,7 @@ static void syncViewsLocked(const CodesRuntime &rt, bool showAll) {
 
 static IsoResult askSlot(const EcuSlotState &slot, bool useFunc7df, const uint8_t *req, size_t len,
                          uint8_t *rsp, size_t max, size_t &got, char *why, size_t whyCap) {
-    const IsoResult r = isoExchange(useFunc7df ? 0x7DF : slot.tx, slot.rx, slot.tx,
+    const IsoResult r = isoExchange(useFunc7df ? obdFunctionalId() : slot.tx, slot.rx, slot.tx,
                                     req, len, rsp, max, got, REPLY_MS, why, whyCap);
     vTaskDelay(pdMS_TO_TICKS(20));
     return r;
@@ -377,7 +377,12 @@ static ReadResult readCodes(CodesRuntime &rt, bool byUser, bool scanAll) {
     uint8_t heard[32];
     if (scanAll) heard7xx(heard);
 
-    // 1. Engine (0x7E0) and Transmission / Lineartronic CVT (0x7E1)
+    // 1. Engine (0x7E0) and Transmission / Lineartronic CVT (0x7E1) - or
+    // their 29-bit addresses, on a car that answers OBD-II that way.
+    for (uint8_t m = 0; m < 2; m++) {
+        rt.slots[m].tx = obdRequestId(m);
+        rt.slots[m].rx = obdResponseId(m);
+    }
     for (uint8_t m = 0; m < 2; m++) {
         EcuSlotState &slot = rt.slots[m];
         if (m == DTC_TRANSMISSION && !byUser && slot.silent >= SILENT_READS) {
@@ -467,6 +472,13 @@ static ReadResult readCodes(CodesRuntime &rt, bool byUser, bool scanAll) {
     if (scanAll) {
         for (uint8_t s = 2; s < rt.nSlots; s++) {
             EcuSlotState &slot = rt.slots[s];
+            // The built-in body and chassis addresses are a Subaru BM's: on
+            // another make they may be anything. The computers the scan found
+            // (after them) are asked on every car.
+            if (s < BASE_ECU_N && !vehicleIsSubaru()) {
+                slot.state = LIST_NOT_ASKED;
+                continue;
+            }
             // Never transmit on an 11-bit ID that another module broadcasts on.
             if (slot.tx <= 0x7FF && (heard[(slot.tx - 0x700) >> 3] & (1u << (slot.tx & 7)))) {
                 slot.state = LIST_NO_REPLY;

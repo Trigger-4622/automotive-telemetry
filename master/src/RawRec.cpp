@@ -511,7 +511,7 @@ static void headerBytes(uint8_t *h, uint32_t size) {
     put16(h + 10, PAGE);
     put32(h + 12, DATA_OFF);
     put32(h + 16, size);
-    put32(h + 20, Cfg.bitrateKbps);
+    put32(h + 20, masterBitrateKbps());
     put32(h + 24, millis());
     memset(h + 28, 0, 32);
     strlcpy((char *)h + 28, FIRMWARE_VERSION, 32);

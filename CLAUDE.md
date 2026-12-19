@@ -1,8 +1,10 @@
 # CLAUDE.md
 
 CAN-bus telemetry for the owner's 2010 Subaru Legacy B4: a master that reads
-the car's bus and broadcasts over ESP-NOW, and two screens that draw it. See
-README.md for the layout. Three standalone PlatformIO projects:
+the car's bus and broadcasts over ESP-NOW, and two screens that draw it. The
+master works on any car with CAN OBD-II (ISO 15765-4) - see "Other cars"
+below; the owner's car is the reference and must behave exactly as before.
+See README.md for the layout. Three standalone PlatformIO projects:
 
 - `master/` - ESP32-S3 DevKit (16 MB, CH343 USB bridge) + SN65HVD230 on the OBD port
 - `screens/screen1-round/` - ESP32-C3, 1.28" round GC9A01 + CST816S touch, LovyanGFX
@@ -549,6 +551,55 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   bus behaviour alone back to the defaults that transmit, receive and cannot
   break the bus. Keeps the bitrate, pacing, displays, Wi-Fi and everything
   learned - Factory reset does not (`bus_defaults`).
+- **Other cars** (2026-12-19; `obd_29bit_*`, `obd_11bit_no_29`,
+  `other_make_ssm_refused`, `no_vin_ssm_silent`, `subaru_ssm_keeps_trying`,
+  `bitrate_*`): nothing in the master may assume the car is a Subaru, or
+  that the bus is 500 kbit/s with 11-bit identifiers - and nothing may change
+  for the owner's car. Three things find the car:
+  - *Identifiers* (`obd_id_bits`: 0 Auto, 11, 29; Settings > Advanced >
+    Requests; `/api/live` `obd.ids29`): ISO 15765-4's 29-bit form - 0x18DB33F1
+    to all, 0x18DAxxF1 to one computer, answers on 0x18DAF1xx (the engine
+    0x10, the gearbox 0x18 by convention) - is asked once the 11-bit form
+    went unanswered both ways (four physical probes, then 0x7DF; `obdTry29()`),
+    never once 11-bit physical answered. Everything that asks the car goes
+    through main.cpp's addressing layer - `obdFunctionalId()`,
+    `obdRequestId(n)`, `obdResponseId(n)`, `obdEcuOf()` (an answer's computer;
+    a 29-bit car's other computers take free slots as they answer),
+    `obdIsDiagId()` - never a literal 0x7DF/0x7E0/0x7E8: the poller, the
+    code reader (DiagCodes), the ELM327 bridge (an app's 11-bit IDs mapped
+    with `obdCarId()`). `isoExchange()` takes IDs above 0x7FF as 29-bit.
+  - *The make* (`vehicleMake()`, `vehicleIsSubaru()`; the portal's header):
+    from the VIN's manufacturer code (`WMI_MAKES` in main.cpp: "JF", "4S3",
+    "4S4", "4S6" Subaru, about 90 others). SSM2 is Subaru's: in Auto it is
+    not asked of a car whose VIN names another make, and on one not known
+    to be a Subaru (no VIN, no SSM2 ROM ID ever read) it stops for the drive
+    after a refusal (7F AA) or three unanswered inits (`diagSsmInitFailed()`).
+    A Subaru - the owner's, by its VIN and its ROM ID - keeps trying as
+    before. DiagCodes' built-in body computers are the BM Legacy's and are
+    asked only on a Subaru; the ones a scan finds are asked on any car.
+  - *The bitrate* (`bitrate_kbps` 0 = Auto, a new master's default; Settings >
+    CAN connection; `/api/live` `bus.bitrate`, `bus.rate_found`): listen-only
+    with the TX pad off (and the CAN Pal's SLNT high) until three frames have
+    come in clean, more than the errors at that rate; errors more than four
+    to a clean frame, after 400 ms, try the next of 500, 250, 125, 1000
+    (`RATE_TRY`). The rate found goes to NVS ("can"/"rate", its place in
+    RATE_TRY) and is tried first next boot; a silent bus proves nothing and
+    changes nothing. A settings file without `bitrate_kbps` - every older
+    master's - loads as 500, set, so the owner's master never searches. Only
+    the RX task reinstalls (`s_twaiReinstall`), and the guard keeps the
+    controller listen-only while `!s_rateProven`. The simulator's bus has a
+    rate (`sim::busKbps`): a controller at another one hears only errors and
+    is acknowledged by nobody, and `wrongRateFlags`/`wrongRateTx` count what
+    it would have done to the car's frames (0, or the test fails).
+  Not covered, and why: OBD-II that is not CAN (ISO 9141 / KWP2000 on the
+  K-line, pin 7; SAE J1850, pins 2 and 10 - most cars before 2008) needs
+  another transceiver; and a car whose OBD port carries nothing until asked
+  (a gateway: many newer VW group, BMW, Mercedes, Stellantis cars) is, to
+  the master, a car that is off - "Off means off" sends nothing there. That
+  needs a way to know the car is on without its bus (the supply voltage on a
+  GPIO, or a probe policy), the owner's decision. The learner, the teach,
+  the computers' scan, the codes and the odometer (SSM2's, else PID A6) need
+  nothing car-specific.
 - **CAN bit timing** (`can_timing`, default 2): 87.5 % sample point, SJW 2 and
   triple sampling - the Arduino-CAN profile vehicle buses want; the ESP-IDF
   preset (80 %, single sample) is 0. The portal Bus tab's "What the errors

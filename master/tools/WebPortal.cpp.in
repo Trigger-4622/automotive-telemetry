@@ -440,6 +440,7 @@ void WebPortal::setupRoutes() {
         // The MAC the displays see is the one the broadcast leaves from, and
         // with the portal up that is the AP interface, not the station's.
         doc["mac"]    = Portal.running() ? WiFi.softAPmacAddress() : WiFi.macAddress();
+        doc["make"]   = vehicleMake();
         doc["mode"]   = Cfg.diagMode;
         doc["silent"] = st.silent;
         doc["settle"] = st.settleMs;
@@ -474,6 +475,7 @@ void WebPortal::setupRoutes() {
         b["tx"]      = st.canTx;
         b["bits"]    = st.busBitsRx;
         b["bitrate"] = st.bitrate;
+        b["rate_found"] = masterBitrateFound();
         b["tec"]     = st.tec;
         b["rec"]     = st.rec;
         b["err"]     = st.busErrors;
@@ -537,6 +539,7 @@ void WebPortal::setupRoutes() {
         o["answers"]   = st.obdAnswers;
         o["active"]    = st.obdActive;
         o["physical"]  = st.obdPhysical;
+        o["ids29"]     = obdIds29();
         o["supported"] = st.obdSupported;
         o["rx"]        = st.obdRx;
         // How long the ECU takes to answer [ms], and answers that came after

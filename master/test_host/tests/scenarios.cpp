@@ -470,6 +470,235 @@ static void scObdFunctional() {
     commonChecks();
 }
 
+/* ── other cars: 29-bit OBD-II, other makes, other bitrates ─────────────── */
+
+/** An OBD-II request (service 01) in the 29-bit form: 0x18DB33F1 to all, or
+ *  0x18DAxxF1 to one computer. */
+static bool isObd29(const twai_message_t &m) {
+    return m.extd && (m.identifier == 0x18DB33F1 || (m.identifier & 0xFFFF00FFu) == 0x18DA00F1) &&
+           (m.data[0] & 0xF0) == 0x00 && m.data[1] == 0x01;
+}
+/** Anything of OBD-II's in the 11-bit form: service 01, or the ISO-TP ones. */
+static bool isObd11(const twai_message_t &m) { return !m.extd && (isObd(m) || isObdIso(m)); }
+/** SSM2's init (AA), Subaru's own protocol. */
+static bool isSsmInit(const twai_message_t &m) {
+    return !m.extd && m.identifier == 0x7E0 && m.data[0] == 0x01 && m.data[1] == 0xAA;
+}
+static double runWatching(double untilS, std::function<bool()> cond) {
+    double at = -1;
+    while (tNow() < untilS && !sim::sleepEntered) {
+        loop();
+        if (at < 0 && cond()) at = tNow();
+    }
+    return at;
+}
+
+/** A car that speaks OBD-II on 29-bit identifiers only (ISO 15765-4: 0x18DB33F1
+ *  to all, 0x18DA10F1 to the engine, answers on 0x18DAF1xx), and is no Subaru:
+ *  found by itself after the 11-bit form went unanswered, then every request
+ *  in its form - values, trouble codes, the VIN - and the learner learns from
+ *  it as from any car. SSM2 is Subaru's: asked at most three times, never once
+ *  the VIN names another make. */
+static void scObd29Car() {
+    ecu.obd29 = true;
+    ecu.vin = "WVWZZZ3CZAE000123";          // a Volkswagen
+    boot();
+    const double found = runWatching(200, [] { return obdIds29(); });
+    check(found >= 0 && found < 60, "the 29-bit form found by itself", fmt("at %.1f s", found));
+    check(masterPidSupported(0x0C) && masterPidSupported(0x05), "its PID bitmaps read");
+    const double from = found >= 0 ? found + 1 : 200;
+    check(txCount(isObd11, from) == 0, "not one 11-bit OBD-II request after that",
+          fmt("%llu", (unsigned long long)txCount(isObd11, from)));
+    check(txCount(isObd29, 150, 200) > 50, "OBD-II polled in the 29-bit form",
+          fmt("%.1f/s", txCount(isObd29, 150, 200) / 50.0));
+    check(sim::obd29Requests > 100, "the car heard them as its own", fmt("%d", sim::obd29Requests));
+    std::string info;
+    check(freshNear(METRIC_ID_COOLANT_TEMP, truth().coolant, 3, info), "coolant reaches the displays", info);
+    check(freshNear(METRIC_ID_RPM, truth().rpm, 400, info), "RPM reaches the displays", info);
+    check(std::string(Cfg.vin) == ecu.vin, "its VIN read (a multi-frame answer on 0x18DAF110)", Cfg.vin);
+    check(!std::strcmp(vehicleMake(), "Volkswagen") && !vehicleIsSubaru(), "named a Volkswagen by its VIN",
+          vehicleMake());
+    const uint64_t codes29 = txCount([](const twai_message_t &m) {
+        return m.extd && (m.data[0] & 0xF0) == 0 && (m.data[1] == 0x03 || m.data[1] == 0x07); }, 0);
+    check(codes29 > 0 && sim::isoRequests[(0x7E0 << 8) | 0x03] + sim::isoRequests[(0x7DF << 8) | 0x03] > 0,
+          "trouble codes read in the 29-bit form", fmt("%llu requests", (unsigned long long)codes29));
+    check(txCount(isSsmInit, 0) <= 3, "SSM2 asked at most three times",
+          fmt("%llu", (unsigned long long)txCount(isSsmInit, 0)));
+    check(txCount(isSsm, 60) == 0, "and never again once the VIN said Volkswagen",
+          fmt("%llu", (unsigned long long)txCount(isSsm, 60)));
+    const SigInfo rpm = learnedFor(METRIC_ID_RPM);
+    check(rpm.found && rpm.s.canId == 0x231, "the learner learns engine speed from the bus", sigStr(rpm));
+    commonChecks();
+}
+
+/** obd_id_bits 29: the 29-bit form from the first request, no 11-bit tries. */
+static void scObd29Set() {
+    ecu.obd29 = true;
+    simfs::files["/config.json"] = fmt(R"({"cfg_ver":%d,"obd_id_bits":29})", (int)MasterConfig::CFG_VERSION);
+    boot();
+    const double found = runWatching(40, [] { return masterPidSupported(0x0C); });
+    check(found >= 0 && found < 5, "the car answers at once", fmt("PID 0C known at %.1f s", found));
+    check(obdIds29(), "29-bit identifiers");
+    check(txCount(isObd11, 0) == 0, "not one 11-bit OBD-II request", fmt("%llu", (unsigned long long)txCount(isObd11, 0)));
+    std::string info;
+    check(freshNear(METRIC_ID_COOLANT_TEMP, truth().coolant, 3, info), "values flow", info);
+    commonChecks();
+}
+
+/** The owner's car (11-bit) on Auto: never a 29-bit request. */
+static void scObd11NoTry29() {
+    boot();
+    runUntil(90);
+    check(!obdIds29(), "11-bit identifiers");
+    check(txCount([](const twai_message_t &m) { return m.extd; }, 0) == 0, "not one 29-bit frame sent",
+          fmt("%llu", (unsigned long long)txCount([](const twai_message_t &m) { return m.extd; }, 0)));
+    check(!std::strcmp(vehicleMake(), "Subaru") && vehicleIsSubaru(), "named a Subaru by its VIN", vehicleMake());
+    Ssm2Status ss; ssm2GetStatus(ss);
+    check(ss.initOk && ss.responses > 10, "SSM2 answers as before", fmt("%u", ss.responses));
+    commonChecks();
+}
+
+/** Another make on 11-bit identifiers (a Toyota) whose engine computer refuses
+ *  SSM2's init: OBD-II as on any car, SSM2 stops at the refusal. */
+static void scOtherMakeSsmRefused() {
+    ecu.vin = "JTDKB20U093000123";
+    ecu.ssmEnabled = false;
+    ecu.ssmRefuse = true;
+    boot();
+    runUntil(120);
+    check(!std::strcmp(vehicleMake(), "Toyota") && !vehicleIsSubaru(), "named a Toyota by its VIN", vehicleMake());
+    check(sim::ssmInits <= 1, "SSM2's init sent at most once", fmt("%d", sim::ssmInits));
+    check(txCount(isSsm, 30) == 0, "nothing of SSM2's after that", fmt("%llu", (unsigned long long)txCount(isSsm, 30)));
+    std::string info;
+    check(freshNear(METRIC_ID_COOLANT_TEMP, truth().coolant, 3, info), "values flow from OBD-II", info);
+    check(learnedFor(METRIC_ID_RPM).found, "the learner learns from the bus", sigStr(learnedFor(METRIC_ID_RPM)));
+    commonChecks();
+}
+
+/** No VIN (service 09 unanswered) and an engine computer silent to SSM2: three
+ *  inits unanswered, and SSM2 stops for the drive. */
+static void scNoVinSsmSilent() {
+    ecu.vehicleInfo = false;
+    ecu.ssmEnabled = false;
+    boot();
+    runUntil(180);
+    check(!vehicleMake()[0], "make not known");
+    const uint64_t inits = txCount(isSsmInit, 0);
+    check(inits >= 1 && inits <= 3, "SSM2's init tried at most three times", fmt("%llu", (unsigned long long)inits));
+    double last = -1;
+    for (const auto &r : sim::transmitted) if (isSsmInit(r.msg)) last = tOf(r.tUs);
+    check(txCount(isSsm, last + 1) == 0, "nothing of SSM2's after the last",
+          fmt("last init at %.1f s", last));
+    std::string info;
+    check(freshNear(METRIC_ID_COOLANT_TEMP, truth().coolant, 3, info), "values flow from OBD-II", info);
+    commonChecks();
+}
+
+/** A Subaru (by the VIN its file holds) whose engine computer is silent to
+ *  SSM2: kept trying, as the master always has. */
+static void scSubaruSsmKeepsTrying() {
+    ecu.ssmEnabled = false;
+    simfs::files["/config.json"] = fmt(R"({"cfg_ver":%d,"vin":"JF1BM5LC0AG000000"})", (int)MasterConfig::CFG_VERSION);
+    boot();
+    runUntil(180);
+    check(vehicleIsSubaru(), "a Subaru by its VIN", vehicleMake());
+    const uint64_t inits = txCount(isSsmInit, 0);
+    check(inits > 3, "SSM2's init still tried", fmt("%llu", (unsigned long long)inits));
+    check(txCount(isSsmInit, 120) > 0, "still at the end", fmt("%llu", (unsigned long long)txCount(isSsmInit, 120)));
+}
+
+/** bitrate_kbps 0 on a 250 kbit/s bus: listened for at 500 first, found, and
+ *  remembered - without one error flag or frame of ours at the wrong rate. */
+static void scBitrateFind250() {
+    sim::busKbps = 250;
+    simfs::files["/config.json"] = fmt(R"({"cfg_ver":%d,"bitrate_kbps":0})", (int)MasterConfig::CFG_VERSION);
+    boot();
+    check(!masterBitrateFound() && masterBitrateKbps() == 500, "starts listening at 500 kbit/s",
+          fmt("%u", masterBitrateKbps()));
+    check(controller().mode == TWAI_MODE_LISTEN_ONLY, "listen-only while it finds the rate");
+    const double found = runWatching(60, [] { return masterBitrateFound(); });
+    check(found >= 0 && found < 5 && masterBitrateKbps() == 250, "250 kbit/s found",
+          fmt("%u kbit/s at %.2f s", masterBitrateKbps(), found));
+    check(sim::wrongRateFlags == 0, "not one of the car's frames destroyed meanwhile", fmt("%d", sim::wrongRateFlags));
+    check(sim::wrongRateTx == 0, "nothing sent at the wrong rate", fmt("%d", sim::wrongRateTx));
+    check(txCount(anyFrame, 0, found) == 0, "nothing sent before it was found");
+    check(controller().mode == TWAI_MODE_NORMAL, "then normal mode");
+    check(sim::nvs.count("can/rate") && sim::nvs["can/rate"] == 1, "remembered for the next boot",
+          fmt("%d", sim::nvs.count("can/rate") ? sim::nvs["can/rate"] : -1));
+    std::string info;
+    check(freshNear(METRIC_ID_COOLANT_TEMP, truth().coolant, 3, info), "values flow", info);
+    MasterStats st; masterGetStats(st);
+    check(st.bitrate == 250, "the stats say 250", fmt("%u", (unsigned)st.bitrate));
+    commonChecks();
+}
+
+/** The rate found before is tried first: no wrong rate, no errors. */
+static void scBitrateRemembered() {
+    sim::busKbps = 250;
+    sim::nvs["can/rate"] = 1;
+    simfs::files["/config.json"] = fmt(R"({"cfg_ver":%d,"bitrate_kbps":0})", (int)MasterConfig::CFG_VERSION);
+    boot();
+    check(masterBitrateKbps() == 250, "starts at the remembered 250 kbit/s", fmt("%u", masterBitrateKbps()));
+    const double found = runWatching(30, [] { return masterBitrateFound(); });
+    check(found >= 0 && found < 1, "found at once", fmt("%.2f s", found));
+    bool tried = false;
+    for (const auto &l : sim::logLines) if (l.find("CAN bitrate:") != std::string::npos && l.find("trying") != std::string::npos) tried = true;
+    check(!tried, "no other rate tried");
+    check(sim::nvsWrites == 0, "nothing written to NVS again", fmt("%llu", (unsigned long long)sim::nvsWrites));
+    commonChecks();
+}
+
+/** The master moved to a 500 kbit/s car from a 250 one: the remembered rate
+ *  fails, the rest are tried in turn, 500 found and remembered. With errors
+ *  not let pass (tx_passive off) a normal-mode controller at a wrong rate
+ *  would flag every frame of the car's until error-passive: listen-only with
+ *  the pad off is what keeps them whole. */
+static void scBitrateMovedCar() {
+    sim::busKbps = 500;
+    sim::nvs["can/rate"] = 1;
+    simfs::files["/config.json"] = fmt(R"({"cfg_ver":%d,"bitrate_kbps":0,"tx_passive":false})",
+                                       (int)MasterConfig::CFG_VERSION);
+    boot();
+    const double found = runWatching(60, [] { return masterBitrateFound(); });
+    check(found >= 0 && found < 8 && masterBitrateKbps() == 500, "500 kbit/s found after 250, 125 and 1000",
+          fmt("%u at %.2f s", masterBitrateKbps(), found));
+    check(sim::wrongRateFlags == 0 && sim::wrongRateTx == 0, "the car's bus untouched meanwhile",
+          fmt("%d flags, %d frames", sim::wrongRateFlags, sim::wrongRateTx));
+    check(sim::nvs["can/rate"] == 0, "500 remembered", fmt("%d", sim::nvs["can/rate"]));
+    runUntil(40);
+    std::string info;
+    check(freshNear(METRIC_ID_RPM, truth().rpm, 400, info), "values flow", info);
+    commonChecks();
+}
+
+/** A file from an older master has no bitrate_kbps: it ran at 500, and so it
+ *  still does, from the first moment - nothing found, nothing written. A new
+ *  master with no file finds its rate (scBitrateNewMaster). */
+static void scBitrateOldFile() {
+    simfs::files["/config.json"] = fmt(R"({"cfg_ver":%d,"diag_mode":0})", (int)MasterConfig::CFG_VERSION);
+    boot();
+    check(Cfg.bitrateKbps == 500 && masterBitrateFound() && masterBitrateKbps() == 500, "500 kbit/s, set",
+          fmt("%u", (unsigned)Cfg.bitrateKbps));
+    runUntil(20);
+    check(sim::nvsWrites == 0, "no rate written to NVS", fmt("%llu", (unsigned long long)sim::nvsWrites));
+    check(controller().mode == TWAI_MODE_NORMAL, "normal mode");
+    commonChecks();
+}
+
+static void scBitrateNewMaster() {
+    s_keepSettle = true;                    // no file at all: the defaults
+    boot();
+    check(Cfg.bitrateKbps == 0, "a new master's bitrate is Auto", fmt("%u", (unsigned)Cfg.bitrateKbps));
+    const double found = runWatching(30, [] { return masterBitrateFound(); });
+    check(found >= 0 && found < 2 && masterBitrateKbps() == 500, "500 kbit/s found",
+          fmt("%u at %.2f s", masterBitrateKbps(), found));
+    check(sim::nvs.count("can/rate") && sim::nvs["can/rate"] == 0, "remembered");
+    runUntil(30);
+    std::string info;
+    check(freshNear(METRIC_ID_COOLANT_TEMP, truth().coolant, 3, info), "values flow after the settle wait", info);
+    commonChecks();
+}
+
 /** Every third OBD-II reply lost. */
 static void scObdDrops() {
     ecu.dropReplyEveryN = 3;
@@ -8407,6 +8636,12 @@ static const Scenario SCENARIOS[] = {
     {"guard", scGuard, 0}, {"guard_off", scGuardOff, 0}, {"idle_errors", scIdleErrors, 0},
     {"bus_off", scBusOff, 0}, {"ssm_bad_address", scSsmBadAddress, 0},
     {"ssm_size_limit", scSsmSizeLimit, 0}, {"obd_functional", scObdFunctional, 0},
+    {"obd_29bit_car", scObd29Car, 0}, {"obd_29bit_set", scObd29Set, 0},
+    {"obd_11bit_no_29", scObd11NoTry29, 0}, {"other_make_ssm_refused", scOtherMakeSsmRefused, 0},
+    {"no_vin_ssm_silent", scNoVinSsmSilent, 0}, {"subaru_ssm_keeps_trying", scSubaruSsmKeepsTrying, 0},
+    {"bitrate_find_250", scBitrateFind250, 0}, {"bitrate_remembered", scBitrateRemembered, 0},
+    {"bitrate_moved_car", scBitrateMovedCar, 0}, {"bitrate_old_file", scBitrateOldFile, 0},
+    {"bitrate_new_master", scBitrateNewMaster, 0},
     {"obd_drops", scObdDrops, 0}, {"config_migration", scConfigMigration, 0},
     {"config_faults", scConfigFaults, 0}, {"config_tmp_only", scConfigTmpOnly, 0},
     {"config_mount_glitch", scConfigMountGlitch, 0}, {"config_save_out_of_memory", scConfigSaveOutOfMemory, 0},
