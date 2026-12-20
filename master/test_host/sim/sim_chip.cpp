@@ -15,7 +15,10 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "sim.h"
 #include "sim_rtos.h"
@@ -134,8 +137,201 @@ static void command(std::string c) {
     answer(pre + "?\r\r>", 5);
 }
 
-extern "C" bool chipSerialStart(int, int, uint32_t baud) { chip.wired = true; chip.masterBaud = baud; return true; }
+/* ── a K-line transceiver instead (chip.kline): the line, and the computer ── *
+ *
+ * The master drives the protocol itself (ObdChip.cpp). Every byte it sends
+ * comes back from the transceiver (with chip.present: the transceiver wired);
+ * the computer answers only at 10400 baud. Its wake-ups are read off the TX
+ * pin's levels (chipTxDrive) on the virtual clock: 25 ms low after 300 ms
+ * idle is KWP's fast init, a falling edge then eight 200 ms bits the address
+ * at 5 baud. Its answers: 0x55 and the keywords (ISO 08 08, KWP E9 8F) 60 ms
+ * after the stop bit, the inverted address 30 ms after the tester's inverted
+ * keyword; a request's answers 30 ms after it (P2), one message after another;
+ * no request for 5 s ends the session (P3). */
+namespace {
+struct KlByte { uint8_t b; uint64_t at; };
+std::deque<KlByte> s_klRx;                        // what the master's UART receives, each from its time
+std::vector<std::pair<uint64_t, int>> s_klEdges;  // the TX pin as a GPIO: (time, level)
+std::vector<uint8_t> s_klReq;                     // the request coming in
+uint64_t s_klFastEnd = 0;                         // a fast-init pulse ended here (0: none)
+bool     s_klAwaitInv = false;                    // waiting for the inverted keyword...
+uint8_t  s_klInv = 0;                             // ...this one
+uint64_t s_klLastUs = 0;                          // the computer's last byte or request (P3)
+constexpr uint64_t KL_BYTE_US = 962;              // ten bits at 10400 baud
+
+void klPut(const std::vector<uint8_t> &b, uint64_t at) {
+    for (uint8_t x : b) { s_klRx.push_back({x, at}); at += KL_BYTE_US; }
+    s_klLastUs = at;
+}
+std::vector<uint8_t> klFrame(const std::vector<uint8_t> &data) {
+    std::vector<uint8_t> f;
+    if (chip.klSession == 3) f = {0x48, 0x6B, 0x10};
+    else f = {(uint8_t)(0x80 | data.size()), 0xF1, 0x10};
+    f.insert(f.end(), data.begin(), data.end());
+    uint8_t s = 0;
+    for (uint8_t x : f) s = (uint8_t)(s + x);
+    f.push_back(s);
+    return f;
+}
+int levelAt(uint64_t t) {                         // the TX pin's level at @p t (1 before any edge)
+    int lv = 1;
+    for (const auto &e : s_klEdges) { if (e.first > t) break; lv = e.second; }
+    return lv;
+}
+/** The UART back on the pin: what the levels before it were. */
+void klReadEdges() {
+    for (size_t i = 1; i + 1 < s_klEdges.size(); i++) {
+        const auto &prev = s_klEdges[i - 1], &fall = s_klEdges[i];
+        if (prev.second != 1 || fall.second != 0 || fall.first - prev.first < 290000) continue;
+        const auto &next = s_klEdges[i + 1];
+        const uint64_t low = next.first - fall.first;
+        if (next.second == 1 && low >= 22000 && low <= 28000 && i + 2 == s_klEdges.size()) {
+            chip.klFastInits++;
+            s_klFastEnd = next.first;                 // StartCommunication is due 25 ms on
+            break;
+        }
+        const uint64_t t0 = fall.first, stop = s_klEdges.back().first;
+        if (s_klEdges.back().second == 1 && stop >= t0 + 1750000 && stop <= t0 + 1850000) {
+            unsigned addr = 0;
+            for (int b = 0; b < 8; b++) addr |= (unsigned)levelAt(t0 + 300000 + 200000ull * b) << b;
+            chip.klSlowInits++;
+            chip.kl5BaudAddr = (int)addr;
+            if (addr == 0x33 && chip.carOn && (chip.carProto == 3 || chip.carProto == 4) && chip.masterBaud == 10400) {
+                const uint8_t kb1 = chip.carProto == 3 ? 0x08 : 0xE9, kb2 = chip.carProto == 3 ? 0x08 : 0x8F;
+                const uint64_t at = stop + 200000 + 60000;        // W1 after the stop bit's end
+                s_klRx.push_back({0x55, at});
+                s_klRx.push_back({kb1, at + 6000});
+                s_klRx.push_back({kb2, at + 12000});
+                s_klLastUs = at + 12000;
+                s_klAwaitInv = true;
+                s_klInv = (uint8_t)~kb2;
+            }
+            break;
+        }
+    }
+    s_klEdges.clear();
+}
+/** One request the computer has taken whole: its answers. */
+void klAnswer(const std::vector<uint8_t> &d, uint64_t now) {
+    chip.klRequests++;
+    std::vector<std::vector<uint8_t>> msgs;
+    if (d.size() >= 2 && d[0] == 0x01) {
+        uint8_t v[8];
+        const int n = sim::ecmPidAnswer(d[1], v);
+        if (n >= 0) {
+            std::vector<uint8_t> m = {0x41, d[1]};
+            m.insert(m.end(), v, v + n);
+            msgs.push_back(m);
+        }
+    } else if (d.size() >= 2 && d[0] == 0x09 && d[1] == 0x02) {
+        std::string vin = sim::ecu.vin;
+        while (vin.size() < 20) vin = std::string(1, '\0') + vin;
+        for (int k = 0; k < 5; k++) {
+            std::vector<uint8_t> m = {0x49, 0x02, (uint8_t)(k + 1)};
+            for (int j = 0; j < 4; j++) m.push_back((uint8_t)vin[k * 4 + j]);
+            msgs.push_back(m);
+        }
+    } else if (d.size() == 1 && d[0] == 0x03) {
+        const auto &codes = sim::ecu.ecmStored;
+        for (size_t i = 0; i == 0 || i < codes.size(); i += 3) {
+            std::vector<uint8_t> m = {0x43};
+            for (size_t k = i; k < i + 3; k++) {
+                const uint16_t c = k < codes.size() ? codes[k] : 0;
+                m.push_back((uint8_t)(c >> 8));
+                m.push_back((uint8_t)c);
+            }
+            msgs.push_back(m);
+        }
+    }
+    uint64_t at = now + 30000;                        // P2
+    for (const auto &m : msgs) {
+        const auto f = klFrame(m);
+        klPut(f, at);
+        at += f.size() * KL_BYTE_US + 30000;
+    }
+    if (msgs.empty()) s_klLastUs = now;
+}
+void klWrite(const uint8_t *data, size_t len) {
+    const uint64_t now = simrtos::nowUs();
+    for (size_t i = 0; i < len; i++) {
+        if (chip.present) s_klRx.push_back({data[i], now + KL_BYTE_US});   // the echo
+        if (!chip.carOn || chip.masterBaud != 10400) continue;              // the computer hears nothing
+        const uint8_t b = data[i];
+        if (s_klAwaitInv) {                           // the 5-baud init's last step
+            s_klAwaitInv = false;
+            if (b == s_klInv) {
+                s_klRx.push_back({(uint8_t)~0x33, now + 30000});
+                chip.klSession = chip.carProto;
+                s_klLastUs = now + 30000;
+            }
+            continue;
+        }
+        if (chip.klSession && now > s_klLastUs + 5000000) {   // P3: the session ended (the stamp may lie ahead)
+            chip.klSession = 0;
+            chip.klSessionDrops++;
+        }
+        s_klReq.push_back(b);
+        if (!chip.klSession) {
+            static const uint8_t START[] = {0xC1, 0x33, 0xF1, 0x81, 0x66};
+            const bool fast = s_klFastEnd && now - s_klFastEnd < 200000;
+            if (!fast || s_klReq.size() > 5 || s_klReq.back() != START[s_klReq.size() - 1]) { s_klReq.clear(); continue; }
+            if (s_klReq.size() < 5) continue;
+            s_klReq.clear();
+            s_klFastEnd = 0;
+            if (chip.carProto != 5) continue;
+            chip.klSession = 5;
+            const std::vector<uint8_t> ok = {0x83, 0xF1, 0x10, 0xC1, 0xE9, 0x8F};
+            std::vector<uint8_t> f = ok;
+            uint8_t s = 0;
+            for (uint8_t x : f) s = (uint8_t)(s + x);
+            f.push_back(s);
+            klPut(f, now + 30000);
+            continue;
+        }
+        // A request, whole: ISO 9141-2 at its checksum, KWP at its length.
+        const size_t n = s_klReq.size();
+        size_t want = 0;
+        if (chip.klSession == 3) {
+            if (s_klReq[0] != 0x68) { s_klReq.clear(); continue; }
+            uint8_t s = 0;
+            for (size_t k = 0; k + 1 < n; k++) s = (uint8_t)(s + s_klReq[k]);
+            if (n >= 5 && s == s_klReq.back()) want = n;
+        } else {
+            if ((s_klReq[0] & 0xC0) != 0xC0) { s_klReq.clear(); continue; }
+            want = 3 + (s_klReq[0] & 0x3F) + 1;
+        }
+        if (!want || n < want) continue;
+        if (now < s_klLastUs + 55000) chip.klBadTiming++;   // within P3 of its last answer, or over it
+        s_klLastUs = now;
+        const std::vector<uint8_t> dataPart(s_klReq.begin() + 3, s_klReq.end() - 1);
+        s_klReq.clear();
+        klAnswer(dataPart, now);
+    }
+}
+size_t klRead(uint8_t *data, size_t max, uint32_t waitMs) {
+    const uint64_t until = simrtos::nowUs() + (uint64_t)waitMs * 1000;
+    for (;;) {
+        size_t n = 0;
+        while (n < max && !s_klRx.empty() && s_klRx.front().at <= simrtos::nowUs()) {
+            data[n++] = s_klRx.front().b;
+            s_klRx.pop_front();
+        }
+        if (n || simrtos::nowUs() >= until) return n;
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
+}
+}  // namespace
+
+extern "C" void chipTxDrive(int, int level) { s_klEdges.push_back({simrtos::nowUs(), level ? 1 : 0}); }
+
+extern "C" bool chipSerialStart(int, int, uint32_t baud) {
+    chip.wired = true;
+    chip.masterBaud = baud;
+    if (chip.kline && !s_klEdges.empty()) klReadEdges();
+    return true;
+}
 extern "C" void chipSerialWrite(const uint8_t *data, size_t len) {
+    if (chip.kline) { klWrite(data, len); return; }
     if (!chip.present || chip.masterBaud != chip.baud) return;   // nobody there, or garbage
     for (size_t i = 0; i < len; i++) {
         const char ch = (char)data[i];
@@ -144,6 +340,7 @@ extern "C" void chipSerialWrite(const uint8_t *data, size_t len) {
     }
 }
 extern "C" size_t chipSerialRead(uint8_t *data, size_t max, uint32_t waitMs) {
+    if (chip.kline) return klRead(data, max, waitMs);
     const uint64_t until = simrtos::nowUs() + (uint64_t)waitMs * 1000;
     while (s_out.empty() || simrtos::nowUs() < s_readyAt) {
         if (simrtos::nowUs() >= until) return 0;

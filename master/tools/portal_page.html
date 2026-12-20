@@ -1135,7 +1135,7 @@ async function save(andReboot){
 
 /* ───────────── settings: every one in one place ───────────── */
 /*<settings>*/
-const REBOOT_KEYS=['chip_on','chip_rx','chip_tx','chip_baud','bitrate_kbps','wifi_channel','ap_ssid','ap_pass','portal_on','can_sp875','can_timing','bb_on','elm_on','elm_name','elm_link','elm_rx','elm_tx','elm_key','elm_state','elm_baud','can_xcvr','can_slnt','can_tx','can_rx'];
+const REBOOT_KEYS=['chip_on','chip_kind','chip_rx','chip_tx','chip_baud','bitrate_kbps','wifi_channel','ap_ssid','ap_pass','portal_on','can_sp875','can_timing','bb_on','elm_on','elm_name','elm_link','elm_rx','elm_tx','elm_key','elm_state','elm_baud','can_xcvr','can_slnt','can_tx','can_rx'];
 const SET_MAIN=[
  ['Requests and learning',[
   ['diag_mode','What the master may ask','sel',[[0,'Auto: listen → OBD-II → SSM2'],[1,'SSM2 requests only'],[2,'OBD-II requests only'],[3,'Both, no preference'],[4,'Listen only - nothing is transmitted']],
@@ -1178,7 +1178,8 @@ const SET_ADV=[
   ['vbat_div','Supply divider ratio','num',[1,20],'the supply over the voltage at the pin: 5.7 for 47k over 10k · compare the Home tab with a meter to trim it'],
   ['vbat_run_v','Engine running at','num',[11.5,15],'V · at or above it (2 s) the alternator is charging: the engine runs'],
   ['chip_on','A car without CAN: ELM327-type chip on UART2','bool',0,'for the K-line (ISO 9141-2, KWP2000 - OBD pin 7) and J1850 (pins 2 and 10): most cars before 2008 · an ELM327 or STN chip wired to the OBD port, its serial line to the GPIOs below · reads the car only while Ask an OBD port that says nothing says it is on, and only when no CAN is heard · reboot'],
-  ['chip_rx','Chip TX to GPIO','num',[1,48],"the master's receive pin, to the chip's TX · free GPIOs: 1, 2, 7-18, 21, 38-42, 47, 48"],
+  ['chip_kind','On UART2','sel',[[0,'An ELM327-type chip (the K-line and J1850)'],[1,'A K-line transceiver - L9637D (the master speaks the K-line)']],'a transceiver costs less than a chip and needs no setting of its own: the master does ISO 9141-2 and KWP2000 itself, at 10400 baud (Chip baud rate unused) · J1850 needs the chip · reboot'],
+  ['chip_rx','Chip TX to GPIO','num',[1,48],"the master's receive pin, to the chip's TX (a transceiver's RX) · free GPIOs: 1, 2, 7-18, 21, 38-42, 47, 48"],
   ['chip_tx','Chip RX to GPIO','num',[1,48],"the master's transmit pin, to the chip's RX"],
   ['chip_baud','Chip baud rate','sel',[[9600,'9600 (STN1110)'],[38400,'38400 (ELM327)'],[115200,'115200'],[19200,'19200'],[57600,'57600']]],
   ['chip_proto','Chip protocol','sel',[[0,'Find it: the K-line, then J1850'],[3,'3 ISO 9141-2'],[4,'4 ISO 14230-4 KWP (5-baud init)'],[5,'5 ISO 14230-4 KWP (fast init)'],[1,'1 J1850 PWM (Ford)'],[2,'2 J1850 VPW (GM)']],'never a CAN protocol: the master reads CAN cars itself'],

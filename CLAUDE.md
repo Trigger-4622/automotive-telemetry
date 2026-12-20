@@ -12,11 +12,18 @@ PlatformIO projects:
 - `screens/screen1-round/` - ESP32-C3, 1.28" round GC9A01 + CST816S touch, LovyanGFX
 - `screens/screen2-cluster/` - Guition JC4827W543 (ESP32-S3, 4 MB flash, 8 MB PSRAM), 4.3" 480x272 NV3041A QSPI + GT911, Arduino_GFX
 
+and two reference listener boards (`nodes/README.md`, any ESP32; not in the
+owner's car): `nodes/home-station/` (the car to Home Assistant over MQTT)
+and `nodes/relay-controller/` (relays and PWM outputs from the car's
+values), sharing `nodes/lib/TelemetryListener/`.
+
 ## Commands
 
 ```bash
-python scripts/test_all.py                    # everything: sync checks + the three harnesses
-python scripts/test_all.py sync master        # or any of: sync master master-psram screen1 screen2
+python scripts/test_all.py                    # everything: sync checks + the harnesses
+python scripts/test_all.py sync master        # or any of: sync master master-psram screen1 screen2 nodes
+python nodes/test_host/run.py                 # the listener nodes' logic (listener, relay rules, Home Assistant)
+python3 -m platformio run -d nodes/home-station   # a listener node's firmware (also nodes/relay-controller)
 python scripts/check_sync.py                  # just the copies-and-generated-files rules below
 python master/test_host/run.py [scenario] [-v]                 # master in a simulated car (device_config: every fixture)
 python master/test_host/run.py --psram                         # ...every scenario on a module with 8 MB of PSRAM
@@ -37,6 +44,7 @@ python master/tools/build_portal.py           # after editing master/tools/porta
 python master/tools/known_catalogue.py        # after adding metric IDs to MasterPacket.h
 python master/tools/canrec.py canrec.bin [--events]   # a raw bus recording or a black box (portal Bus tab) -> candump log
 python master/tools/drive_stats.py settings.json drive.log   # what the screens' rules would see in a recorded drive
+python master/tools/dbc_to_config.py car.dbc [--base settings.json]   # a car's DBC (opendbc) -> the master's signals
 python scripts/make_layouts.py                # the shipped screen layouts (screens/*/layouts/ and vehicles/generic/layouts/), from one script
 ```
 
@@ -73,9 +81,12 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   His car is the `subaru/legacy-bm-2010` fork, the master's default build
   (`master-bridge`, and every build that names no fork). Before pushing
   anything on `general`: `python scripts/owner_car_unchanged.py` (and
-  `--psram`) must report every scenario of `main` the same - every CAN frame
-  and ESP-NOW packet his master sends, at the same moment (CI runs it on the
-  `general` pull request). A difference is a change to his car: find it
+  `--psram`) must report every scenario of `main` that runs as his car the
+  same - every CAN frame and ESP-NOW packet his master sends, at the same
+  moment (CI runs it on the `general` pull request). A scenario run as
+  another fork (`vehicleSelect`; the trace's `fork=`) drives another car: it
+  is listed, its differences are what work for other cars is meant to make,
+  and it does not count. A difference in his is a change to his car: find it
   (`--show <scenario>`) and put it behind a fork, never accept it.
 - **Never disable or reduce what the master does on the active bus.** New
   safety behaviour must add to it (the bus guard, the power-on settle wait,
@@ -105,9 +116,11 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
 ## Things that must stay in sync (`scripts/check_sync.py` enforces them)
 
 - `include/MasterPacket.h` and `include/DtcText.h` (trouble-code names)
-  byte-identical in master and both screens. Metric store sizes move together
+  byte-identical in master and both screens - and in the listener nodes
+  (`nodes/lib/TelemetryListener/MasterPacket.h`,
+  `nodes/home-station/include/DtcText.h`). Metric store sizes move together
   on all three nodes. DtcText.h's table is `static`: one source file per
-  project includes it (DiagCodes.cpp, Telltales.cpp).
+  project includes it (DiagCodes.cpp, Telltales.cpp, HomePublish.cpp).
 - Shared by the two screens, change both: `include/Palette.h`,
   `include/TelltaleIcons.h`, `src/ui/Telltales.*`, `src/ui/PerfTimer.*`,
   `src/ui/DriveViews.*`, `src/ui/AutoScreen.*`, `tools/embed_studio.py`, `tools/make_icons.py`,
@@ -316,7 +329,20 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   pass, so a full table still sheds every failed field: with room to spare it
   killed fields whose own value had not moved yet (after Forget, engine
   speed's 0x231 for not following the throttle; `portal_actions`,
-  `clock_wrap`).
+  `clock_wrap`). The generic and the Subaru fork add three rules from the
+  Forester's and the Imprezas' replays (`VehicleProfile::learnRefined`;
+  `refineField`, `preferCarSpeed`; off for the owner's car, which learns as
+  it always has): a match whose top cannot reach the value's ceiling (engine
+  speed 10,000 rpm, speed 300 km/h) takes the more significant bits next to
+  it that have never moved and read 0 - the Forester's 14-bit engine speed
+  was learned as its 12 lowest bits below 4,096 rpm (`learn_full_width`); a
+  speed found in a frame with two more fields that fit it at its scale (a
+  wheel-speed frame) goes to a field that fits about as well alone in its
+  frame, the car's own figure (`learn_car_speed`); and speed and engine
+  speed read 0 when their field does, an offset within 5 % of their movement
+  being the ECU's whole km/h (-0.5 km/h fitted against a cut-down figure).
+  The simulator's other car (`sim::otherCar`: 0x140, 0x0D1, 0x0D4) shows all
+  three; with the flag off it learns the 12 bits and a wheel.
 - **A signal's "not known" values, a value the learner leaves alone**
   (`signal_na`, `learn_flag_off`, `ssm_switch_removed`): a signal's `"na"` (a
   raw value, or a list of two) is what its sender sends for "not known" - the
@@ -573,8 +599,9 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   default, `subaru`, `generic`; a build that names none is the owner's). A
   fork is a row of `PROFILES` in Vehicle.cpp - its parent, a new master's
   `bitrate_kbps` and `obd_id_bits`, whether it is a Subaru (SSM2 in Auto
-  without a VIN, never given up on) and whether it knows the BM Legacy's body
-  computers (DiagCodes' `BASE_ECUS`) - and a directory under `vehicles/`
+  without a VIN, never given up on), whether it knows the BM Legacy's body
+  computers (DiagCodes' `BASE_ECUS`) and whether its learner uses the rules
+  from other cars' traffic (`learnRefined`) - and a directory under `vehicles/`
   with what its car needs besides the firmware (layouts, presets, notes).
   `check_sync.py` holds the three together, and that `pio run` builds the
   owner's car only (`default_envs`: with several environments and none,
@@ -635,8 +662,22 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   J1850, pins 2 and 10 - most cars before 2008) goes through a chip (below).
   The learner, the teach, the computers' scan, the codes and the odometer
   (SSM2's, else PID A6) need nothing car-specific.
+  - *A car's DBC* (`master/tools/dbc_to_config.py`; `dbc_tool`,
+    `dbc_preset`): opendbc and others publish CAN maps of hundreds of cars.
+    The tool maps a DBC's signals to the master's values by name (and by
+    message, "Wheel_Speeds.FL"), converts units (mph, m/s, Fahrenheit, m/s2,
+    radians, miles), turns a "latched" belt round, gives a lever with P R N D
+    texts its table of letters, leaves out multiplexed and wider than 32 bits,
+    and writes `{"signals": [...]}` - or, with `--base`, the owner's own
+    settings file with them merged in, his learned signals kept (a file of
+    signals alone replaces the whole list through the portal's Upload). Engine
+    speed, speed and coolant go in as candidates (mode 2) the verifier checks
+    against the ECU; `--trust` publishes them at once. Bit numbering is the
+    master's and DBC's alike; `dbc_preset` loads the tool's output for the
+    simulator's own frames (`test_host/dbc/sim_car.dbc`) and reads them off
+    the bus.
 - **A car without CAN: an ELM327-type chip** (`master/src/ObdChip.*`;
-  `chip_on`, `chip_rx` 16, `chip_tx` 15, `chip_baud` 38400, `chip_proto` 0;
+  `chip_on`, `chip_kind` 0, `chip_rx` 16, `chip_tx` 15, `chip_baud` 38400, `chip_proto` 0;
   Settings > Advanced > Requests; `/api/live` `chip`; `chip_*` scenarios):
   an ELM327 or STN chip wired to the OBD port speaks the K-line or J1850, the
   master asks it over UART2 in its AT language - ATZ, ATE0 ATL0 ATS0 ATH0
@@ -658,6 +699,26 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   CAN car's own PIDs (`sim::ecmPidAnswer`). Not tried on a car or a chip:
   clones' AT dialects, the K-line's real pace. An ELM327 board's UART is
   usually 5 V: a level shifter to the ESP32 (3.3 V only).
+  **Or no chip** (`chip_kind` 1, a reboot setting; `kline_*` scenarios): a
+  K-line transceiver (L9637D, MC33660) on the same pins and OBD pin 7, the
+  master speaking ISO 9141-2 and ISO 14230-4 KWP2000 at 10400 baud itself -
+  fast init (25 ms low after 300 ms idle, StartCommunication C1 33 F1 81 66),
+  else the address 0x33 at 5 baud from the TX pin as a GPIO (`chipTxDrive`:
+  the UART let go of it; the keywords 08 08 / 94 94 say ISO, xx 8F KWP; the
+  tester's inverted second keyword, the computer's inverted address); every
+  byte's echo checked (none: no transceiver, said); requests 5 ms a byte
+  (P4), 55 ms after the line went quiet (P3), a keep-alive within 4 s; each
+  computer's answer (48 6B / 80+n F1, checksummed) written as the ELM chip
+  writes it, so the readers above take both alike. J1850 needs the chip.
+  The sim's computer (`sim::chip.kline`) reads the wake-ups off the TX pin's
+  levels on the virtual clock and counts requests inside P3
+  (`klBadTiming`, 0) and lapsed sessions. Both kinds now pick the row most
+  overdue for its own period (as the CAN poller does) and keep each reading
+  in the broadcast for 4 s (`HOLD_MS`, `masterObdHold`: not counted as an
+  answer) - a slow line asks some 30 values at 5-10 a second, and
+  metric_ttl_ms (1 s) dropped them between readings. Not tried on a car:
+  real K-line timing, a transceiver's echo, SSM2 over the K-line (4800 baud,
+  not implemented: it needs the SSM2 code split from its CAN transport).
 - **A quiet OBD port** (`obd_wake`, `vbat_pin`, `vbat_div`, `vbat_run_v`;
   Settings > Advanced > Requests; `/api/live` `vbat` {v, running, quiet,
   wake}; `gateway_*`, `quiet_port_rules`): a car with a gateway (many newer
@@ -1483,13 +1544,13 @@ when it does not (`lamp_hazard_switch`).
   live page's JSON document (estimated at 20-30 KB for a moment, every second
   the portal is open - not measured).
 - Learner, found by replaying a real 2017 Forester's traffic in QEMU
-  (2026-11-17, `master/test_qemu/README.md`), not fixed: engine speed learned
-  as 12 bits of a 14-bit field because the drive stayed under 4,096 rpm (the
-  two fields read the same until then; above it the 12-bit one wraps, and only
-  the re-check would catch it); road speed taken from one wheel. (The field
-  table filling within seconds, which kept late-moving fields out for good, is
-  fixed: `learn_late_field` above.) This car's engine
-  speed is 16 bits wide and is not affected.
+  (2026-11-17, `master/test_qemu/README.md`): engine speed learned as 12 bits
+  of a 14-bit field because the drive stayed under 4,096 rpm, and road speed
+  taken from one wheel. Fixed (2026-12-20) for the generic and the Subaru
+  fork (`learnRefined` above: `learn_full_width`, `learn_car_speed`); the
+  owner's car learns as before - its engine speed is 16 bits wide and was
+  never affected. (The field table filling within seconds is fixed for every
+  fork: `learn_late_field`.) Not run on the Forester's replay again: QEMU.
 - Codes, oil change, G-meter, drive log and timers (above): harness only. On
   the car: whether the TCM answers 0x7E1 (or only 0x7DF) and lists P1718 under
   service 03 at all; that the SSM2 odometer matches the cluster; which frame

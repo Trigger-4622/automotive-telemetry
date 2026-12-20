@@ -1,0 +1,38 @@
+VERSION ""
+
+NS_ :
+
+BS_:
+
+BU_: XXX
+
+BO_ 2565869568 BMS_EXT: 8 XXX
+ SG_ BATTERY_VOLTAGE : 0|16@1+ (0.01,0) [0|655.35] "V" XXX
+
+BO_ 400 SPEEDS: 8 XXX
+ SG_ VEHICLE_SPEED : 7|16@0+ (0.01,0) [0|655.35] "mph" XXX
+ SG_ WEIRD : 16|8@1+ (1,0) [0|255] "" XXX
+ SG_ OUTSIDE_TEMP : 24|8@1+ (1,-40) [-40|215] "F" XXX
+ SG_ SEATBELT_DRIVER_LATCHED : 40|1@1+ (1,0) [0|1] "" XXX
+ SG_ HUGE : 0|40@1+ (1,0) [0|1] "" XXX
+
+BO_ 212 Wheel_Speeds: 8 XXX
+ SG_ FL : 0|16@1+ (0.05625,0) [0|3686.34] "kph" XXX
+ SG_ FR : 16|16@1+ (0.05625,0) [0|3686.34] "kph" XXX
+ SG_ RL : 32|16@1+ (0.05625,0) [0|3686.34] "kph" XXX
+ SG_ RR : 48|16@1+ (0.05625,0) [0|3686.34] "kph" XXX
+
+BO_ 956 GEAR_PACKET: 8 XXX
+ SG_ GEAR : 13|6@0+ (1,0) [0|63] "" XXX
+
+BO_ 513 ENGINE_A: 8 XXX
+ SG_ ENGINE_RPM : 16|16@1+ (0.25,0) [0|16383] "rpm" XXX
+ SG_ STEER_ANGLE : 32|16@1- (0.0174533,0) [-57|57] "rad" XXX
+
+BO_ 514 ENGINE_B: 8 XXX
+ SG_ RPM : 16|16@1+ (1,0) [0|65535] "rpm" XXX
+ SG_ MUX M : 0|2@1+ (1,0) [0|3] "" XXX
+ SG_ MUXED_THING m0 : 8|8@1+ (1,0) [0|255] "" XXX
+ SG_ FOO_BAR : 40|8@1+ (1,0) [0|255] "" XXX
+
+VAL_ 956 GEAR 32 "P" 16 "R" 8 "N" 0 "D" 1 "S" ;

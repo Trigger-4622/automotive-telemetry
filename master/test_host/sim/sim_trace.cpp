@@ -6,14 +6,17 @@
  * for other cars is shown to leave the owner's car exactly as it was.
  *
  * Written only when SIM_TRACE names a file: one line per scenario,
- *   <scenario> fails=<n> can=<count>:<hash> radio=<count>:<hash>
+ *   <scenario> fails=<n> can=<count>:<hash> radio=<count>:<hash> fork=<key>
  * and with SIM_TRACE_FULL set, every frame and packet as text after it (for
- * finding the first difference). The hash is FNV-1a 64 over the bytes.
+ * finding the first difference). The hash is FNV-1a 64 over the bytes. The
+ * fork is the car type the scenario ran as (vehicleSelect): one that is not
+ * the owner's drives another car, and the script does not count it as his.
  *
  * This file is copied as it is into the reference build by the script, with
  * two one-line hooks (esp_now_send, the end of mainTask): keep it free of
  * anything the reference's harness may not have - it reads only
- * sim::transmitted, which every version of the harness keeps.
+ * sim::transmitted, which every version of the harness keeps, and the fork
+ * where the reference has forks at all.
  */
 #include <cstdint>
 #include <cstdio>
@@ -23,6 +26,14 @@
 
 #include "sim.h"
 #include "sim_rtos.h"
+
+#if __has_include("Vehicle.h")
+#include "Vehicle.h"
+static const char *traceFork() { return vehicle().key; }
+#else
+/* A reference from before the forks: every scenario drove the owner's car. */
+static const char *traceFork() { return "subaru/legacy-bm-2010"; }
+#endif
 
 namespace {
 struct Fnv {
@@ -70,9 +81,9 @@ void simTraceWrite(const char *scenario, int fails) {
     }
     FILE *f = std::fopen(path, "a");
     if (!f) return;
-    std::fprintf(f, "%s fails=%d can=%zu:%016llx radio=%llu:%016llx\n", scenario, fails,
+    std::fprintf(f, "%s fails=%d can=%zu:%016llx radio=%llu:%016llx fork=%s\n", scenario, fails,
                  sim::transmitted.size(), (unsigned long long)can.h,
-                 (unsigned long long)s_radioN, (unsigned long long)s_radio.h);
+                 (unsigned long long)s_radioN, (unsigned long long)s_radio.h, traceFork());
     if (fullWanted()) {
         for (const auto &r : sim::transmitted) {
             std::fprintf(f, "T %llu %s%X %u", (unsigned long long)r.tUs, r.msg.extd ? "x" : "",

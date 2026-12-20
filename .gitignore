@@ -7,6 +7,9 @@
 **/test_host/build/
 **/test_host/shots/
 
+# A listener node's own settings (Wi-Fi and MQTT passwords): never committed
+nodes/*/src/config_local.h
+
 # Raw flash dumps read off a device: images of one board, not source
 master/backups/
 

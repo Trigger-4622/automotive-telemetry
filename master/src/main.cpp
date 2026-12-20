@@ -2208,6 +2208,11 @@ static bool decodeObdPidData(uint8_t pid, const uint8_t *d, uint8_t avail) {
 /** One Mode 01 answer read another way (ObdChip.cpp: a car without CAN),
  *  decoded and published exactly as a CAN answer is. */
 bool masterObdDecode(uint8_t pid, const uint8_t *d, uint8_t n) { return decodeObdPidData(pid, d, n); }
+void masterObdHold(uint8_t pid, const uint8_t *d, uint8_t n) {
+    const uint32_t answers = s_obdResponses;            // a reading again, not a new answer: the
+    decodeObdPidData(pid, d, n);                        // rate the portal shows counts only those
+    s_obdResponses = answers;                           // (the CAN poller stands down meanwhile)
+}
 
 /** @brief How one request went. */
 enum AskResult : uint8_t {

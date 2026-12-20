@@ -8,7 +8,7 @@ The master node knows about CAN IDs, OBD-II PIDs, and Subaru SSM2 addresses. Dis
 flowchart LR
     subgraph Car["OBD-II port"]
         CAN["HS-CAN, 500 / 250 / 125 / 1000 kbps<br/>Broadcast + ISO-TP<br/>OBD-II 11/29-bit / SSM2 / UDS / KWP"]
-        KLINE["K-line / J1850 (opt-in)<br/>ELM327-type chip · UART2"]
+        KLINE["K-line / J1850 (opt-in)<br/>ELM327-type chip or K-line transceiver · UART2"]
     end
 
     subgraph Master["Master node (ESP32-S3, 16 MB)"]
@@ -84,7 +84,7 @@ MetricEntry (7 B): uint16 metric_id · float value · uint8 flags
 | `GPIO 6` | `NIGHT_LDR` (opt.) | ADC1 divider if not using the car's light switch over CAN/SSM2. |
 | `GPIO 17 / 18` | `UART1 TX / RX` | Optional HC-05 Classic BT module (or planned Phase 3 K-Line transceiver). |
 | `GPIO 7 / 8` | `HC-05 KEY / STATE` | Optional AT setup and phone-connection detection. |
-| `GPIO 16 / 15` | `UART2 RX / TX` | Optional ELM327-type chip for K-line and J1850 cars (`chip_on`, `chip_rx`, `chip_tx`). |
+| `GPIO 16 / 15` | `UART2 RX / TX` | Optional ELM327-type chip for K-line and J1850 cars, or a K-line transceiver (L9637D) the master drives itself (`chip_on`, `chip_kind`, `chip_rx`, `chip_tx`). |
 | ADC1 GPIO (opt.) | Supply sense | OBD pin 16 through a divider (`vbat_pin`, `vbat_div`) for cars whose OBD port is silent until asked (`obd_wake`). |
 | `OBD 6 / 14` | `CANH / CANL` | Twisted stub under ~30 cm. |
 | `OBD 16 / 4, 5` | `+12 V / GND` | Permanently live pin 16 into a fused automotive 12 V to 5 V buck. |

@@ -117,6 +117,24 @@ def canrec_check(base):
     return True, "%d lines alike" % len(got)
 
 
+DBC_TOOL = os.path.join(ROOT, "tools", "dbc_to_config.py")
+DBC_DIR = os.path.join(HERE, "dbc")
+
+
+def scenario_env(name, env, base):
+    """What a scenario needs from outside the simulator, in its environment
+    (scripts/owner_car_unchanged.py asks too): dbc_preset's signals are
+    master/tools/dbc_to_config.py's output for the simulated car's own frames
+    written as a DBC (test_host/dbc/sim_car.dbc) - so the tool's bit numbering
+    is checked against the firmware's own reading of the bus."""
+    if name == "dbc_preset":
+        out = base + ".signals.json"
+        r = subprocess.run([sys.executable, DBC_TOOL, os.path.join(DBC_DIR, "sim_car.dbc"), "-o", out, "-q"],
+                           capture_output=True, text=True, timeout=120)
+        env = dict(env, DBC_SIGNALS=out if r.returncode == 0 else "")
+    return env
+
+
 def run_one(name, env, verbose, config=None):
     """Run one scenario; @p config, when given, is the DEVICE_CONFIG for it and
     part of its label."""
@@ -126,6 +144,7 @@ def run_one(name, env, verbose, config=None):
         env = dict(env, DEVICE_CONFIG=config)
         name = "%s[%s]" % (name, os.path.splitext(os.path.basename(config))[0])
     base = os.path.join(BUILD, name)
+    env = scenario_env(name, env, base)
     if name in RAWREC_SCENARIOS:
         env = dict(env, RAWREC_OUT=base)
         for f in (base + ".bin", base + "_expected.log"):
@@ -217,6 +236,89 @@ def run_canrec_unit():
     return "canrec_tool", 1 if fails else 0, "\n".join(lines), time.time() - t
 
 
+def run_dbc_unit():
+    """master/tools/dbc_to_config.py on test_host/dbc/units.dbc: every kind of
+    signal it is meant to take, convert, merge or leave out."""
+    import importlib.util
+    import json
+    import math
+    import tempfile
+    t = time.time()
+    spec = importlib.util.spec_from_file_location("dbc_mod", DBC_TOOL)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    lines = []
+    fails = 0
+
+    def chk(cond, msg, detail=""):
+        nonlocal fails
+        lines.append("  %s %s%s" % ("ok  " if cond else "FAIL", msg, "   " + str(detail) if detail else ""))
+        if not cond:
+            fails += 1
+
+    ids = mod.metric_ids()
+    units = os.path.join(DBC_DIR, "units.dbc")
+    with open(units) as f:
+        sigs, vals = mod.parse_dbc(f.read())
+    out, report, left = mod.convert(sigs, vals, ids, {"SPEEDS.WEIRD": "FUEL_LEVEL"}, custom=True)
+    by = {s["name"]: s for s in out}
+    bym = {s["metric"]: s for s in out}
+    g = lambda n: by.get(n, {})
+    bv = g("BATTERY_VOLTAGE")
+    chk(bv.get("ext") is True and bv.get("can_id") == 0x18F01000 and bv.get("metric") == ids["BATT_VOLTAGE"],
+        "a 29-bit identifier (bit 31 of the DBC's id) is ext", bv)
+    vs = g("VEHICLE_SPEED")
+    chk(vs.get("be") is True and vs.get("start") == 7 and abs(vs.get("scale", 0) - 0.01609344) < 1e-9,
+        "Motorola kept as it is, mph to km/h", vs)
+    chk(vs.get("mode") == 2 and vs.get("ref") == ids["SPEED"], "...speed checked against the ECU (mode 2, ref)", vs)
+    ot = g("OUTSIDE_TEMP")
+    chk(abs(ot.get("scale", 0) - 5 / 9) < 1e-6 and abs(ot.get("offset", 0) + 40) < 1e-6,
+        "Fahrenheit to Celsius (-40 F is -40 C)", ot)
+    sb = bym.get(ids["SEATBELT"], {})
+    chk(sb.get("scale") == -1 and sb.get("offset") == 1 and sb.get("name") == "SEATBELT_DRIVER",
+        "a latched belt turned round (the master's is unfastened), its name cut to 15", sb)
+    wh = [g(n).get("metric") for n in ("FL", "FR", "RL", "RR")]
+    chk(wh == [ids["WHEEL_FL"], ids["WHEEL_FR"], ids["WHEEL_RL"], ids["WHEEL_RR"]],
+        "Wheel_Speeds.FL .. RR: the four wheels, by their message", wh)
+    gr = g("GEAR")
+    chk(gr.get("metric") == ids["GEAR_LEVER"] and gr.get("map") == [[32, 80], [16, 82], [8, 78], [0, 68], [1, 83]],
+        "a gear whose texts are P R N D S is the lever, with a table of letters", gr)
+    st = g("STEER_ANGLE")
+    chk(st.get("signed") is True and abs(st.get("scale", 0) - 0.0174533 * 180 / math.pi) < 1e-6,
+        "radians to degrees, signed", st)
+    chk(g("WEIRD").get("metric") == ids["FUEL_LEVEL"], "--map by message and signal", g("WEIRD"))
+    chk(g("FOO_BAR").get("metric") == ids["CUSTOM_1"], "--custom: what is left on Custom 1", g("FOO_BAR"))
+    chk(g("ENGINE_RPM").get("mode") == 2 and g("BATTERY_VOLTAGE").get("mode") == 1,
+        "engine speed checked, the rest published")
+    chk(any("HUGE" in l and "32" in l for l in left), "a 40-bit field left out")
+    chk(any("ENGINE_B.RPM" in l and "taken" in l for l in left), "a second engine speed left out: each value once")
+    chk(sum("multiplexed" in l for l in left) == 2, "multiplexed signals left out", left)
+    base = {"cfg_ver": 30, "signals": [
+        {"can_id": 0x231, "start": 16, "len": 16, "metric": ids["RPM"], "mode": 3, "name": "learned 010C"},
+        {"can_id": 0x190, "start": 40, "len": 1, "metric": ids["DOOR_FL"], "mode": 1, "name": "door"}]}
+    merged, notes = mod.merge(base, out)
+    chk(base["signals"][0] in merged and not any(s.get("name") == "ENGINE_RPM" for s in merged),
+        "--base keeps an engine speed the master learned", notes)
+    chk(not any(s.get("metric") == ids["SEATBELT"] for s in merged) and any("door" in n for n in notes),
+        "...and leaves out a signal on bits one of its own holds", notes)
+    merged2, _ = mod.merge(base, out, replace=True)
+    chk(any(s.get("name") == "ENGINE_RPM" for s in merged2) and
+        not any(s.get("name") == "learned 010C" for s in merged2), "--replace takes the DBC's")
+    with tempfile.TemporaryDirectory() as d:
+        o = os.path.join(d, "o.json")
+        r = subprocess.run([sys.executable, DBC_TOOL, units, "-o", o, "-q"], capture_output=True, text=True)
+        try:
+            with open(o) as f:
+                doc = json.load(f)
+        except (OSError, ValueError):
+            doc = {}
+        chk(r.returncode == 0 and list(doc) == ["signals"] and len(doc["signals"]) == 11,
+            'the command line writes {"signals": [...]}: what the portal\'s Upload takes',
+            (r.stderr or "").strip() or len(doc.get("signals", [])))
+    lines.append("dbc_tool: %d/%d checks passed" % (len(lines) - fails, len(lines)))
+    return "dbc_tool", 1 if fails else 0, "\n".join(lines), time.time() - t
+
+
 def main():
     args = [a for a in sys.argv[1:] if a not in ("-v", "--psram")]
     verbose = "-v" in sys.argv
@@ -226,6 +328,11 @@ def main():
         os.environ["SIM_PSRAM_KB"] = "8192"
     if args == ["portal_teach"]:                 # just the page's tests: no build needed
         name, code, out, dt = run_portal()
+        print(f"\n=== {name} ({dt:.1f} s) ===\n{out.rstrip()}")
+        print("\n" + ("ALL SCENARIOS PASSED" if code == 0 else "FAILED: " + name))
+        sys.exit(1 if code else 0)
+    if args == ["dbc_tool"]:
+        name, code, out, dt = run_dbc_unit()
         print(f"\n=== {name} ({dt:.1f} s) ===\n{out.rstrip()}")
         print("\n" + ("ALL SCENARIOS PASSED" if code == 0 else "FAILED: " + name))
         sys.exit(1 if code else 0)
@@ -245,7 +352,8 @@ def main():
     runs = []
     portal = not args or "portal_teach" in args
     canrec_u = not args or "canrec_tool" in args
-    args = [a for a in args if a not in ("portal_teach", "canrec_tool")]
+    dbc_u = not args or "dbc_tool" in args
+    args = [a for a in args if a not in ("portal_teach", "canrec_tool", "dbc_tool")]
     for n in args or scenarios(env):               # (portal_teach alone was handled above)
         if n == "device_config" and not mine and fixtures:
             runs += [(n, f) for f in fixtures]
@@ -266,8 +374,10 @@ def main():
             print(out.rstrip())
         if code != 0:
             failed.append(name)
-    if canrec_u:
-        name, code, out, dt = run_canrec_unit()
+    for wanted, unit in ((canrec_u, run_canrec_unit), (dbc_u, run_dbc_unit)):
+        if not wanted:
+            continue
+        name, code, out, dt = unit()
         print(f"\n=== {name} ({dt:.1f} s) ===")
         if out:
             print(out.rstrip())

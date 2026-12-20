@@ -1,0 +1,36 @@
+VERSION ""
+
+NS_ :
+
+BS_:
+
+BU_: ECM TCM BODY XXX
+
+BO_ 2 STEERING: 8 XXX
+ SG_ STEER_ANGLE : 0|16@1- (0.1,0) [-3276.8|3276.7] "deg" XXX
+ SG_ COUNTER : 16|8@1+ (1,0) [0|255] "" XXX
+
+BO_ 561 ENGINE: 8 ECM
+ SG_ ENGINE_RPM : 16|16@1+ (0.25,0) [0|16383.75] "rpm" XXX
+
+BO_ 594 SPEED: 8 TCM
+ SG_ VEHICLE_SPEED : 23|16@0+ (0.05625,0) [0|300] "km/h" XXX
+
+BO_ 595 TRANSMISSION: 8 TCM
+ SG_ SHIFTER : 28|2@1+ (1,0) [0|3] "" XXX
+
+BO_ 864 ENGINE_TEMP: 8 ECM
+ SG_ COOLANT_TEMP : 24|8@1+ (1,-40) [-40|215] "C" XXX
+
+BO_ 945 BODY_STATE: 8 BODY
+ SG_ BRAKE_PRESSED : 42|1@1+ (1,0) [0|1] "" XXX
+
+BO_ 818 BODY_MUX: 8 BODY
+ SG_ PAGE M : 0|8@1+ (1,0) [0|255] "" XXX
+ SG_ PAGE_VALUE m1 : 8|8@1+ (1,0) [0|255] "" XXX
+
+BO_ 817 MYSTERY_FRAME: 8 BODY
+ SG_ MYSTERY : 0|8@1+ (2.5,0) [0|637.5] "" XXX
+
+CM_ SG_ 595 SHIFTER "The simulated gearbox's lever field (sim_bus.cpp gearboxFrame).";
+VAL_ 595 SHIFTER 3 "P" 2 "R" 1 "N" 0 "D" ;

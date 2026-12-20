@@ -14,11 +14,14 @@ and on the simulator's clock (master/test_host/sim/sim_trace.cpp).
     python scripts/owner_car_unchanged.py --show auto        # the first difference, frame by frame
 
 Why: the master in this checkout is meant to work on any car, but the owner's
-2010 Legacy B4 must behave exactly as it did. Every scenario the reference has
-drives the owner's kind of car (the simulator's Subaru, the car's own settings
-files), and the scenarios run this checkout's firmware as the owner's fork
-(VEHICLE_PROFILE's default), so each one's bus and radio traffic must match
-the reference's to the frame. A difference is a change to the owner's car.
+2010 Legacy B4 must behave exactly as it did. A scenario runs the firmware as
+the owner's fork (VEHICLE_PROFILE's default) unless it picks another one with
+vehicleSelect() - the trace says which (fork=) - and every scenario the
+reference ran as his car must match the reference's bus and radio traffic to
+the frame. A difference there is a change to the owner's car. Scenarios the
+reference ran as another fork (generic, subaru) drive other cars: they are
+listed with their differences, which work for other cars is meant to make,
+and not counted against his.
 
 The reference is checked out into a temporary git worktree (never the branch
 itself) and gets two one-line hooks and sim_trace.cpp, test-harness files
@@ -54,9 +57,9 @@ def prepare_reference(ref, where):
     if r.returncode:
         sys.exit("git worktree add %s failed: %s" % (ref, r.stderr.strip()))
     th = os.path.join(where, "master", "test_host")
-    dst = os.path.join(th, "sim", "sim_trace.cpp")
-    if not os.path.exists(dst):
-        shutil.copy(TRACE_SRC, dst)
+    # This checkout's trace writer, whatever the reference has: the same line
+    # (with the fork each scenario ran as) on both sides.
+    shutil.copy(TRACE_SRC, os.path.join(th, "sim", "sim_trace.cpp"))
     p = os.path.join(th, "sim", "sim_platform.cpp")
     with open(p) as f:
         s = f.read()
@@ -116,6 +119,8 @@ def run_traced(mod, env, name, config, out_dir, full=False):
     if os.path.exists(trace):
         os.remove(trace)
     e = dict(env, SIM_TRACE=trace, RAWREC_OUT=os.path.join(out_dir, label))
+    if hasattr(mod, "scenario_env"):        # what that tree's run.py gives a scenario (dbc_preset's file)
+        e = mod.scenario_env(name, e, os.path.join(out_dir, label))
     e.setdefault("DEVICE_CONFIG", os.path.join(mod.HERE, "fixtures", "car_config_2026-09-25.json"))
     if config:
         e["DEVICE_CONFIG"] = config
@@ -137,12 +142,21 @@ def run_traced(mod, env, name, config, out_dir, full=False):
     return label, code, head, body
 
 
+OWNER = "subaru/legacy-bm-2010"
+
+
 def summary(head):
-    """'name fails=n can=..:.. radio=..:..' -> (can, radio)."""
+    """'name fails=n can=..:.. radio=..:.. fork=..' -> (can, radio)."""
     if not head:
         return None
     parts = dict(p.split("=", 1) for p in head.split()[1:])
     return parts.get("can"), parts.get("radio")
+
+
+def fork_of(head):
+    """The car type the scenario ran as; a trace without one is the owner's."""
+    parts = dict(p.split("=", 1) for p in (head or "").split()[1:] if "=" in p)
+    return parts.get("fork", OWNER)
 
 
 def first_difference(a, b):
@@ -188,7 +202,7 @@ def main():
             for n, cfg in runs:
                 jobs.append((ex.submit(run_traced, ref_mod, ref_env, n, cfg, out_ref, full),
                              ex.submit(run_traced, here_mod, here_env, n, cfg, out_here, full)))
-            same, differ, broken = [], [], []
+            same, differ, broken, other, otherDiffer = [], [], [], [], []
             for jr, jh in jobs:
                 lr, cr, hr, br = jr.result()
                 _, ch, hh, bh = jh.result()
@@ -196,6 +210,14 @@ def main():
                 if sr is None or sh is None:
                     broken.append((lr, cr, ch))
                     print("  ??   %-44s no trace (exit %s here, %s on the reference)" % (lr, ch, cr))
+                    continue
+                fork = fork_of(hr)
+                if fork != OWNER:
+                    # Another car: listed, not counted against the owner's.
+                    other.append(lr)
+                    if sr != sh:
+                        otherDiffer.append(lr)
+                    print("  %-4s %-44s another car (%s)" % ("same" if sr == sh else "diff", lr, fork))
                     continue
                 if sr == sh:
                     same.append(lr)
@@ -214,6 +236,9 @@ def main():
         print()
         if missing:
             print("not in this checkout (left out): " + ", ".join(missing))
+        if other:
+            print("%d run as another car (not the owner's), %d of them changed%s" % (
+                len(other), len(otherDiffer), ": " + ", ".join(otherDiffer) if otherDiffer else ""))
         print("%d the same, %d different, %d without a trace" % (len(same), len(differ), len(broken)))
         if differ:
             print("different: " + ", ".join(differ))

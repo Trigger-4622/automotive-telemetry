@@ -34,7 +34,9 @@ Everything here is grouped by whether it has been run on the 2010 Subaru Legacy 
 | Any car with CAN OBD-II | Master | **Experimental** | Finds the bitrate (500/250/125/1000 kbps, listen-only until proven) and 11/29-bit OBD-II IDs; make from the VIN; SSM2 only on Subarus |
 | Car-type forks | Master + screens | **Experimental** | generic -> subaru -> the owner's Legacy, each a firmware build (`vehicles/`); the owner's car checked frame for frame against `main` |
 | Gateway cars (a quiet OBD port) | Master | **Experimental** | `obd_wake`: asked while the supply on a GPIO says the engine runs, or on a switched supply; 30 s timer wake |
-| K-line and J1850 cars | Master | **Experimental** | An ELM327-type chip on UART2 (`chip_on`): K-line then J1850 search, never CAN; PIDs, VIN, codes |
+| K-line and J1850 cars | Master | **Experimental** | An ELM327-type chip on UART2 (`chip_on`): K-line then J1850 search, never CAN; PIDs, VIN, codes. Or a K-line transceiver (`chip_kind` 1): ISO 9141-2 and KWP2000 by the master itself |
+| A car's DBC (opendbc) | Master | **Experimental** | `master/tools/dbc_to_config.py`: signals by name, units converted, levers' letter tables; merged into the master's own settings |
+| Learner rules from other cars | Master | **Experimental** | Generic and Subaru forks: a field at its full width, the car's speed over one wheel's, speed and RPM zero at rest (not the owner's car) |
 | Smart Bluetooth ELM327 bridge | Master | **Experimental** | BLE (`0xFFF0`/`0xFFE0`) and HC-05 Classic (UART1); zero-CAN-TX RAM cache; off by default |
 | PSRAM black box | Master | **Experimental** | Continuous ~10 min ring (~5.3 MB on N16R8); saves to `/bb/blackbox.rec` on MIL, new DTC, or Keep |
 | Computer discovery and reads | Master | **Experimental** | Scans `0x700`-`0x7F7` (skipping heard IDs) and 29-bit, reads `21`, `22 hh00`, and `30 xx 01` |
@@ -42,7 +44,8 @@ Everything here is grouped by whether it has been run on the 2010 Subaru Legacy 
 | Road slope and bank (`horizon`) | Master + displays | **Experimental** | `ROAD_PITCH`, `ROAD_ROLL`, `ROAD_GRADE` from VDC accelerometers + "Level here" offset |
 | Adafruit CAN Pal & CAN pin config | Master | **Experimental** | `TJA1051T/3` `SLNT` pin tracking TX pad; configurable `can_tx` / `can_rx` GPIOs |
 | Non-BM Subaru CAN profiles | Master | **Experimental** | Replayed in QEMU from 2012 Impreza and 2017 Forester candump logs |
-| Home/garage MQTT & relay sketches | `nodes/` (planned) | **Experimental** | Wire protocol works today; example sketches scheduled in Phase 4 |
+| Home station (Home Assistant) | `nodes/home-station` | **Experimental** | Fuel, battery, odometer, oil due, MIL and codes over MQTT discovery; hops between the car's channel and the home network |
+| Relay controller | `nodes/relay-controller` | **Experimental** | Relays and PWM from the car's values: hysteresis, minimum on time, pulses, fan ramps; safe state when data stops |
 
 ---
 

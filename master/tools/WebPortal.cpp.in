@@ -447,6 +447,7 @@ void WebPortal::setupRoutes() {
             obdChipGetStatus(cs);
             JsonObject ch = doc["chip"].to<JsonObject>();
             ch["state"]   = cs.state;
+            ch["kind"]    = Cfg.chipKind;
             ch["version"] = (const char *)cs.version;
             ch["proto"]   = cs.proto;
             ch["proto_name"] = obdChipProtoName(cs.proto);

@@ -32,13 +32,20 @@ Nothing about the car is built in. On the first drive the master:
   level and rate, oil temperature, the module voltage, the odometer (PID A6)
   where the car has them;
 - **learns** which of the car's own broadcast frames carry the same values
-  (Signals tab), and from then on reads them off the bus instead of asking;
+  (Signals tab), and from then on reads them off the bus instead of asking -
+  a field at its full width (a 14-bit engine speed is not taken as its 12
+  lowest bits because the drive stayed under 4,096 rpm), the car's own speed
+  over one wheel's, speed and engine speed 0 when their field is (the rules
+  from the newer Subarus' recorded drives, `learnRefined`);
 - **reads trouble codes** (services 03/07/0A) from the engine and gearbox,
   and from every other computer its scan finds ("The car's computers").
 
 Teach by doing (Signals tab) maps what OBD-II does not give - the lever, the
 doors, the indicators, the steering, the G sensors - from the car's own
-frames.
+frames. Where someone has mapped the car already (opendbc and others publish
+DBC files for hundreds of cars), `master/tools/dbc_to_config.py` turns the
+map into the master's signals - see `../README.md`, "A car whose CAN map is
+published".
 
 ## Its screens
 
@@ -95,6 +102,16 @@ inside an ELM327 dongle, or an STN1110/OBDLink board - and the master asks it
 The master waits 15 s for CAN, then finds the car's protocol (the K-line
 ones, then J1850 - never CAN), reads its PIDs at their periods, its VIN and
 its stored codes; the Bus tab says what the chip is doing.
+
+**A K-line car without the chip.** A K-line transceiver - an L9637D or
+MC33660 board, a few dollars - does the same for a K-line car (ISO 9141-2,
+KWP2000), the master doing the protocol itself (`chip_kind` 1, "On UART2: a
+K-line transceiver"): its K pin to OBD pin 7, its supply from pin 16 and
+ground from 5, its RX to GPIO 16 and TX to GPIO 15 (`chip_rx`, `chip_tx`;
+3.3 V logic, or a level shifter). The master tries KWP's fast init, then the
+5-baud init, and reads the car as through the chip; with no echo on the line
+it says the transceiver is missing or unpowered. J1850 cars still need the
+chip.
 
 ## Forks of it
 

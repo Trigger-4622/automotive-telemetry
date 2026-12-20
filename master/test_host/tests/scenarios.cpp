@@ -1122,6 +1122,148 @@ static void scChipRules() {
     check(Cfg.chipBaud == 9600 && Cfg.chipProto == 5, "a rate or protocol it cannot take: left as it was");
 }
 
+/* ── a K-line transceiver: the master speaks the K-line itself (chip_kind 1) ── */
+
+/** A K-line car with a transceiver (L9637D) where the chip would be. */
+static void kLineTransceiver(uint8_t proto) {
+    kLineCar();
+    sim::chip.kline = true;
+    sim::chip.carProto = proto;
+    sim::rpmOverride = [](double) { return 2400.0; };    // a K-line value is a moment behind: a steady one
+}
+static std::string klConfig(const char *extra = "") {
+    return fmt(R"({"cfg_ver":%d,"obd_wake":2,"chip_on":true,"chip_kind":1%s})", (int)MasterConfig::CFG_VERSION, extra);
+}
+
+/** ISO 9141-2: fast init first - no answer - then the address 0x33 at 5 baud,
+ *  the keywords 08 08, the handshake; the car's PIDs, values, VIN and code
+ *  read as through the chip, the line's timing kept, not one CAN frame. */
+static void scKlineIso9141() {
+    kLineTransceiver(3);
+    ecu.vin = "WVWZZZ1JZ3W000123";                   // a Volkswagen
+    ecu.ecmStored = {0x0420};                        // P0420
+    simfs::files["/config.json"] = klConfig();
+    boot();
+    const double reading = runUntilTrue(90, [] { return obdChipReading(); });
+    ObdChipStatus cs; obdChipGetStatus(cs);
+    check(reading > 15 && reading < 45, "reading the car through the transceiver, after 15 s without CAN",
+          fmt("at %.1f s", reading));
+    check(cs.proto == 3 && !std::strcmp(cs.version, "K-line transceiver"), "ISO 9141-2",
+          fmt("%u, '%s'", (unsigned)cs.proto, cs.version));
+    check(sim::chip.klFastInits >= 1 && sim::chip.klSlowInits >= 1 && sim::chip.kl5BaudAddr == 0x33,
+          "fast init tried first, then the address 0x33 at 5 baud, read off the line as sent",
+          fmt("%d fast, %d slow, address 0x%X", sim::chip.klFastInits, sim::chip.klSlowInits, sim::chip.kl5BaudAddr));
+    check(cs.pids > 10, "the car's PIDs read", fmt("%u", (unsigned)cs.pids));
+    if (reading < 0) return;
+    runUntil(reading + 40);
+    std::string info;
+    check(freshNear(METRIC_ID_COOLANT_TEMP, truth().coolant, 3, info), "coolant over the K-line", info);
+    check(freshNear(METRIC_ID_RPM, 2400, 50, info), "engine speed over the K-line", info);
+    check(std::string(Cfg.vin) == ecu.vin && !std::strcmp(vehicleMake(), "Volkswagen"), "the VIN in five messages: a VW",
+          Cfg.vin);
+    const sim::Shown *dtc = shown(METRIC_ID_DTC_TOTAL);
+    check(dtc && dtc->value == 1, "its stored code read", fmt("%.0f", dtc ? dtc->value : -1.0));
+    check(sim::chip.klBadTiming == 0 && sim::chip.klSessionDrops == 0,
+          "every request 55 ms or more after the line went quiet, and the session never let lapse",
+          fmt("%d early, %d dropped of %d requests", sim::chip.klBadTiming, sim::chip.klSessionDrops,
+              sim::chip.klRequests));
+    check(txCount(anyFrame, reading + 1, reading + 40) == 0, "not one CAN frame while it reads the car");
+    obdChipGetStatus(cs);
+    check(cs.answers > 60, "answers decoded", fmt("%u in 40 s", (unsigned)cs.answers));
+    sim::rpmOverride = nullptr;
+    commonChecks();
+}
+
+/** KWP2000 with fast init: StartCommunication answered at once, the requests
+ *  framed C0+n 33 F1, the answers 80+n F1 10 - no 5-baud init at all. */
+static void scKlineKwpFast() {
+    kLineTransceiver(5);
+    simfs::files["/config.json"] = klConfig();
+    boot();
+    const double reading = runUntilTrue(60, [] { return obdChipReading(); });
+    ObdChipStatus cs; obdChipGetStatus(cs);
+    check(reading > 15 && cs.proto == 5 && sim::chip.klSlowInits == 0, "KWP2000, fast init, the first thing tried",
+          fmt("protocol %u at %.1f s, %d slow inits", (unsigned)cs.proto, reading, sim::chip.klSlowInits));
+    if (reading < 0) return;
+    runUntil(reading + 30);
+    std::string info;
+    check(freshNear(METRIC_ID_RPM, 2400, 50, info), "engine speed over KWP2000", info);
+    check(freshNear(METRIC_ID_COOLANT_TEMP, truth().coolant, 3, info), "...coolant", info);
+    check(sim::chip.klBadTiming == 0 && sim::chip.klSessionDrops == 0, "the line's timing kept",
+          fmt("%d early, %d dropped", sim::chip.klBadTiming, sim::chip.klSessionDrops));
+    sim::rpmOverride = nullptr;
+    commonChecks();
+}
+
+/** KWP2000 after a 5-baud init: fast init unanswered, the keywords E9 8F
+ *  say KWP - framed as KWP from then on. */
+static void scKlineKwpSlow() {
+    kLineTransceiver(4);
+    simfs::files["/config.json"] = klConfig();
+    boot();
+    const double reading = runUntilTrue(90, [] { return obdChipReading(); });
+    ObdChipStatus cs; obdChipGetStatus(cs);
+    check(reading > 15 && cs.proto == 4, "KWP2000 by its keywords after the 5-baud init",
+          fmt("protocol %u at %.1f s", (unsigned)cs.proto, reading));
+    if (reading < 0) return;
+    runUntil(reading + 30);
+    std::string info;
+    check(freshNear(METRIC_ID_RPM, 2400, 50, info), "engine speed over KWP2000", info);
+    sim::rpmOverride = nullptr;
+    commonChecks();
+}
+
+/** What goes wrong: no transceiver (no echo), the car off (nothing wakes),
+ *  a J1850 protocol asked of a transceiver; and chip_kind's own rule. */
+static void scKlineRules() {
+    {
+        kLineTransceiver(3);
+        sim::chip.present = false;                   // nothing on the line: not even an echo
+        simfs::files["/config.json"] = klConfig();
+        boot();
+        runUntil(45);
+        ObdChipStatus cs; obdChipGetStatus(cs);
+        check(cs.state == CHIP_NO_CHIP && std::strstr(cs.why, "no echo on the K-line"),
+              "no transceiver: no echo, said in words", cs.why);
+        check(sim::chip.klRequests == 0, "the car never asked");
+    }
+    sim::rpmOverride = nullptr;
+    portalPost(R"({"chip_kind":0})");
+    portalPost(R"({"chip_kind":7})");
+    check(Cfg.chipKind == 0, "chip_kind 7: left as it was", fmt("%u", (unsigned)Cfg.chipKind));
+    portalPost(R"({"chip_kind":1})");
+    check(Cfg.chipKind == 1, "chip_kind 1 taken");
+}
+
+/** The car off: the wake-ups go unanswered, nothing is read, and the search
+ *  waits 10 s between tries rather than shouting on the line. */
+static void scKlineCarOff() {
+    kLineTransceiver(3);
+    sim::chip.carOn = false;
+    simfs::files["/config.json"] = klConfig();
+    boot();
+    runUntil(90);
+    ObdChipStatus cs; obdChipGetStatus(cs);
+    check(cs.state == CHIP_NO_CAR && !obdChipReading(), "nothing answers: no car, said", cs.why);
+    check(sim::chip.klFastInits >= 1 && sim::chip.klFastInits <= 7, "tried, then every 10 s or so - not without end",
+          fmt("%d fast inits in 90 s", sim::chip.klFastInits));
+    check(sim::chip.klRequests == 0, "no request ever taken");
+    sim::rpmOverride = nullptr;
+}
+
+/** J1850 asked of a transceiver: it cannot (J1850 is the chip's). */
+static void scKlineJ1850Refused() {
+    kLineTransceiver(3);
+    simfs::files["/config.json"] = klConfig(R"(,"chip_proto":2)");
+    boot();
+    runUntil(45);
+    ObdChipStatus cs; obdChipGetStatus(cs);
+    check(cs.state == CHIP_NO_CAR && std::strstr(cs.why, "J1850 and CAN need an ELM327-type chip"),
+          "J1850 with a K-line transceiver: refused, said why", cs.why);
+    check(sim::chip.klFastInits == 0 && sim::chip.klSlowInits == 0, "nothing sent on the line");
+    sim::rpmOverride = nullptr;
+}
+
 /** Every third OBD-II reply lost. */
 static void scObdDrops() {
     ecu.dropReplyEveryN = 3;
@@ -5129,6 +5271,136 @@ static void scLearnLateField() {
 }
 
 /**
+ * Engine speed at its full width (VehicleProfile::learnRefined: the generic
+ * and the Subaru fork). The newer Subarus send engine speed 1 rpm a bit from
+ * bit 16 of 0x140 - 14 bits on the 2017 Forester (16|14@1+), whose recorded
+ * drives never passed 2,541 rpm: its 12 lowest bits read the same, and with
+ * the field table full the learner took them, which start again from 0 above
+ * 4,095 rpm (QEMU, 2026-11-17). Here a 13-bit field with a flag flipping right
+ * above it, so no 14- or 16-bit field fits (the learner's own fields are 8,
+ * 10, 12, 14 and 16 bits wide) and only the 12-bit one does, while the engine
+ * stays under 4,000 rpm for five minutes: the match is widened over the bit
+ * that never moved and stops at the flag - 13 bits, right when the engine
+ * then revs past 5,000. Zero: engine speed reads 0 when its field does.
+ */
+static void scLearnFullWidth() {
+    vehicleSelect(VEH_SUBARU);
+    otherCar.enabled = true;
+    otherCar.rpmBits = 13;
+    sim::rpmOverride = [](double t) {
+        return t < 300 ? 2200 + 1500 * std::sin(t / 6.0) : 5200 + 500 * std::sin(t / 6.0);
+    };
+    simfs::files["/config.json"] = fmt(R"({"cfg_ver":%d,"diag_mode":2})", (int)MasterConfig::CFG_VERSION);
+    boot();
+    runUntil(295);
+    SigInfo rpm = learnedFor(METRIC_ID_RPM);
+    check(rpm.found && rpm.s.canId == 0x140 && rpm.s.startBit == 16 && rpm.s.bitLength == 13 &&
+          !rpm.s.bigEndian && rpm.s.mode == SIG_VERIFIED,
+          "engine speed is learned from 0x140 at its full 13 bits, not the 12 that read the same under 4,096 rpm",
+          sigStr(rpm));
+    check(rpm.found && rpm.s.offset == 0.0f && std::fabs(rpm.s.scale - 1.0f) < 0.01f,
+          "...1 rpm a bit, and 0 when its field is", sigStr(rpm));
+    runUntil(330);
+    double v = 0;
+    const bool shown = shownNow(METRIC_ID_RPM, v);
+    check(shown && std::fabs(v - sim::truth().rpm) < 100, "above 4,096 rpm the displays have it right",
+          fmt("shown %.0f, the engine %.0f", v, sim::truth().rpm));
+    runUntil(450);
+    rpm = learnedFor(METRIC_ID_RPM);
+    check(rpm.found && rpm.s.canId == 0x140 && rpm.s.bitLength == 13 && rpm.s.mode == SIG_VERIFIED,
+          "...and the re-check against the ECU up there keeps it", sigStr(rpm));
+    sim::rpmOverride = nullptr;
+    commonChecks();
+}
+
+/**
+ * The car's own speed over a wheel's (learnRefined). The Forester's and the
+ * Imprezas' 0x0D4 carries four wheel speeds and 0x0D1 the car's, all
+ * 0.05625 km/h a bit; all five fit the ECU's whole km/h equally well, and a
+ * wheel's was learned (QEMU, 2026-11-17) - right in a straight line, a few
+ * per cent off in a corner. A frame with three such fields is a set of
+ * wheels: a field that fits as well alone in its frame is taken instead. The
+ * ECU cuts its speed down to the whole km/h, as theirs did, which left the
+ * fitted line -0.5 km/h off at a standstill: speed reads 0 when its field is.
+ */
+static void scLearnCarSpeed() {
+    vehicleSelect(VEH_SUBARU);
+    otherCar.enabled = true;
+    sim::speedOverride = [](double t) { return t < 8 ? 0.0 : 40.0 - 40.0 * std::cos((t - 8) / 9.0); };
+    simfs::files["/config.json"] = fmt(R"({"cfg_ver":%d,"diag_mode":2})", (int)MasterConfig::CFG_VERSION);
+    boot();
+    runUntil(300);
+    const SigInfo spd = learnedFor(METRIC_ID_SPEED);
+    check(spd.found && spd.s.canId == 0x0D1 && spd.s.startBit == 0 && spd.s.bitLength == 16 &&
+          spd.s.mode == SIG_VERIFIED,
+          "speed is learned from the car's own figure (0x0D1), not one of 0x0D4's four wheels", sigStr(spd));
+    check(spd.found && spd.s.offset == 0.0f && std::fabs(spd.s.scale - 0.05625f) < 0.001f,
+          "...0.05625 km/h a bit, and 0 when its field is (not the -0.5 the ECU's cut-down km/h leaves)",
+          sigStr(spd));
+    sim::speedOverride = nullptr;
+    commonChecks();
+}
+
+/**
+ * A DBC file's signals, as master/tools/dbc_to_config.py writes them. run.py
+ * converts test_host/dbc/sim_car.dbc - this simulator's own frames written as
+ * a DBC, Intel and Motorola, signed, a lever with a table of texts - and hands
+ * the result over (DBC_SIGNALS). Read by the firmware off the bus, every
+ * value must be what the car sends: the tool numbers bits as the master does.
+ * Engine speed, speed and coolant go in as candidates and are verified
+ * against the ECU's own answers before they are used.
+ */
+static void scDbcPreset() {
+    const char *path = std::getenv("DBC_SIGNALS");
+    std::string text;
+    if (path && *path) {
+        if (FILE *f = std::fopen(path, "rb")) {
+            char buf[4096];
+            size_t n;
+            while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) text.append(buf, n);
+            std::fclose(f);
+        }
+    }
+    const size_t a = text.find('['), b = text.rfind(']');
+    check(a != std::string::npos && b != std::string::npos && b > a,
+          "run.py converted the simulated car's DBC (DBC_SIGNALS)", path ? path : "not set");
+    if (a == std::string::npos || b == std::string::npos || b <= a) return;
+    gearbox.enabled = true;
+    gearbox.lever = 'D';
+    simfs::files["/config.json"] = "{\"cfg_ver\":" + std::to_string((int)MasterConfig::CFG_VERSION) +
+                                   ",\"diag_mode\":2,\"signals\":" + text.substr(a, b - a + 1) + "}";
+    boot();
+    runUntil(150);
+    struct Want { uint16_t metric; uint32_t id; uint8_t mode; const char *what; };
+    const Want wants[] = {
+        {METRIC_ID_RPM, 0x231, SIG_VERIFIED, "engine speed (Intel, 0.25 rpm) - verified against the ECU"},
+        {METRIC_ID_SPEED, 0x252, SIG_VERIFIED, "speed (Motorola) - verified against the ECU"},
+        {METRIC_ID_COOLANT_TEMP, 0x360, SIG_VERIFIED, "coolant (one byte, -40) - verified against the ECU"},
+        {METRIC_ID_STEERING_ANGLE, 0x002, SIG_ON, "the steering angle (signed) - published as given"},
+        {METRIC_ID_GEAR_LEVER, 0x253, SIG_ON, "the lever (a table of letters) - published as given"},
+    };
+    for (const Want &w : wants) {
+        const SigInfo s = learnedFor(w.metric);
+        check(s.found && s.s.canId == w.id && s.s.mode == w.mode && !s.s.learned, w.what, sigStr(s));
+    }
+    // Each read before its check: the order a call's arguments are worked
+    // out in is the compiler's, and the detail would show the last value.
+    const sim::Truth tr = sim::truth();
+    const double steer = std::sin(tNow() / 3.0) * 90.0;
+    double rpm = 0, spd = 0, cool = 0, ang = 0, lever = 0;
+    const bool hasRpm = shownNow(METRIC_ID_RPM, rpm), hasSpd = shownNow(METRIC_ID_SPEED, spd),
+               hasCool = shownNow(METRIC_ID_COOLANT_TEMP, cool), hasAng = shownNow(METRIC_ID_STEERING_ANGLE, ang),
+               hasLever = shownNow(METRIC_ID_GEAR_LEVER, lever);
+    check(hasRpm && std::fabs(rpm - tr.rpm) < 30, "the displays: engine speed as the car runs",
+          fmt("%.0f against %.0f", rpm, tr.rpm));
+    check(hasSpd && std::fabs(spd - tr.speed) < 1.0, "...speed", fmt("%.1f against %.1f", spd, tr.speed));
+    check(hasCool && std::fabs(cool - tr.coolant) < 1.0, "...coolant", fmt("%.1f against %.1f", cool, tr.coolant));
+    check(hasAng && std::fabs(ang - steer) < 3.0, "...the steering angle, signed", fmt("%.1f against %.1f", ang, steer));
+    check(hasLever && (int)lever == 'D', "...the lever's letter (D)", fmt("%.0f", lever));
+    commonChecks();
+}
+
+/**
  * A value that has only dithered by a step is not searched for. Ten per cent
  * of a fuel trim that sits near zero is one step of it; noise that size
  * "swung" twice, and from then on any field that drifted the same way for a
@@ -9072,6 +9344,9 @@ static const Scenario SCENARIOS[] = {
     {"gateway_timer_wake_off", scGatewayTimerWakeOff, 0}, {"gateway_timer_wake_running", scGatewayTimerWakeRunning, 0},
     {"gateway_switched_supply", scGatewaySwitchedSupply, 0}, {"quiet_port_rules", scQuietPortRules, 0},
     {"chip_kline_car", scChipKLineCar, 0}, {"chip_j1850_search", scChipJ1850Search, 0},
+    {"kline_iso9141", scKlineIso9141, 0}, {"kline_kwp_fast", scKlineKwpFast, 0},
+    {"kline_kwp_slow", scKlineKwpSlow, 0}, {"kline_rules", scKlineRules, 0},
+    {"kline_car_off", scKlineCarOff, 0}, {"kline_j1850_refused", scKlineJ1850Refused, 0},
     {"chip_can_car", scChipCanCar, 0}, {"chip_absent", scChipAbsent, 0}, {"chip_car_off", scChipCarOff, 0},
     {"chip_rules", scChipRules, 0}, {"gateway_settle_wait", scGatewaySettleWait, 0},
     {"obd_drops", scObdDrops, 0}, {"config_migration", scConfigMigration, 0},
@@ -9124,6 +9399,8 @@ static const Scenario SCENARIOS[] = {
     {"learn_off_respected", scLearnOffRespected, 0},
     {"learn_slow_frame", scLearnSlowFrame, 0},
     {"learn_late_field", scLearnLateField, 0},
+    {"learn_full_width", scLearnFullWidth, 0}, {"learn_car_speed", scLearnCarSpeed, 0},
+    {"dbc_preset", scDbcPreset, 0},
     {"car_off_tx", scCarOffTx, 0}, {"car_off_tx_nosettle", scCarOffTxNoSettle, 0},
     {"ecu_gone_quiet", scEcuGoneQuiet, 0}, {"restart_off_bus", scRestartOffBus, 0},
     {"busoff_cycles", scBusOffCycles, 0},

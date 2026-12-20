@@ -171,9 +171,11 @@ def forks():
 def main():
     print("identical copies")
     same(["master/include/MasterPacket.h", S1 + "/include/MasterPacket.h",
-          S2 + "/include/MasterPacket.h"], "MasterPacket.h in master and both screens")
+          S2 + "/include/MasterPacket.h", "nodes/lib/TelemetryListener/MasterPacket.h"],
+         "MasterPacket.h in master, both screens and the listener nodes")
     same(["master/include/DtcText.h", S1 + "/include/DtcText.h",
-          S2 + "/include/DtcText.h"], "DtcText.h in master and both screens")
+          S2 + "/include/DtcText.h", "nodes/home-station/include/DtcText.h"],
+         "DtcText.h in master, both screens and the home station")
     for f in SHARED:
         same([S1 + "/" + f, S2 + "/" + f], f + " in both screens")
     t1, t2 = tree(S1 + "/test_host"), tree(S2 + "/test_host")

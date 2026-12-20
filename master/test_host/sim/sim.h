@@ -117,6 +117,17 @@ struct Chip {
     uint8_t  proto = 0;           ///< Set by ATSP.
     uint32_t protosTried = 0;     ///< Bit n: ATSPn was sent.
     int      commands = 0, canRequests = 0;
+    /** A K-line transceiver instead of the chip (chip_kind 1): the line itself,
+     *  the master's bytes echoed back, the car's engine computer answering
+     *  ISO 9141-2 (carProto 3), KWP2000 after 5 baud (4) or fast init (5). */
+    bool     kline = false;
+    int      klFastInits = 0;     ///< Fast-init wake-ups seen (25 ms low after 300 ms idle).
+    int      klSlowInits = 0;     ///< Addresses sent at 5 baud...
+    int      kl5BaudAddr = -1;    ///< ...the last one read off the line.
+    int      klRequests = 0;      ///< Requests the computer took.
+    int      klSessionDrops = 0;  ///< Sessions it ended for want of a request (P3, 5 s).
+    int      klBadTiming = 0;     ///< Requests sent within P3 (55 ms) of its last answer.
+    uint8_t  klSession = 0;       ///< 3, 4 or 5 while it talks; 0 when not.
 };
 extern Chip chip;
 /** The engine computer's answer to Mode 01 @p pid (the CAN car's PIDs and
@@ -517,6 +528,26 @@ struct Vdc {
     double pitchDeg = 0, rollDeg = 0;
 };
 extern Vdc vdc;
+
+/**
+ * A car laid out as the newer Subarus are (the 2017 Forester's and the 2012
+ * Imprezas' recorded drives, master/test_qemu/README.md), for the learner's
+ * refinements (learn_full_width, learn_car_speed). While @ref enabled the
+ * owner's car's engine speed and speed bytes (0x231 bytes 2-3, 0x252 bytes
+ * 2-3) read 0, and
+ *  - 0x140 bytes 2-3: engine speed, 1 rpm a bit, @ref rpmBits wide from bit 16
+ *    (Intel), with a flag right above it that flips every 0.7 s (the
+ *    Forester's field is 16|14@1+);
+ *  - 0x0D1 bytes 0-1: the car's speed, 0.05625 km/h a bit (Intel);
+ *  - 0x0D4 bytes 0-7: four wheel speeds likewise, FL FR RL RR, the outer side
+ *    up to 0.5 % faster in the steering's turns - so a wheel fits the ECU's
+ *    whole km/h about as well as the car's figure, as on the recorded drives
+ *    (this simulator's stability
+ *    frame is 0x0D4 too: leave @ref vdc off);
+ * and the ECU answers PID 0x0D in whole km/h cut down, not rounded.
+ */
+struct OtherCar { bool enabled = false; int rpmBits = 13; };
+extern OtherCar otherCar;
 
 /** The left turn lamp as the car sends it now (for counting its flashes). */
 bool turnLampLit();
