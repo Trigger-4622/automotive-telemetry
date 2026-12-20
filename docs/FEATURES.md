@@ -34,7 +34,7 @@ Everything here is grouped by whether it has been run on the 2010 Subaru Legacy 
 | Any car with CAN OBD-II | Master | **Experimental** | Finds the bitrate (500/250/125/1000 kbps, listen-only until proven) and 11/29-bit OBD-II IDs; make from the VIN; SSM2 only on Subarus |
 | Car-type forks | Master + screens | **Experimental** | generic -> subaru -> the owner's Legacy, each a firmware build (`vehicles/`); the owner's car checked frame for frame against `main` |
 | Gateway cars (a quiet OBD port) | Master | **Experimental** | `obd_wake`: asked while the supply on a GPIO says the engine runs, or on a switched supply; 30 s timer wake |
-| K-line and J1850 cars | Master | **Experimental** | An ELM327-type chip on UART2 (`chip_on`): K-line then J1850 search, never CAN; PIDs, VIN, codes |
+| K-line and J1850 cars | Master | **Experimental** | An ELM327-type chip on UART2 (`chip_on`): K-line then J1850 search, never CAN; PIDs, VIN, codes. Or a K-line transceiver (`chip_kind` 1): ISO 9141-2 and KWP2000 by the master itself |
 | A car's DBC (opendbc) | Master | **Experimental** | `master/tools/dbc_to_config.py`: signals by name, units converted, levers' letter tables; merged into the master's own settings |
 | Learner rules from other cars | Master | **Experimental** | Generic and Subaru forks: a field at its full width, the car's speed over one wheel's, speed and RPM zero at rest (not the owner's car) |
 | Smart Bluetooth ELM327 bridge | Master | **Experimental** | BLE (`0xFFF0`/`0xFFE0`) and HC-05 Classic (UART1); zero-CAN-TX RAM cache; off by default |

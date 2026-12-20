@@ -16,6 +16,12 @@
  * by the same table (OBD_POLL_TABLE), the VIN once and the trouble codes
  * every minute.
  *
+ * Or, `chip_kind` 1, no chip at all: a K-line transceiver (L9637D, MC33660)
+ * between the same UART and OBD pin 7, the master speaking ISO 9141-2 and
+ * ISO 14230-4 KWP2000 itself - fast init or the address at 5 baud from the TX
+ * pin as a GPIO (chipTxDrive), each answer written as the chip writes it so
+ * everything below reads both alike (ObdChip.cpp, "a K-line transceiver").
+ * J1850 needs the chip.
  * Off unless `chip_on` (a reboot setting), and only while the car is on by
  * `obd_wake` (a non-CAN car's CAN pins are silent: to the master it is always
  * off) and the master's CAN controller has heard nothing for 15 s - a CAN car
@@ -61,4 +67,7 @@ extern "C" bool   chipSerialStart(int rxPin, int txPin, uint32_t baud);
 extern "C" void   chipSerialWrite(const uint8_t *data, size_t len);
 /** Whatever has arrived, waiting up to @p waitMs for the first byte. */
 extern "C" size_t chipSerialRead(uint8_t *data, size_t max, uint32_t waitMs);
+/** The TX pin as a GPIO at @p level (the UART let go of it; chipSerialStart
+ *  takes it back): a K-line's wake-up patterns. */
+extern "C" void   chipTxDrive(int txPin, int level);
 /** @} */

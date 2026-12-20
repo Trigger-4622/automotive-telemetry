@@ -677,7 +677,7 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
     simulator's own frames (`test_host/dbc/sim_car.dbc`) and reads them off
     the bus.
 - **A car without CAN: an ELM327-type chip** (`master/src/ObdChip.*`;
-  `chip_on`, `chip_rx` 16, `chip_tx` 15, `chip_baud` 38400, `chip_proto` 0;
+  `chip_on`, `chip_kind` 0, `chip_rx` 16, `chip_tx` 15, `chip_baud` 38400, `chip_proto` 0;
   Settings > Advanced > Requests; `/api/live` `chip`; `chip_*` scenarios):
   an ELM327 or STN chip wired to the OBD port speaks the K-line or J1850, the
   master asks it over UART2 in its AT language - ATZ, ATE0 ATL0 ATS0 ATH0
@@ -699,6 +699,26 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   CAN car's own PIDs (`sim::ecmPidAnswer`). Not tried on a car or a chip:
   clones' AT dialects, the K-line's real pace. An ELM327 board's UART is
   usually 5 V: a level shifter to the ESP32 (3.3 V only).
+  **Or no chip** (`chip_kind` 1, a reboot setting; `kline_*` scenarios): a
+  K-line transceiver (L9637D, MC33660) on the same pins and OBD pin 7, the
+  master speaking ISO 9141-2 and ISO 14230-4 KWP2000 at 10400 baud itself -
+  fast init (25 ms low after 300 ms idle, StartCommunication C1 33 F1 81 66),
+  else the address 0x33 at 5 baud from the TX pin as a GPIO (`chipTxDrive`:
+  the UART let go of it; the keywords 08 08 / 94 94 say ISO, xx 8F KWP; the
+  tester's inverted second keyword, the computer's inverted address); every
+  byte's echo checked (none: no transceiver, said); requests 5 ms a byte
+  (P4), 55 ms after the line went quiet (P3), a keep-alive within 4 s; each
+  computer's answer (48 6B / 80+n F1, checksummed) written as the ELM chip
+  writes it, so the readers above take both alike. J1850 needs the chip.
+  The sim's computer (`sim::chip.kline`) reads the wake-ups off the TX pin's
+  levels on the virtual clock and counts requests inside P3
+  (`klBadTiming`, 0) and lapsed sessions. Both kinds now pick the row most
+  overdue for its own period (as the CAN poller does) and keep each reading
+  in the broadcast for 4 s (`HOLD_MS`, `masterObdHold`: not counted as an
+  answer) - a slow line asks some 30 values at 5-10 a second, and
+  metric_ttl_ms (1 s) dropped them between readings. Not tried on a car:
+  real K-line timing, a transceiver's echo, SSM2 over the K-line (4800 baud,
+  not implemented: it needs the SSM2 code split from its CAN transport).
 - **A quiet OBD port** (`obd_wake`, `vbat_pin`, `vbat_div`, `vbat_run_v`;
   Settings > Advanced > Requests; `/api/live` `vbat` {v, running, quiet,
   wake}; `gateway_*`, `quiet_port_rules`): a car with a gateway (many newer

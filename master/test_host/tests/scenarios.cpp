@@ -1122,6 +1122,148 @@ static void scChipRules() {
     check(Cfg.chipBaud == 9600 && Cfg.chipProto == 5, "a rate or protocol it cannot take: left as it was");
 }
 
+/* ── a K-line transceiver: the master speaks the K-line itself (chip_kind 1) ── */
+
+/** A K-line car with a transceiver (L9637D) where the chip would be. */
+static void kLineTransceiver(uint8_t proto) {
+    kLineCar();
+    sim::chip.kline = true;
+    sim::chip.carProto = proto;
+    sim::rpmOverride = [](double) { return 2400.0; };    // a K-line value is a moment behind: a steady one
+}
+static std::string klConfig(const char *extra = "") {
+    return fmt(R"({"cfg_ver":%d,"obd_wake":2,"chip_on":true,"chip_kind":1%s})", (int)MasterConfig::CFG_VERSION, extra);
+}
+
+/** ISO 9141-2: fast init first - no answer - then the address 0x33 at 5 baud,
+ *  the keywords 08 08, the handshake; the car's PIDs, values, VIN and code
+ *  read as through the chip, the line's timing kept, not one CAN frame. */
+static void scKlineIso9141() {
+    kLineTransceiver(3);
+    ecu.vin = "WVWZZZ1JZ3W000123";                   // a Volkswagen
+    ecu.ecmStored = {0x0420};                        // P0420
+    simfs::files["/config.json"] = klConfig();
+    boot();
+    const double reading = runUntilTrue(90, [] { return obdChipReading(); });
+    ObdChipStatus cs; obdChipGetStatus(cs);
+    check(reading > 15 && reading < 45, "reading the car through the transceiver, after 15 s without CAN",
+          fmt("at %.1f s", reading));
+    check(cs.proto == 3 && !std::strcmp(cs.version, "K-line transceiver"), "ISO 9141-2",
+          fmt("%u, '%s'", (unsigned)cs.proto, cs.version));
+    check(sim::chip.klFastInits >= 1 && sim::chip.klSlowInits >= 1 && sim::chip.kl5BaudAddr == 0x33,
+          "fast init tried first, then the address 0x33 at 5 baud, read off the line as sent",
+          fmt("%d fast, %d slow, address 0x%X", sim::chip.klFastInits, sim::chip.klSlowInits, sim::chip.kl5BaudAddr));
+    check(cs.pids > 10, "the car's PIDs read", fmt("%u", (unsigned)cs.pids));
+    if (reading < 0) return;
+    runUntil(reading + 40);
+    std::string info;
+    check(freshNear(METRIC_ID_COOLANT_TEMP, truth().coolant, 3, info), "coolant over the K-line", info);
+    check(freshNear(METRIC_ID_RPM, 2400, 50, info), "engine speed over the K-line", info);
+    check(std::string(Cfg.vin) == ecu.vin && !std::strcmp(vehicleMake(), "Volkswagen"), "the VIN in five messages: a VW",
+          Cfg.vin);
+    const sim::Shown *dtc = shown(METRIC_ID_DTC_TOTAL);
+    check(dtc && dtc->value == 1, "its stored code read", fmt("%.0f", dtc ? dtc->value : -1.0));
+    check(sim::chip.klBadTiming == 0 && sim::chip.klSessionDrops == 0,
+          "every request 55 ms or more after the line went quiet, and the session never let lapse",
+          fmt("%d early, %d dropped of %d requests", sim::chip.klBadTiming, sim::chip.klSessionDrops,
+              sim::chip.klRequests));
+    check(txCount(anyFrame, reading + 1, reading + 40) == 0, "not one CAN frame while it reads the car");
+    obdChipGetStatus(cs);
+    check(cs.answers > 60, "answers decoded", fmt("%u in 40 s", (unsigned)cs.answers));
+    sim::rpmOverride = nullptr;
+    commonChecks();
+}
+
+/** KWP2000 with fast init: StartCommunication answered at once, the requests
+ *  framed C0+n 33 F1, the answers 80+n F1 10 - no 5-baud init at all. */
+static void scKlineKwpFast() {
+    kLineTransceiver(5);
+    simfs::files["/config.json"] = klConfig();
+    boot();
+    const double reading = runUntilTrue(60, [] { return obdChipReading(); });
+    ObdChipStatus cs; obdChipGetStatus(cs);
+    check(reading > 15 && cs.proto == 5 && sim::chip.klSlowInits == 0, "KWP2000, fast init, the first thing tried",
+          fmt("protocol %u at %.1f s, %d slow inits", (unsigned)cs.proto, reading, sim::chip.klSlowInits));
+    if (reading < 0) return;
+    runUntil(reading + 30);
+    std::string info;
+    check(freshNear(METRIC_ID_RPM, 2400, 50, info), "engine speed over KWP2000", info);
+    check(freshNear(METRIC_ID_COOLANT_TEMP, truth().coolant, 3, info), "...coolant", info);
+    check(sim::chip.klBadTiming == 0 && sim::chip.klSessionDrops == 0, "the line's timing kept",
+          fmt("%d early, %d dropped", sim::chip.klBadTiming, sim::chip.klSessionDrops));
+    sim::rpmOverride = nullptr;
+    commonChecks();
+}
+
+/** KWP2000 after a 5-baud init: fast init unanswered, the keywords E9 8F
+ *  say KWP - framed as KWP from then on. */
+static void scKlineKwpSlow() {
+    kLineTransceiver(4);
+    simfs::files["/config.json"] = klConfig();
+    boot();
+    const double reading = runUntilTrue(90, [] { return obdChipReading(); });
+    ObdChipStatus cs; obdChipGetStatus(cs);
+    check(reading > 15 && cs.proto == 4, "KWP2000 by its keywords after the 5-baud init",
+          fmt("protocol %u at %.1f s", (unsigned)cs.proto, reading));
+    if (reading < 0) return;
+    runUntil(reading + 30);
+    std::string info;
+    check(freshNear(METRIC_ID_RPM, 2400, 50, info), "engine speed over KWP2000", info);
+    sim::rpmOverride = nullptr;
+    commonChecks();
+}
+
+/** What goes wrong: no transceiver (no echo), the car off (nothing wakes),
+ *  a J1850 protocol asked of a transceiver; and chip_kind's own rule. */
+static void scKlineRules() {
+    {
+        kLineTransceiver(3);
+        sim::chip.present = false;                   // nothing on the line: not even an echo
+        simfs::files["/config.json"] = klConfig();
+        boot();
+        runUntil(45);
+        ObdChipStatus cs; obdChipGetStatus(cs);
+        check(cs.state == CHIP_NO_CHIP && std::strstr(cs.why, "no echo on the K-line"),
+              "no transceiver: no echo, said in words", cs.why);
+        check(sim::chip.klRequests == 0, "the car never asked");
+    }
+    sim::rpmOverride = nullptr;
+    portalPost(R"({"chip_kind":0})");
+    portalPost(R"({"chip_kind":7})");
+    check(Cfg.chipKind == 0, "chip_kind 7: left as it was", fmt("%u", (unsigned)Cfg.chipKind));
+    portalPost(R"({"chip_kind":1})");
+    check(Cfg.chipKind == 1, "chip_kind 1 taken");
+}
+
+/** The car off: the wake-ups go unanswered, nothing is read, and the search
+ *  waits 10 s between tries rather than shouting on the line. */
+static void scKlineCarOff() {
+    kLineTransceiver(3);
+    sim::chip.carOn = false;
+    simfs::files["/config.json"] = klConfig();
+    boot();
+    runUntil(90);
+    ObdChipStatus cs; obdChipGetStatus(cs);
+    check(cs.state == CHIP_NO_CAR && !obdChipReading(), "nothing answers: no car, said", cs.why);
+    check(sim::chip.klFastInits >= 1 && sim::chip.klFastInits <= 7, "tried, then every 10 s or so - not without end",
+          fmt("%d fast inits in 90 s", sim::chip.klFastInits));
+    check(sim::chip.klRequests == 0, "no request ever taken");
+    sim::rpmOverride = nullptr;
+}
+
+/** J1850 asked of a transceiver: it cannot (J1850 is the chip's). */
+static void scKlineJ1850Refused() {
+    kLineTransceiver(3);
+    simfs::files["/config.json"] = klConfig(R"(,"chip_proto":2)");
+    boot();
+    runUntil(45);
+    ObdChipStatus cs; obdChipGetStatus(cs);
+    check(cs.state == CHIP_NO_CAR && std::strstr(cs.why, "J1850 and CAN need an ELM327-type chip"),
+          "J1850 with a K-line transceiver: refused, said why", cs.why);
+    check(sim::chip.klFastInits == 0 && sim::chip.klSlowInits == 0, "nothing sent on the line");
+    sim::rpmOverride = nullptr;
+}
+
 /** Every third OBD-II reply lost. */
 static void scObdDrops() {
     ecu.dropReplyEveryN = 3;
@@ -9202,6 +9344,9 @@ static const Scenario SCENARIOS[] = {
     {"gateway_timer_wake_off", scGatewayTimerWakeOff, 0}, {"gateway_timer_wake_running", scGatewayTimerWakeRunning, 0},
     {"gateway_switched_supply", scGatewaySwitchedSupply, 0}, {"quiet_port_rules", scQuietPortRules, 0},
     {"chip_kline_car", scChipKLineCar, 0}, {"chip_j1850_search", scChipJ1850Search, 0},
+    {"kline_iso9141", scKlineIso9141, 0}, {"kline_kwp_fast", scKlineKwpFast, 0},
+    {"kline_kwp_slow", scKlineKwpSlow, 0}, {"kline_rules", scKlineRules, 0},
+    {"kline_car_off", scKlineCarOff, 0}, {"kline_j1850_refused", scKlineJ1850Refused, 0},
     {"chip_can_car", scChipCanCar, 0}, {"chip_absent", scChipAbsent, 0}, {"chip_car_off", scChipCarOff, 0},
     {"chip_rules", scChipRules, 0}, {"gateway_settle_wait", scGatewaySettleWait, 0},
     {"obd_drops", scObdDrops, 0}, {"config_migration", scConfigMigration, 0},

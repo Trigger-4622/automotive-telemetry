@@ -245,7 +245,7 @@ void MasterConfig::loadDefaults() {
     elmLink = 0; elmRxPin = 18; elmTxPin = 17; elmBaud = 9600; elmKeyPin = -1; elmStatePin = -1;
     canXcvr = XCVR_SN65HVD230; canSlntPin = -1; canTxPin = CAN_TX_GPIO; canRxPin = CAN_RX_GPIO;
     obdWake = 0; vbatPin = -1; vbatDiv = 5.7f; vbatRunV = 13.2f;
-    chipOn = false; chipRxPin = 16; chipTxPin = 15; chipBaud = 38400; chipProto = 0;
+    chipOn = false; chipKind = 0; chipRxPin = 16; chipTxPin = 15; chipBaud = 38400; chipProto = 0;
 
     unlock();
     reseedPids();
@@ -676,6 +676,7 @@ void MasterConfig::toJson(JsonDocument &doc) const {
     doc["chip_tx"]      = chipTxPin;
     doc["chip_baud"]    = chipBaud;
     doc["chip_proto"]   = chipProto;
+    doc["chip_kind"]    = chipKind;
     JsonArray li = doc["log_ids"].to<JsonArray>();
     for (uint16_t id : logIds) li.add(id);
     JsonArray ra = doc["reads"].to<JsonArray>();
@@ -1044,6 +1045,9 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
             chipBaud = (uint32_t)b;
         const int p = jint(v["chip_proto"], chipProto, -1, 99);
         if (p >= 0 && p <= 9) chipProto = (uint8_t)p;
+        const int k = jint(v["chip_kind"], chipKind, -1, 99);
+        if (k == 0 || k == 1) chipKind = (uint8_t)k;
+        else log_w("config: chip_kind %d is not one - 0 an ELM327-type chip, 1 a K-line transceiver", k);
     }
     {
         const int b = jint(v["elm_baud"], (int)elmBaud, 1200, 1382400);

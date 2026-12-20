@@ -117,6 +117,17 @@ struct Chip {
     uint8_t  proto = 0;           ///< Set by ATSP.
     uint32_t protosTried = 0;     ///< Bit n: ATSPn was sent.
     int      commands = 0, canRequests = 0;
+    /** A K-line transceiver instead of the chip (chip_kind 1): the line itself,
+     *  the master's bytes echoed back, the car's engine computer answering
+     *  ISO 9141-2 (carProto 3), KWP2000 after 5 baud (4) or fast init (5). */
+    bool     kline = false;
+    int      klFastInits = 0;     ///< Fast-init wake-ups seen (25 ms low after 300 ms idle).
+    int      klSlowInits = 0;     ///< Addresses sent at 5 baud...
+    int      kl5BaudAddr = -1;    ///< ...the last one read off the line.
+    int      klRequests = 0;      ///< Requests the computer took.
+    int      klSessionDrops = 0;  ///< Sessions it ended for want of a request (P3, 5 s).
+    int      klBadTiming = 0;     ///< Requests sent within P3 (55 ms) of its last answer.
+    uint8_t  klSession = 0;       ///< 3, 4 or 5 while it talks; 0 when not.
 };
 extern Chip chip;
 /** The engine computer's answer to Mode 01 @p pid (the CAN car's PIDs and

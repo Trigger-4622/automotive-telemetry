@@ -96,6 +96,9 @@ uint32_t masterQuietPortForMs(); /**< ...for this long (0: not allowed).        
 /** A Mode 01 answer read another way (the OBD chip), decoded and published as
  *  a CAN one is (OBD_POLL_TABLE, SRC_OBD). @return true if it held a value. */
 bool  masterObdDecode(uint8_t pid, const uint8_t *d, uint8_t n);
+/** The same answer published again, to keep its values in the broadcast
+ *  (metric_ttl_ms) between a slow line's readings - not counted as an answer. */
+void  masterObdHold(uint8_t pid, const uint8_t *d, uint8_t n);
 /** @} */
 /** The bitrate the controller runs at (bitrate_kbps, or the one being found). */
 uint16_t masterBitrateKbps();

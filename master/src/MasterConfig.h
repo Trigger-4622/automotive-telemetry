@@ -582,8 +582,11 @@ public:
      *  port (ObdChip.h): chip_on (read at boot), its pins (free GPIOs, as the
      *  HC-05's; they count as taken only with chip_on), its baud rate (an
      *  ELM327's 38400, an STN1110's 9600) and the protocol (0: search the
-     *  K-line and J1850 ones; 1-9 the ELM numbers, one alone). */
+     *  K-line and J1850 ones; 1-9 the ELM numbers, one alone). chip_kind:
+     *  0 that chip, 1 a K-line transceiver (L9637D) the master drives itself -
+     *  ISO 9141-2 and KWP2000 at 10400 baud, chip_baud unused, J1850 not. */
     bool     chipOn      = false;
+    uint8_t  chipKind    = 0;
     int8_t   chipRxPin   = 16;
     int8_t   chipTxPin   = 15;
     uint32_t chipBaud    = 38400;
