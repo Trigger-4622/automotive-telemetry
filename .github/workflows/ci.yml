@@ -1,6 +1,7 @@
 # Every pull request and every push to main: the sync checks and the host
 # tests (master in a simulated car, both screens rendered with real LVGL)
-# must pass, and all three firmwares must build. Claude's cloud sessions open
+# must pass, and all three firmwares must build - the master also as its
+# other car-type forks (vehicles/README.md). Claude's cloud sessions open
 # pull requests, so these are also the checks Auto-fix watches.
 name: CI
 

@@ -86,7 +86,8 @@ Details: [`docs/ROADMAP.md`](docs/ROADMAP.md)
 
 ```bash
 # Flash (plain upload preserves settings, learned signals, layouts, and touch_cal)
-pio run -d master -t upload
+pio run -d master -t upload                  # the 2010 Legacy B4 (the default build)
+pio run -d master -e generic -t upload       # another car type (-e generic or -e subaru)
 pio run -d screens/screen1-round -t upload
 pio run -d screens/screen2-cluster -t upload
 ```
@@ -99,7 +100,24 @@ SKIP_PIO=1 bash scripts/cloud-setup.sh --force   # once on Linux
 python3 scripts/test_all.py                      # sync + master + master-psram + screen1 + screen2
 ```
 
-GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs all five test suites and builds all three firmwares on every PR and push to `main`, attaching screen renders and the OTA `master-firmware` binary.
+GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs all five test suites and builds all three firmwares - the master also as its generic and Subaru forks - on every PR and push to `main`, attaching screen renders and the OTA `master-firmware` binary (and one per fork). A pull request from `general` must also leave the 2010 Legacy's master frame-for-frame the same as `main` ([`scripts/owner_car_unchanged.py`](scripts/owner_car_unchanged.py)).
+
+---
+
+## Car types and branches
+
+The master is one generic core with a fork per car type, each its own firmware build ([`vehicles/`](vehicles/README.md)):
+
+```text
+generic                  any car with CAN OBD-II          pio run -d master -e generic
+└── subaru               + SSM2, 500 kbps, 11-bit IDs     pio run -d master -e subaru
+    └── legacy-bm-2010   + the BM Legacy's computers      pio run -d master   (the default)
+```
+
+| Branch | What it holds |
+|---|---|
+| `main` | Everything: the 2010 Legacy B4 (the default build) and every other car type. |
+| `general` | Work for other cars, merged into `main` when the owner asks; its pull requests are checked frame for frame against `main`. |
 
 ---
 
@@ -111,10 +129,11 @@ GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs all
 | [`master/`](master/) | Master firmware, [`BRINGUP.md`](master/BRINGUP.md), [`ELM327_SMART_BRIDGE.md`](master/ELM327_SMART_BRIDGE.md), [`P1718_DIAGNOSIS.md`](master/P1718_DIAGNOSIS.md), [`configs/`](master/configs/README.md) |
 | [`screens/screen1-round/`](screens/screen1-round/) | 1.28" ESP32-C3 display, [`layouts/`](screens/screen1-round/layouts/README.md), [`enclosure/`](screens/screen1-round/enclosure/README.md) |
 | [`screens/screen2-cluster/`](screens/screen2-cluster/) | 4.3" JC4827W543 display, [`layouts/`](screens/screen2-cluster/layouts/README.md) |
-| [`scripts/`](scripts/) | `test_all.py`, `check_sync.py`, `make_layouts.py`, `cloud-setup.sh` |
+| [`vehicles/`](vehicles/README.md) | Car-type forks: [`generic/`](vehicles/generic/README.md) (with its screen layouts), [`subaru/`](vehicles/subaru/README.md), [`subaru/legacy-bm-2010/`](vehicles/subaru/legacy-bm-2010/README.md) (where the owner's car's files are) |
+| [`scripts/`](scripts/) | `test_all.py`, `check_sync.py`, `make_layouts.py`, `owner_car_unchanged.py`, `cloud-setup.sh` |
 
 ## Contributing
 
-You can work on the master or displays using the PC simulators with no hardware attached. Helpful contributions: car presets in [`master/configs/`](master/configs/), testing experimental features on other cars via [Issues](https://github.com/Trigger-4622/automotive-telemetry/issues), or sharing ESP-NOW listener sketches (garage MQTT, shift lights, relays) built on `MasterPacket.h`.
+You can work on the master or displays using the PC simulators with no hardware attached. Helpful contributions: car presets in [`master/configs/`](master/configs/) or a car type's fork in [`vehicles/`](vehicles/README.md), testing experimental features on other cars via [Issues](https://github.com/Trigger-4622/automotive-telemetry/issues), or sharing ESP-NOW listener sketches (garage MQTT, shift lights, relays) built on `MasterPacket.h`.
 
 Cloud coding sessions read [`CLAUDE.md`](CLAUDE.md) and run `scripts/cloud-setup.sh` automatically (allow `*.platformio.org` if cross-compiling ESP32 binaries in the cloud).

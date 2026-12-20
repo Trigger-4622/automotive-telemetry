@@ -67,8 +67,9 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
 ## Rules from the owner - always
 
 - **Nothing done for other cars may change the owner's Subaru** ("do not under
-  any circumstances hurt my code of the subaru", 2026-12-19). The generic
-  work lives on the `general` branch, never merged into `main` unless he asks.
+  any circumstances hurt my code of the subaru", 2026-12-19). Work for other
+  cars is done on the `general` branch and goes into `main` only when he asks
+  (he did on 2026-12-20: pull request #40, the forks and the generic core).
   His car is the `subaru/legacy-bm-2010` fork, the master's default build
   (`master-bridge`, and every build that names no fork). Before pushing
   anything on `general`: `python scripts/owner_car_unchanged.py` (and
