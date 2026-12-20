@@ -19,11 +19,12 @@
 static const VehicleProfile PROFILES[VEH_COUNT] = {
     /* id                    parent        key                       name */
     { VEH_GENERIC,          VEH_GENERIC, "generic",               "Any car with CAN OBD-II",
-      /* bitrate */ 0, /* obd_id_bits */ 0, /* subaru */ false, /* BM computers */ false },
+      /* bitrate */ 0, /* obd_id_bits */ 0, /* subaru */ false, /* BM computers */ false,
+      /* learner's refinements */ true },
     { VEH_SUBARU,           VEH_GENERIC, "subaru",                "Subaru",
-      500, 11, true, false },
+      500, 11, true, false, true },
     { VEH_SUBARU_LEGACY_BM, VEH_SUBARU,  "subaru/legacy-bm-2010", "2010 Subaru Legacy B4 (BM)",
-      500, 11, true, true },
+      500, 11, true, true, false },
 };
 
 #ifndef VEHICLE_PROFILE

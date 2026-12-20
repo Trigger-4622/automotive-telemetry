@@ -15,7 +15,7 @@ generic                      any car with CAN OBD-II (ISO 15765-4)
 |---|---|---|---|
 | Any car with CAN OBD-II | [`generic/`](generic/) | `pio run -d master -e generic` | - |
 | Subaru | [`subaru/`](subaru/) | `pio run -d master -e subaru` | SSM2 asked and never given up on, 500 kbit/s, 11-bit OBD-II |
-| 2010 Subaru Legacy B4 (BM) | [`subaru/legacy-bm-2010/`](subaru/legacy-bm-2010/) | `pio run -d master` (the default, `master-bridge`) | the BM Legacy's body and chassis computers read for codes |
+| 2010 Subaru Legacy B4 (BM) | [`subaru/legacy-bm-2010/`](subaru/legacy-bm-2010/) | `pio run -d master` (the default, `master-bridge`) | the BM Legacy's body and chassis computers read for codes; its learner as it always was, without the rules from other cars' traffic |
 
 Each fork is three things, kept together by `scripts/check_sync.py`:
 
@@ -52,9 +52,29 @@ A fork only adds to its parent or narrows it. A change to the core is a
 change for every car, and the owner's car must not change at all:
 `python scripts/owner_car_unchanged.py` builds the master simulator from this
 checkout and from `main`, runs every scenario `main` has on both, and
-compares every CAN frame and ESP-NOW packet the master sends. Work for other
-cars is done on the `general` branch and merged into `main` only when the owner
-asks; CI runs the comparison on every pull request from `general`.
+compares every CAN frame and ESP-NOW packet the master sends in the scenarios
+that run as his car (a scenario run as another fork drives another car, and is
+listed apart). Work for other cars is done on the `general` branch and merged
+into `main` only when the owner asks; CI runs the comparison on every pull
+request from `general`.
+
+## A car whose CAN map is published
+
+opendbc (github.com/commaai/opendbc) and others publish DBC files - which
+identifier carries what - for hundreds of cars. `master/tools/dbc_to_config.py`
+turns one into the master's signals, so it reads them from the first drive
+instead of learning them:
+
+```bash
+python master/tools/dbc_to_config.py car.dbc --base my_settings.json -o new_settings.json
+```
+
+`my_settings.json` is the master's own (portal: Settings > Advanced >
+Configuration JSON > Download); upload the result there and Save. Without
+`--base` the tool writes the signals alone, which replace the master's whole
+signal list. Engine speed, speed and coolant are checked against the engine
+computer's answers before they are used; the rest is published as the DBC
+says. A fork's DBC, converted, belongs in its directory here.
 
 ## Cars that need more than the master's CAN pins
 

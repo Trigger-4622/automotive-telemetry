@@ -218,6 +218,10 @@ What the real traffic showed that the made-up car did not:
 - Road speed was taken from one wheel's speed (0x0D4), not the car's own
   figure (0x0D1): the two fit the ECU's whole km/h equally well. Right in a
   straight line, a little off in a corner.
+- Both fixed on 2026-12-20 for the generic and the Subaru fork
+  (`VehicleProfile::learnRefined`, the host harness's `learn_full_width` and
+  `learn_car_speed` on a simulated car laid out like this one); the owner's
+  fork learns as before. Not replayed in QEMU since.
 
 ## 2026-11-17: a 40-minute drive, and the firmware update
 

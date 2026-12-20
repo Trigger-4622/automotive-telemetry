@@ -1325,6 +1325,143 @@ float effectiveMinN(const Ref &r, uint32_t now) {
     return (float)Cfg.learnMinN;
 }
 
+/**
+ * @brief evaluate()'s cheap tests of one field for a value: it fits, often
+ *        and widely enough, and could be the value at all.
+ *
+ * Guards against a coincidence. The pair must have seen the value at three
+ * levels at least - through two, any field that happened to change at the
+ * same moment fits perfectly. One step of the field must be worth less than
+ * the movement asked of the value: a byte whose one step is 1600 rpm is not
+ * the RPM. And the field must be about as fine as the value (tooCoarse).
+ */
+bool fitsCheaply(const Ref &r, const Cand &c, const Acc &a, float minN, float need, uint8_t zbit, bool disc,
+                 double &r2, double &k, double &cc) {
+    if (c.isSigned && (c.signFlags & SF_SEAM_WRAPPED)) return false;
+    if (!fit(a, r2, k, cc, minN)) return false;
+    if (a.n < Cfg.learnMinN && (r2 < max(0.992, (double)Cfg.learnR2) || __builtin_popcount(a.levels) < 4))
+        return false;
+    if (c.zeroHighRpmMask & zbit) return false;
+    if (!disc && c.nSeenRaw < MIN_DISTINCT_RAW) return false;
+    return !(__builtin_popcount(a.levels) < 3 || fabs(k) > need || tooCoarse(k, need, r));
+}
+
+/** @brief ...and the costly ones: not turned down for it, not another value's bits. */
+bool freeFor(uint16_t m, const Cand &c, double k) {
+    return !excluded(c.id, c.start, c.len, c.be, m, k) && !fieldClaimedByOther(c.id, c.start, c.len, c.be, m);
+}
+
+/* ───────────────── refinements from other cars' traffic ─────────────────
+ *
+ * Found by replaying a 2017 Forester's and two 2012 Imprezas' recorded drives
+ * in QEMU (master/test_qemu/README.md), and used by the forks that say so
+ * (VehicleProfile::learnRefined: the generic and the Subaru one - not the
+ * owner's car, which learns as it always has):
+ *  - a field at its full width. The Forester's engine speed is 14 bits; its
+ *    drives never passed 4,095 rpm, so its 12 lowest bits read the same, and
+ *    with the field table full which of the two was in it was chance - the
+ *    12-bit one was learned, and starts again from 0 above 4,095 rpm;
+ *  - the car's own speed over a wheel's. The Forester's and the Imprezas'
+ *    0x0D4 carries four wheel speeds and 0x0D1 the car's; all five fit the
+ *    ECU's whole km/h equally well, and a wheel's was learned;
+ *  - speed and engine speed are 0 when their field is. Fitted against the
+ *    ECU's whole km/h and rpm the line missed 0 by -0.8 km/h and +8 rpm.
+ */
+
+/** The most a value can read, for a field that must reach it; 0 = no figure. */
+float ceilingOf(uint16_t m) {
+    switch (m) {
+        case METRIC_ID_RPM:   return 10000.0f;
+        case METRIC_ID_SPEED: return 300.0f;
+        default:              return 0.0f;
+    }
+}
+
+/**
+ * @brief A proposal made right for a value with a natural zero and a ceiling.
+ *
+ * Zero: speed and engine speed read 0 when their field does - an offset
+ * within 5 % of the movement asked of the value is the reference's rounding.
+ * Width: a field whose top cannot reach the value's ceiling at its scale
+ * takes the more significant bits next to it while they have never moved and
+ * read 0 (so it reads today what it read before) - up to 16 bits, and never a
+ * bit that has moved (something else's), nor bits another value holds or that
+ * were turned down for this one.
+ */
+void refineField(uint16_t m, const Cand &c, double k, float need,
+                 uint8_t &start, uint8_t &len, float &offset) {
+    if (c.isSigned || k <= 0) return;
+    if ((m == METRIC_ID_SPEED || m == METRIC_ID_RPM) && fabsf(offset) <= 0.05f * need) offset = 0.0f;
+    const float top = ceilingOf(m);
+    if (top <= 0) return;
+    Census cen;
+    uint8_t ci = c.ci;
+    const CensusView *e = lookup(cen, c.id, ci);
+    if (!e) return;
+    uint8_t s = start, l = len;
+    while (l < 16 && k * (double)((1u << l) - 1) + offset < top) {
+        unsigned bit;                       // the next more significant bit, as the census numbers it
+        uint8_t ns = s;
+        if (!c.be) {
+            bit = (unsigned)s + l;
+        } else {
+            const unsigned o = (s / 8u) * 8u + (7u - s % 8u);   // the MSB, counted from the frame's first bit
+            if (o == 0) break;
+            bit = ((o - 1) / 8u) * 8u + 7u - (o - 1) % 8u;
+            ns = (uint8_t)bit;                                  // Motorola: the start is the MSB
+        }
+        if (bit >= 8u * e->dlc || bit >= 64) break;
+        if (((e->changed[bit / 8] | e->data[bit / 8]) >> (bit % 8)) & 1) break;   // moves, or reads 1
+        s = ns;
+        l++;
+    }
+    if (l == len) return;
+    if (excluded(c.id, s, l, c.be, m, k) || fieldClaimedByOther(c.id, s, l, c.be, m)) return;
+    start = s;
+    len = l;
+}
+
+/**
+ * @brief The car's own speed over a wheel's: the field to propose for speed.
+ *
+ * A frame with two fields or more besides the best one that fit speed as
+ * well, at its scale and on bits of their own, is a wheel-speed frame; a
+ * field that fits about as well (residual at most twice the best's) in a
+ * frame without such company is the car's own figure and is taken instead.
+ * Either reads right in a straight line; in a corner a wheel is a few per
+ * cent off.
+ */
+int preferCarSpeed(const Ref &r, const Acc *acc, int best, double bk, double &br2,
+                   float minN, float need, uint8_t zbit, bool disc) {
+    auto company = [&](size_t j, double kj) {
+        int n = 0;
+        const uint64_t mj = fieldMask(s_c[j].start, s_c[j].len, s_c[j].be);
+        for (size_t i = 0; i < s_nc; i++) {
+            if (i == j || s_c[i].id != s_c[j].id) continue;
+            if (fieldMask(s_c[i].start, s_c[i].len, s_c[i].be) & mj) continue;
+            double r2, k, cc;
+            if (!fit(acc[i], r2, k, cc, minN) || r2 < Cfg.learnR2 || fabs(k - kj) > 0.1 * fabs(kj)) continue;
+            n++;
+        }
+        return n;
+    };
+    if (company((size_t)best, bk) < 2) return best;
+    int alt = -1;
+    double ar2 = 0;
+    for (size_t i = 0; i < s_nc; i++) {
+        if (s_c[i].id == s_c[best].id) continue;
+        double r2, k, cc;
+        if (!fitsCheaply(r, s_c[i], acc[i], minN, need, zbit, disc, r2, k, cc)) continue;
+        if (r2 < Cfg.learnR2 || (1.0 - r2) > (1.0 - br2) * 2.0 || (alt >= 0 && r2 <= ar2)) continue;
+        if (!freeFor(r.metric, s_c[i], k) || company(i, k) >= 2) continue;
+        alt = (int)i;
+        ar2 = r2;
+    }
+    if (alt < 0) return best;
+    br2 = ar2;
+    return alt;
+}
+
 void evaluate() {
     static uint16_t pending[MAX_RT_SIGNALS]; size_t nPending;
     syncWithSignals(pending, nPending);
@@ -1349,7 +1486,7 @@ void evaluate() {
             continue;
         }
 
-        double br2 = 0; int best = -1;
+        double br2 = 0, bk = 0; int best = -1;
         const float need = needFor(r.metric, r.ymin, r.ymax);
         const float minN = effectiveMinN(r, now);
         const uint8_t zbit = nonZeroHighRpmBit(r.metric);
@@ -1357,32 +1494,18 @@ void evaluate() {
         const Acc *acc = &s_acc[ai * s_maxC];
         for (size_t i = 0; i < s_nc; i++) {
             const Cand &c = s_c[i];
-            if (c.isSigned && (c.signFlags & SF_SEAM_WRAPPED)) continue;
-            const Acc &a = acc[i];
             double r2, k, cc;
             // Every test here only filters: the cheap ones first, the scans
             // of the exclusions and the claims for a field that would win.
-            if (!fit(a, r2, k, cc, minN)) continue;
-            if (a.n < Cfg.learnMinN && (r2 < max(0.992, (double)Cfg.learnR2) || __builtin_popcount(a.levels) < 4))
-                continue;
+            if (!fitsCheaply(r, c, acc[i], minN, need, zbit, disc, r2, k, cc)) continue;
             // A wider field wins only if it halves the residual: the high byte
             // of a 16-bit value also fits well, but coarsely.
             if (!(best < 0 || (1.0 - r2) < (1.0 - br2) * 0.5)) continue;
-            if (c.zeroHighRpmMask & zbit) continue;
-            if (!disc && c.nSeenRaw < MIN_DISTINCT_RAW) continue;
-            /*
-             * Guards against a coincidence. The pair must have seen the
-             * value at three levels at least - through two, any field that
-             * happened to change at the same moment fits perfectly. One step
-             * of the field must be worth less than the movement asked of the
-             * value: a byte whose one step is 1600 rpm is not the RPM. And
-             * the field must be about as fine as the value (tooCoarse).
-             */
-            if (__builtin_popcount(a.levels) < 3 || fabs(k) > need || tooCoarse(k, need, r)) continue;
-            if (excluded(c.id, c.start, c.len, c.be, r.metric, k)) continue;
-            if (fieldClaimedByOther(c.id, c.start, c.len, c.be, r.metric)) continue;
-            best = (int)i; br2 = r2;
+            if (!freeFor(r.metric, c, k)) continue;
+            best = (int)i; br2 = r2; bk = k;
         }
+        if (best >= 0 && r.metric == METRIC_ID_SPEED && vehicle().learnRefined)
+            best = preferCarSpeed(r, acc, best, bk, br2, minN, need, zbit, disc);
         if (best >= 0) { r.best = best; r.bestFit = (float)br2; r.bestN = (uint16_t)acc[best].n; }
         r.state = st;
     }
@@ -1397,11 +1520,13 @@ void evaluate() {
             fit(s_acc[ai * s_maxC + (size_t)r.best], br2, bk, bcc, effectiveMinN(r, now));
             const float need = needFor(r.metric, r.ymin, r.ymax);
             const float range = r.ymax - r.ymin;
-            if (propose(r.metric, c.id, c.start, c.len, c.be, c.isSigned, (float)bk,
-                        (float)(r.y0 + bcc - bk * c.x0),
+            uint8_t start = c.start, len = c.len;
+            float offset = (float)(r.y0 + bcc - bk * c.x0);
+            if (vehicle().learnRefined) refineField(r.metric, c, bk, need, start, len, offset);
+            if (propose(r.metric, c.id, start, len, c.be, c.isSigned, (float)bk, offset,
                         max(need * 0.2f, 0.03f * range), need)) {
                 log_i("learner: 0x%04X found in 0x%03X start %u len %u %s%s (r2 %.4f, n %u) - confirming",
-                      r.metric, c.id, c.start, c.len, c.be ? "BE" : "LE",
+                      r.metric, c.id, start, len, c.be ? "BE" : "LE",
                       c.isSigned ? " signed" : "", br2, r.bestN);
                 r.state = LS_CONFIRM;
             }
@@ -1527,10 +1652,13 @@ void doAccept(uint16_t m) {
     }
     if (best < 0) { log_w("learner: 0x%04X - no candidate field yet", m); return; }
     const Cand &c = s_c[best];
-    if (propose(m, c.id, c.start, c.len, c.be, c.isSigned, (float)bk, (float)(r.y0 + bcc - bk * c.x0),
+    uint8_t start = c.start, len = c.len;
+    float offset = (float)(r.y0 + bcc - bk * c.x0);
+    if (vehicle().learnRefined) refineField(m, c, bk, need, start, len, offset);
+    if (propose(m, c.id, start, len, c.be, c.isSigned, (float)bk, offset,
                 max(need * 0.2f, 0.03f * range), need, SIG_ON))
         log_i("learner: 0x%04X accepted by the user: 0x%03X start %u len %u (r2 %.3f)",
-              m, c.id, c.start, c.len, br2);
+              m, c.id, start, len, br2);
 }
 
 /**

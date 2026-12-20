@@ -49,6 +49,11 @@ struct VehicleProfile {
     /** The 5th-generation (BM) Legacy's body and chassis computers are read
      *  for trouble codes at their known addresses (DiagCodes' table). */
     bool     bmBodyComputers;
+    /** The learner's rules from other cars' traffic (Learner.cpp: refineField,
+     *  preferCarSpeed) - a field taken at its full width, the car's own speed
+     *  over one wheel's, speed and engine speed zero when their field is. Off
+     *  for the owner's car, which learns as it always has. */
+    bool     learnRefined;
 };
 
 /** This build's fork. */

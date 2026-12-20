@@ -619,6 +619,7 @@ static void gearboxFrame(uint64_t now) {
 }
 
 sim::Vdc sim::vdc;
+sim::OtherCar sim::otherCar;
 /** The stability control frame (see Vdc); due every 20 ms while enabled. */
 static void vdcFrame(uint64_t now) {
     static uint64_t due = 0;
@@ -667,7 +668,7 @@ static uint64_t carFrames(uint64_t now, std::map<uint32_t, uint64_t> &next) {
                 break;
             }
             case 0x231: {
-                const uint16_t r4 = (uint16_t)(v.rpm * 4);
+                const uint16_t r4 = otherCar.enabled ? 0 : (uint16_t)(v.rpm * 4);
                 m = frame(0x231, {s_cnt, 0x00, (uint8_t)r4, (uint8_t)(r4 >> 8),
                                   (uint8_t)(rng() & 0xFF), 0x49, 0x27, (uint8_t)(s_cnt & 0x0F)});
                 break;
@@ -677,7 +678,7 @@ static uint64_t carFrames(uint64_t now, std::map<uint32_t, uint64_t> &next) {
                                   (uint8_t)((int)v.gear | 0x40), 0, 0, 0, 0, (uint8_t)(s_cnt & 0x0F)});
                 break;
             case 0x252: {
-                const uint16_t s = (uint16_t)(v.speed / 0.05625);
+                const uint16_t s = otherCar.enabled ? 0 : (uint16_t)(v.speed / 0.05625);
                 const uint8_t b6 = gearbox.enabled ? (uint8_t)(0x81 | (gearboxState() & 0x40)) : 0x81;
                 m = frame(0x252, {0x80, 0x00, (uint8_t)(s >> 8), (uint8_t)s, 0x68,
                                   (uint8_t)(rng() & 3), b6, (uint8_t)(s_cnt & 7)});
@@ -713,6 +714,42 @@ static uint64_t carFrames(uint64_t now, std::map<uint32_t, uint64_t> &next) {
     if (body.enabled) soonest = std::min<uint64_t>(soonest, now + 50250);
     if (vdc.enabled) soonest = std::min<uint64_t>(soonest, now + 20100);
     if (gearbox.enabled) soonest = std::min<uint64_t>(soonest, now + 20100);
+    // Another car's layout (sim::otherCar): engine speed, the car's speed, four wheels.
+    if (otherCar.enabled) {
+        static const Def ODEFS[] = {{0x140, 10000}, {0x0D4, 20000}, {0x0D1, 20000}};
+        for (const Def &d : ODEFS) {
+            uint64_t &due = next[d.id];
+            if (due <= now) {
+                const uint64_t per = d.periodUs * 1005 / 1000;
+                due = due && now - due < per ? due + per : now + per;
+                s_cnt++;
+                const double t = elapsedS();
+                twai_message_t m = {};
+                if (d.id == 0x140) {
+                    const uint32_t mask = (1u << otherCar.rpmBits) - 1;
+                    const uint32_t flag = ((int)(t / 0.7) & 1) ? 1u << otherCar.rpmBits : 0u;
+                    const uint32_t w = ((uint32_t)std::lround(v.rpm) & mask) | flag;
+                    m = frame(0x140, {s_cnt, 0x00, (uint8_t)w, (uint8_t)(w >> 8), 0x3C, 0, 0,
+                                      (uint8_t)(s_cnt & 0x0F)});
+                } else if (d.id == 0x0D1) {
+                    const uint16_t s = (uint16_t)std::lround(v.speed / 0.05625);
+                    m = frame(0x0D1, {(uint8_t)s, (uint8_t)(s >> 8), s_cnt, 0, 0, 0, 0, 0});
+                } else {
+                    const double turn = 0.005 * std::sin(t / 3.0);  // as the steering (0x002) turns
+                    const double k[4] = {1 - turn, 1 + turn, 1 - 0.8 * turn, 1 + 0.8 * turn};
+                    uint8_t b[8];
+                    for (int w = 0; w < 4; w++) {
+                        const uint16_t s = (uint16_t)std::lround(std::max(0.0, v.speed * k[w]) / 0.05625);
+                        b[2 * w] = (uint8_t)s;
+                        b[2 * w + 1] = (uint8_t)(s >> 8);
+                    }
+                    m = frame(0x0D4, {b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]});
+                }
+                if (tcmSee(m)) deliver(m);
+            }
+            soonest = std::min(soonest, next[d.id]);
+        }
+    }
     // Stress: many more identifiers than the census holds, each at 20 Hz,
     // spread over time as a real bus would carry them (not in one burst).
     static uint64_t extraLast = 0;
@@ -801,7 +838,7 @@ static int obdData(uint8_t pid, uint8_t *d) {
         case 0x06: case 0x07: d[0] = 128 + 3; return 1;
         case 0x0B: d[0] = (uint8_t)(30 + v.throttle * 0.8); return 1;
         case 0x0C: { const uint16_t r = (uint16_t)(v.rpm * 4); d[0] = r >> 8; d[1] = r & 0xFF; return 2; }
-        case 0x0D: d[0] = (uint8_t)std::lround(v.speed); return 1;
+        case 0x0D: d[0] = otherCar.enabled ? (uint8_t)std::floor(v.speed) : (uint8_t)std::lround(v.speed); return 1;
         case 0x0E: d[0] = ecu.ownTiming ? (uint8_t)std::lround((timingNow() + 64) * 2)
                                         : (uint8_t)((10 + v.rpm / 200 + 64) * 2);
                    return 1;

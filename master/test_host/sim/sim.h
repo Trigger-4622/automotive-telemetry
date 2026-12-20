@@ -518,6 +518,26 @@ struct Vdc {
 };
 extern Vdc vdc;
 
+/**
+ * A car laid out as the newer Subarus are (the 2017 Forester's and the 2012
+ * Imprezas' recorded drives, master/test_qemu/README.md), for the learner's
+ * refinements (learn_full_width, learn_car_speed). While @ref enabled the
+ * owner's car's engine speed and speed bytes (0x231 bytes 2-3, 0x252 bytes
+ * 2-3) read 0, and
+ *  - 0x140 bytes 2-3: engine speed, 1 rpm a bit, @ref rpmBits wide from bit 16
+ *    (Intel), with a flag right above it that flips every 0.7 s (the
+ *    Forester's field is 16|14@1+);
+ *  - 0x0D1 bytes 0-1: the car's speed, 0.05625 km/h a bit (Intel);
+ *  - 0x0D4 bytes 0-7: four wheel speeds likewise, FL FR RL RR, the outer side
+ *    up to 0.5 % faster in the steering's turns - so a wheel fits the ECU's
+ *    whole km/h about as well as the car's figure, as on the recorded drives
+ *    (this simulator's stability
+ *    frame is 0x0D4 too: leave @ref vdc off);
+ * and the ECU answers PID 0x0D in whole km/h cut down, not rounded.
+ */
+struct OtherCar { bool enabled = false; int rpmBits = 13; };
+extern OtherCar otherCar;
+
 /** The left turn lamp as the car sends it now (for counting its flashes). */
 bool turnLampLit();
 
