@@ -1,8 +1,12 @@
 # CLAUDE.md
 
 CAN-bus telemetry for the owner's 2010 Subaru Legacy B4: a master that reads
-the car's bus and broadcasts over ESP-NOW, and two screens that draw it. See
-README.md for the layout. Three standalone PlatformIO projects:
+the car's bus and broadcasts over ESP-NOW, and two screens that draw it. The
+master works on any car with CAN OBD-II (ISO 15765-4) - see "Other cars"
+below - as a tree of car-type forks (`vehicles/README.md`): generic, then
+subaru, then the owner's car under it. His car is the reference and must
+behave exactly as before. See README.md for the layout. Three standalone
+PlatformIO projects:
 
 - `master/` - ESP32-S3 DevKit (16 MB, CH343 USB bridge) + SN65HVD230 on the OBD port
 - `screens/screen1-round/` - ESP32-C3, 1.28" round GC9A01 + CST816S touch, LovyanGFX
@@ -20,6 +24,8 @@ python master/test_host/run.py portal_teach                    # the portal's te
 python screens/screen1-round/test_host/run.py [scenario]       # screen renders -> test_host/shots/*.png
 python screens/screen1-round/test_host/run.py studio_page      # the studio page against the firmware, in Node
 python3 -m platformio run -d master           # firmware build (also screens/screen1-round, screens/screen2-cluster); `pio run -d ...` on the owner's PC
+python3 -m platformio run -d master -e generic # another car-type fork's master (-e subaru); the default env, master-bridge, is the owner's car
+python scripts/owner_car_unchanged.py [--psram] [scenario ...]   # every scenario of main, on main and here: CAN + ESP-NOW traffic must be identical
 python master/test_qemu/run.py [--readers] [--extra-ids 45] [--seconds 600]   # the real master firmware in Espressif's QEMU (needs $QEMU_ESP32S3; not in test_all)
 python master/test_qemu/run.py --replay drive.log [--settings cfg.json]   # ...fed a recorded candump log (a real Subaru's: test_qemu/README.md)
 python master/test_qemu/run.py --replay d1.log --once --flash two.bin     # ...one drive, the car off; run d2.log on two.bin after: a power cycle between drives
@@ -31,7 +37,7 @@ python master/tools/build_portal.py           # after editing master/tools/porta
 python master/tools/known_catalogue.py        # after adding metric IDs to MasterPacket.h
 python master/tools/canrec.py canrec.bin [--events]   # a raw bus recording or a black box (portal Bus tab) -> candump log
 python master/tools/drive_stats.py settings.json drive.log   # what the screens' rules would see in a recorded drive
-python scripts/make_layouts.py                # the shipped screen layouts (screens/*/layouts/), from one script
+python scripts/make_layouts.py                # the shipped screen layouts (screens/*/layouts/ and vehicles/generic/layouts/), from one script
 ```
 
 The harnesses are the only way to exercise the firmware's logic without
@@ -60,6 +66,17 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
 
 ## Rules from the owner - always
 
+- **Nothing done for other cars may change the owner's Subaru** ("do not under
+  any circumstances hurt my code of the subaru", 2026-12-19). Work for other
+  cars is done on the `general` branch and goes into `main` only when he asks
+  (he did on 2026-12-20: pull request #40, the forks and the generic core).
+  His car is the `subaru/legacy-bm-2010` fork, the master's default build
+  (`master-bridge`, and every build that names no fork). Before pushing
+  anything on `general`: `python scripts/owner_car_unchanged.py` (and
+  `--psram`) must report every scenario of `main` the same - every CAN frame
+  and ESP-NOW packet his master sends, at the same moment (CI runs it on the
+  `general` pull request). A difference is a change to his car: find it
+  (`--show <scenario>`) and put it behind a fork, never accept it.
 - **Never disable or reduce what the master does on the active bus.** New
   safety behaviour must add to it (the bus guard, the power-on settle wait,
   listen-only are all opt-out-able extras), never remove requests or learning.
@@ -549,6 +566,127 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   bus behaviour alone back to the defaults that transmit, receive and cannot
   break the bus. Keeps the bitrate, pacing, displays, Wi-Fi and everything
   learned - Factory reset does not (`bus_defaults`).
+- **Car-type forks** (`vehicles/README.md`, `master/src/Vehicle.*`;
+  `fork_owner_defaults`, `fork_subaru`, `fork_generic_on_subaru`): one fork is
+  compiled into each master firmware (`-D VEHICLE_PROFILE`, one
+  platformio.ini environment each - `master-bridge` the owner's and the
+  default, `subaru`, `generic`; a build that names none is the owner's). A
+  fork is a row of `PROFILES` in Vehicle.cpp - its parent, a new master's
+  `bitrate_kbps` and `obd_id_bits`, whether it is a Subaru (SSM2 in Auto
+  without a VIN, never given up on) and whether it knows the BM Legacy's body
+  computers (DiagCodes' `BASE_ECUS`) - and a directory under `vehicles/`
+  with what its car needs besides the firmware (layouts, presets, notes).
+  `check_sync.py` holds the three together, and that `pio run` builds the
+  owner's car only (`default_envs`: with several environments and none,
+  `-t upload` would flash every one in turn). The simulator runs as the
+  owner's fork unless a scenario calls `vehicleSelect()` before `boot()`.
+  `/api/live` `vehicle` {key, name, chain}, boot log "boot: firmware for".
+  The generic fork's screens are `vehicles/generic/layouts/{round,cluster}.json`
+  (the end of `scripts/make_layouts.py`: standard OBD-II values only, its own
+  globals - nothing read from the owner's layouts, which it leaves
+  byte-identical; `layout_generic`, `layout_tour_generic` in the shared
+  ui_tests.cpp).
+- **Other cars** (2026-12-19; `obd_29bit_*`, `obd_11bit_no_29`,
+  `other_make_ssm_refused`, `no_vin_ssm_silent`, `subaru_ssm_keeps_trying`,
+  `bitrate_*`): nothing in the generic core may assume the car is a Subaru,
+  or that the bus is 500 kbit/s with 11-bit identifiers - and nothing may
+  change for the owner's car (his fork pins 500, 11-bit and SSM2). Three
+  things find the car:
+  - *Identifiers* (`obd_id_bits`: 0 Auto, 11, 29; Settings > Advanced >
+    Requests; `/api/live` `obd.ids29`): ISO 15765-4's 29-bit form - 0x18DB33F1
+    to all, 0x18DAxxF1 to one computer, answers on 0x18DAF1xx (the engine
+    0x10, the gearbox 0x18 by convention) - is asked once the 11-bit form
+    went unanswered both ways (four physical probes, then 0x7DF; `obdTry29()`,
+    with its own flag `s_obd29Probe` - everything else sees the car as 11-bit
+    until it answers), never once 11-bit physical answered, and never in a
+    Subaru fork (`obd_id_bits` 11 there). Everything that asks the car goes
+    through main.cpp's addressing layer - `obdFunctionalId()`,
+    `obdRequestId(n)`, `obdResponseId(n)`, `obdEcuOf()` (an answer's computer;
+    a 29-bit car's other computers take free slots as they answer),
+    `obdIsDiagId()` - never a literal 0x7DF/0x7E0/0x7E8: the poller, the
+    code reader (DiagCodes), the ELM327 bridge (an app's 11-bit IDs mapped
+    with `obdCarId()`). `isoExchange()` takes IDs above 0x7FF as 29-bit.
+  - *The make* (`vehicleMake()`, `vehicleIsSubaru()`; the portal's header):
+    from the VIN's manufacturer code (`WMI_MAKES` in Vehicle.cpp: "JF", "4S3",
+    "4S4", "4S6" Subaru, about 90 others). SSM2 is Subaru's: in Auto it is
+    not asked of a car whose VIN names another make, and on one not known
+    to be a Subaru (no VIN, no SSM2 ROM ID ever read) it stops for the drive
+    after a refusal (7F AA) or three unanswered inits (`diagSsmInitFailed()`).
+    A Subaru fork - the owner's - is a Subaru whatever the VIN says and
+    keeps trying as before. DiagCodes' built-in body computers are the BM
+    Legacy's and are asked only by its fork; the ones a scan finds are asked
+    on any car (and the engine/gearbox slots take the 29-bit addresses only
+    once the car is found to answer so).
+  - *The bitrate* (`bitrate_kbps` 0 = Auto, a new generic master's default; Settings >
+    CAN connection; `/api/live` `bus.bitrate`, `bus.rate_found`): listen-only
+    with the TX pad off (and the CAN Pal's SLNT high) until three frames have
+    come in clean, more than the errors at that rate; errors more than four
+    to a clean frame, after 400 ms, try the next of 500, 250, 125, 1000
+    (`RATE_TRY`). The rate found goes to NVS ("can"/"rate", its place in
+    RATE_TRY) and is tried first next boot; a silent bus proves nothing and
+    changes nothing. A settings file without `bitrate_kbps` - every older
+    master's - loads as 500, set, so the owner's master never searches. Only
+    the RX task reinstalls (`s_twaiReinstall`), and the guard keeps the
+    controller listen-only while `!s_rateProven`. The simulator's bus has a
+    rate (`sim::busKbps`): a controller at another one hears only errors and
+    is acknowledged by nobody, and `wrongRateFlags`/`wrongRateTx` count what
+    it would have done to the car's frames (0, or the test fails).
+  OBD-II that is not CAN (ISO 9141 / KWP2000 on the K-line, pin 7; SAE
+  J1850, pins 2 and 10 - most cars before 2008) goes through a chip (below).
+  The learner, the teach, the computers' scan, the codes and the odometer
+  (SSM2's, else PID A6) need nothing car-specific.
+- **A car without CAN: an ELM327-type chip** (`master/src/ObdChip.*`;
+  `chip_on`, `chip_rx` 16, `chip_tx` 15, `chip_baud` 38400, `chip_proto` 0;
+  Settings > Advanced > Requests; `/api/live` `chip`; `chip_*` scenarios):
+  an ELM327 or STN chip wired to the OBD port speaks the K-line or J1850, the
+  master asks it over UART2 in its AT language - ATZ, ATE0 ATL0 ATS0 ATH0
+  ATAT1, a protocol (`chip_proto`, or the search 3, 4, 5, 1, 2: the K-line
+  first, then J1850 - never a CAN protocol 6-9, which the master reads itself
+  and which a wrong bitrate would disturb), the PID bitmaps, then `Cfg.pids`'
+  rows the car has (not faster than 250 ms), each answer decoded by the CAN
+  poller's own `decodeObdPidData()` (`masterObdDecode()`), the VIN (09 02)
+  into the settings, the stored codes (03) every minute
+  (`codesFromChip()` in DiagCodes.cpp, the one file with DtcText.h). Its task
+  (5 KB, its answer buffer and rows from the heap) starts only with `chip_on`,
+  before `learnerBegin()`, and reads a car only while `obd_wake` says it is
+  on and the master's CAN controller has heard nothing for 15 s
+  (`chip_can_car`: on a CAN car the chip is never even reset); while it reads,
+  `diagObdWanted()` is false - the CAN poller stands down (`chip_kline_car`:
+  not one CAN frame). Its pins count as taken only with `chip_on`, so the
+  owner's pin choices are as before. The simulator's chip (sim_chip.cpp) is an
+  ELM327 v1.5 with a car on `sim::chip.carProto` behind it, answering with the
+  CAN car's own PIDs (`sim::ecmPidAnswer`). Not tried on a car or a chip:
+  clones' AT dialects, the K-line's real pace. An ELM327 board's UART is
+  usually 5 V: a level shifter to the ESP32 (3.3 V only).
+- **A quiet OBD port** (`obd_wake`, `vbat_pin`, `vbat_div`, `vbat_run_v`;
+  Settings > Advanced > Requests; `/api/live` `vbat` {v, running, quiet,
+  wake}; `gateway_*`, `quiet_port_rules`): a car with a gateway (many newer
+  VW group, BMW, Mercedes, Stellantis cars) carries nothing on its OBD port
+  until a tester asks, so to the master it is always off and "Off means off"
+  sends nothing (`gateway_off_means_off`). `obd_wake` 0 - the default, the
+  owner's - is exactly that, and every check below is a no-op then
+  (`s_quietUpMs` stays 0). 1: asked while the supply on `vbat_pin` (OBD pin
+  16 through a divider, ratio `vbat_div`, to an ADC1 GPIO 1, 2, 7-10 -
+  `MasterConfig::vbatPinFree`; ADC2 cannot be read with Wi-Fi on) has held
+  `vbat_run_v` (13.2 V, the alternator charging) 2 s, until it has been
+  0.4 V under it for 10 s (`quietPortTick()`, housekeeping task, every
+  250 ms; flags, not zero stamps - a stamp of `now | 1` read back as 49 days
+  in the first version). 2: whenever the master is on - only on a switched
+  (ignition) supply. While it is on: `diagGuardOk()` and the OBD-II poller do
+  not wait for traffic; the settle wait counts from when it came on
+  (`txSettleLeft()`, which every transmit decision uses - counted from the
+  first answer it would stop the asking that keeps the answers coming;
+  `gateway_settle_wait`); the master does not sleep; busGuardTask still
+  aborts a frame of ours nobody acknowledges; an Auto bitrate is the one
+  found before, else 500 (nothing to listen to). With 1 the master also
+  wakes from deep sleep every 30 s (`VBAT_WAKE_S`, timer wake beside ext0)
+  and goes straight back from `setup()` - before the radio or the CAN
+  controller start, the TX pad and SLNT latched - while the engine is off
+  (`gateway_timer_wake_off`). The simulator's gateway (`ecu.gateway`) passes
+  only answers (scheduled replies), its supply is `sim::supplyV` on
+  `sim::vbatPin`, `sim::wakeCause` and `sleepTimerUs` the sleep. Not tried
+  on a car: which gateways answer at 70 requests a second, the divider's
+  reading against a meter (trim `vbat_div`), the current the 30 s wakes cost.
 - **CAN bit timing** (`can_timing`, default 2): 87.5 % sample point, SJW 2 and
   triple sampling - the Arduino-CAN profile vehicle buses want; the ESP-IDF
   preset (80 %, single sample) is 0. The portal Bus tab's "What the errors

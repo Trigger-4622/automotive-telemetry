@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+"""The owner's car, unchanged.
+
+Builds the master simulator twice - from this checkout and from a reference
+(origin/main unless --ref says otherwise) - runs every scenario the reference
+has on both, and compares what the master did that anything outside it could
+see: every CAN frame it sent and every ESP-NOW packet it broadcast, in order
+and on the simulator's clock (master/test_host/sim/sim_trace.cpp).
+
+    python scripts/owner_car_unchanged.py                    # every scenario, against origin/main
+    python scripts/owner_car_unchanged.py --psram            # ...on a module with 8 MB of PSRAM
+    python scripts/owner_car_unchanged.py auto device_config # just these
+    python scripts/owner_car_unchanged.py --ref <git ref>    # against another reference
+    python scripts/owner_car_unchanged.py --show auto        # the first difference, frame by frame
+
+Why: the master in this checkout is meant to work on any car, but the owner's
+2010 Legacy B4 must behave exactly as it did. Every scenario the reference has
+drives the owner's kind of car (the simulator's Subaru, the car's own settings
+files), and the scenarios run this checkout's firmware as the owner's fork
+(VEHICLE_PROFILE's default), so each one's bus and radio traffic must match
+the reference's to the frame. A difference is a change to the owner's car.
+
+The reference is checked out into a temporary git worktree (never the branch
+itself) and gets two one-line hooks and sim_trace.cpp, test-harness files
+only. Needs what master/test_host/run.py needs (g++, ArduinoJson from one
+`pio run -d master`).
+"""
+import argparse
+import concurrent.futures as cf
+import importlib.util
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TRACE_SRC = os.path.join(ROOT, "master", "test_host", "sim", "sim_trace.cpp")
+RADIO_HOOK_AFTER = "    if (!s_espInit) return ESP_FAIL;\n"
+RADIO_HOOK = "    { extern void simTraceRadio(const uint8_t *, size_t); simTraceRadio(data, len); }\n"
+EXIT_HOOK_OLD = "    std::fflush(stdout);\n    std::_Exit(s_fails ? 1 : 0);\n"
+EXIT_HOOK_NEW = ("    std::fflush(stdout);\n"
+                 "    { extern void simTraceWrite(const char *, int); simTraceWrite(s_sc->name, s_fails); }\n"
+                 "    std::_Exit(s_fails ? 1 : 0);\n")
+
+
+def git(*args, cwd=ROOT):
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+
+
+def prepare_reference(ref, where):
+    """The reference in a detached worktree, with the trace hooks put in."""
+    r = git("worktree", "add", "--detach", where, ref)
+    if r.returncode:
+        sys.exit("git worktree add %s failed: %s" % (ref, r.stderr.strip()))
+    th = os.path.join(where, "master", "test_host")
+    dst = os.path.join(th, "sim", "sim_trace.cpp")
+    if not os.path.exists(dst):
+        shutil.copy(TRACE_SRC, dst)
+    p = os.path.join(th, "sim", "sim_platform.cpp")
+    with open(p) as f:
+        s = f.read()
+    if "simTraceRadio" not in s:
+        if s.count(RADIO_HOOK_AFTER) != 1:
+            sys.exit("the reference's esp_now_send has no place for the radio hook")
+        s = s.replace(RADIO_HOOK_AFTER, RADIO_HOOK_AFTER + RADIO_HOOK)
+        with open(p, "w") as f:
+            f.write(s)
+    p = os.path.join(th, "tests", "scenarios.cpp")
+    with open(p) as f:
+        s = f.read()
+    if "simTraceWrite" not in s:
+        if s.count(EXIT_HOOK_OLD) != 1:
+            sys.exit("the reference's mainTask has no place for the trace hook")
+        s = s.replace(EXIT_HOOK_OLD, EXIT_HOOK_NEW)
+        with open(p, "w") as f:
+            f.write(s)
+    # ArduinoJson for the harness: this checkout's (run.py looks in master/.pio).
+    pio = os.path.join(ROOT, "master", ".pio")
+    if os.path.isdir(pio) and not os.path.exists(os.path.join(where, "master", ".pio")):
+        os.symlink(pio, os.path.join(where, "master", ".pio"))
+    return th
+
+
+def load_runner(test_host, tag):
+    spec = importlib.util.spec_from_file_location("run_" + tag, os.path.join(test_host, "run.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def build(test_host, tag):
+    """That tree's own run.py builds its own simulator, its own way."""
+    mod = load_runner(test_host, tag)
+    print("building %s ..." % tag, flush=True)
+    env = mod.build()
+    return mod, env
+
+
+def run_list(mod, env):
+    """The runs run.py would make: one per scenario, device_config once per fixture."""
+    import glob
+    fixtures = sorted(glob.glob(os.path.join(mod.HERE, "fixtures", "*.json")))
+    runs = []
+    for n in mod.scenarios(env):
+        if n == "device_config":
+            runs += [(n, f) for f in fixtures]
+        else:
+            runs.append((n, None))
+    return runs
+
+
+def run_traced(mod, env, name, config, out_dir, full=False):
+    label = name if not config else "%s[%s]" % (name, os.path.splitext(os.path.basename(config))[0])
+    trace = os.path.join(out_dir, label + ".trace")
+    if os.path.exists(trace):
+        os.remove(trace)
+    e = dict(env, SIM_TRACE=trace, RAWREC_OUT=os.path.join(out_dir, label))
+    e.setdefault("DEVICE_CONFIG", os.path.join(mod.HERE, "fixtures", "car_config_2026-09-25.json"))
+    if config:
+        e["DEVICE_CONFIG"] = config
+    if full:
+        e["SIM_TRACE_FULL"] = "1"
+    try:
+        r = subprocess.run([mod.EXE, name], capture_output=True, text=True, env=e, timeout=900)
+        code = r.returncode
+    except subprocess.TimeoutExpired:
+        code = 99
+    head = None
+    if os.path.exists(trace):
+        with open(trace) as f:
+            lines = f.read().splitlines()
+        head = lines[0] if lines else None
+        body = lines[1:]
+    else:
+        body = []
+    return label, code, head, body
+
+
+def summary(head):
+    """'name fails=n can=..:.. radio=..:..' -> (can, radio)."""
+    if not head:
+        return None
+    parts = dict(p.split("=", 1) for p in head.split()[1:])
+    return parts.get("can"), parts.get("radio")
+
+
+def first_difference(a, b):
+    for i, (x, y) in enumerate(zip(a, b)):
+        if x != y:
+            return i, x, y
+    if len(a) != len(b):
+        i = min(len(a), len(b))
+        return i, a[i] if i < len(a) else "(end)", b[i] if i < len(b) else "(end)"
+    return None
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("scenarios", nargs="*")
+    ap.add_argument("--ref", default="origin/main")
+    ap.add_argument("--psram", action="store_true")
+    ap.add_argument("--show", metavar="SCENARIO")
+    ap.add_argument("--keep", action="store_true", help="keep the reference worktree")
+    a = ap.parse_args()
+    if a.psram:
+        os.environ["SIM_PSRAM_KB"] = "8192"
+
+    tmp = tempfile.mkdtemp(prefix="owner_car_")
+    ref_tree = os.path.join(tmp, "reference")
+    try:
+        ref_th = prepare_reference(a.ref, ref_tree)
+        here_th = os.path.join(ROOT, "master", "test_host")
+        ref_mod, ref_env = build(ref_th, "reference")
+        here_mod, here_env = build(here_th, "this checkout")
+        ref_runs = run_list(ref_mod, ref_env)
+        here_names = set(here_mod.scenarios(here_env))
+        wanted = set(a.scenarios + ([a.show] if a.show else []))
+        runs = [r for r in ref_runs if (not wanted or r[0] in wanted)]
+        missing = sorted({n for n, _ in runs if n not in here_names})
+        runs = [r for r in runs if r[0] in here_names]
+        out_ref, out_here = os.path.join(tmp, "ref"), os.path.join(tmp, "here")
+        os.makedirs(out_ref)
+        os.makedirs(out_here)
+        full = bool(a.show)
+        jobs = []
+        with cf.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as ex:
+            for n, cfg in runs:
+                jobs.append((ex.submit(run_traced, ref_mod, ref_env, n, cfg, out_ref, full),
+                             ex.submit(run_traced, here_mod, here_env, n, cfg, out_here, full)))
+            same, differ, broken = [], [], []
+            for jr, jh in jobs:
+                lr, cr, hr, br = jr.result()
+                _, ch, hh, bh = jh.result()
+                sr, sh = summary(hr), summary(hh)
+                if sr is None or sh is None:
+                    broken.append((lr, cr, ch))
+                    print("  ??   %-44s no trace (exit %s here, %s on the reference)" % (lr, ch, cr))
+                    continue
+                if sr == sh:
+                    same.append(lr)
+                    print("  same %-44s can %s  radio %s" % (lr, sh[0].split(":")[0], sh[1].split(":")[0]))
+                else:
+                    differ.append(lr)
+                    print("  DIFF %-44s can %s vs %s, radio %s vs %s" % (
+                        lr, sh[0], sr[0], sh[1], sr[1]))
+                    if full:
+                        d = first_difference(bh, br)
+                        if d:
+                            i, x, y = d
+                            print("       first difference at line %d of the trace:" % (i + 1))
+                            print("         this checkout: %s" % x)
+                            print("         reference:     %s" % y)
+        print()
+        if missing:
+            print("not in this checkout (left out): " + ", ".join(missing))
+        print("%d the same, %d different, %d without a trace" % (len(same), len(differ), len(broken)))
+        if differ:
+            print("different: " + ", ".join(differ))
+            print("(--show <scenario> for the first frame that differs)")
+        sys.exit(1 if differ or broken else 0)
+    finally:
+        if not a.keep:
+            git("worktree", "remove", "--force", ref_tree)
+            shutil.rmtree(tmp, ignore_errors=True)
+        else:
+            print("kept: " + tmp)
+
+
+if __name__ == "__main__":
+    main()

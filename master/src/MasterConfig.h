@@ -427,6 +427,10 @@ public:
                                         natural rate slows learning under a
                                         flood of unknown frames.                */
     uint8_t  obdAddressing = 0;    /**< 0 auto, 1 engine ECU, 2 all ECUs.      */
+    /** OBD-II identifiers (ISO 15765-4): 11 (0x7DF/0x7E0/0x7E8), 29
+     *  (0x18DB33F1/0x18DAxxF1/0x18DAF1xx), or 0: 11-bit until a probe shows
+     *  the car answers only 29-bit (main.cpp, obdTry29). */
+    uint8_t  obdIdBits    = 0;
     uint8_t  obdOrder     = 0;     /**< Which due PID is asked first: 0 the one
                                         most overdue for its own period (so a
                                         50 ms PID keeps its share when there is
@@ -456,7 +460,7 @@ public:
 
     /** @name Boot-time — a reboot is required, and the UI says so
      *  @{ */
-    uint16_t bitrateKbps = CAN_BITRATE_KBPS;     /**< 125, 250, 500, 1000.  */
+    uint16_t bitrateKbps = CAN_BITRATE_KBPS;     /**< 125, 250, 500, 1000; 0 = find it. */
     uint8_t  wifiChannel = TELEMETRY_WIFI_CHANNEL; /**< Must match slaves.  */
     char     apSsid[33]  = "Telemetry-Master-Config";   /**< 1-32 bytes.  */
     char     apPass[64]  = "";   /**< 8-63 bytes; fewer = open AP.          */
@@ -557,6 +561,33 @@ public:
     int8_t   canRxPin    = CAN_RX_GPIO;
     /** @return true for a GPIO the CAN pair may be on: 1, 2, 4, 5, 7-18, 21. */
     static bool canPinOk(int pin);
+    /** Asking an OBD port that says nothing until asked (obd_wake: a gateway
+     *  car, where the port carries no traffic until a tester asks, so to the
+     *  master the car always looks off): 0 never - nothing is sent on a quiet
+     *  bus ("Off means off", the default and the owner's); 1 while the supply
+     *  on vbat_pin says the engine runs (vbat_run_v); 2 whenever the master
+     *  is on - only for a master on a switched (ignition) supply, never OBD
+     *  pin 16, which is live with the car off. Read as it changes. */
+    uint8_t  obdWake     = 0;
+    /** The car's supply, through a divider, on an ADC1 GPIO (vbatPinFree),
+     *  -1 = not wired. vbat_div is the divider's ratio (47k over 10k: 5.7). */
+    int8_t   vbatPin     = -1;
+    float    vbatDiv     = 5.7f;
+    /** At or above it the engine runs: the alternator charging (13.2 V). */
+    float    vbatRunV    = 13.2f;
+    /** @return true for a GPIO the supply may be read on: ADC1 (1-10) but the
+     *  strapping pin 3 and the light sensor (6). */
+    static bool vbatPinFree(int pin);
+    /** An ELM327-compatible chip on UART2 for a car without CAN on its OBD
+     *  port (ObdChip.h): chip_on (read at boot), its pins (free GPIOs, as the
+     *  HC-05's; they count as taken only with chip_on), its baud rate (an
+     *  ELM327's 38400, an STN1110's 9600) and the protocol (0: search the
+     *  K-line and J1850 ones; 1-9 the ELM numbers, one alone). */
+    bool     chipOn      = false;
+    int8_t   chipRxPin   = 16;
+    int8_t   chipTxPin   = 15;
+    uint32_t chipBaud    = 38400;
+    uint8_t  chipProto   = 0;
     /** @brief What a drive log records out of the box: enough to compare
      *         SI-Drive modes (boost against its target, load, timing). */
     static void defaultLogIds(std::vector<uint16_t> &ids);

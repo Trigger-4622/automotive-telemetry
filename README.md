@@ -6,7 +6,7 @@
 
 Project site and renders: **[trigger-4622.github.io/automotive-telemetry](https://trigger-4622.github.io/automotive-telemetry/)**
 
-Free, open-source ESP32 firmware for reading car data and broadcasting it over ESP-NOW. Started on a 2010 Subaru Legacy B4 (BM, EJ204, TR690 CVT, 500 kbps HS-CAN). One master node on the OBD port listens to CAN, polls OBD-II and Subaru SSM2 for what is not broadcast, learns passive frame layouts against the ECU, and sends packed engineering units to `FF:FF:FF:FF:FF:FF`.
+Free, open-source ESP32 firmware for reading car data and broadcasting it over ESP-NOW. Started on a 2010 Subaru Legacy B4 (BM, EJ204, TR690 CVT, 500 kbps HS-CAN). One master node on the OBD port listens to CAN, polls OBD-II (any car with CAN OBD-II) and, on a Subaru, SSM2 for what is not broadcast, learns passive frame layouts against the ECU, and sends packed engineering units to `FF:FF:FF:FF:FF:FF`.
 
 Any ESP32 on the same Wi-Fi channel can listen with zero pairing and zero changes to the master, up to ~100 m line-of-sight:
 
@@ -61,6 +61,7 @@ Full breakdown: [`docs/FEATURES.md`](docs/FEATURES.md)
 - Both display projects (`screen1-round` with 56 KB LVGL heap and OpenSCAD pod; `screen2-cluster` with 2 MB LVGL pool in PSRAM), three-display car layouts (`scripts/make_layouts.py`), driving views (`gmeter`, `perf`, `park`, `car`, `cvt`), `AutoScreen` rules, global watchdog, live day/night backlight, and streamed Gauge Studio saves.
 
 **Experimental (simulator / QEMU tested, waiting on full car validation):**
+- Any car with CAN OBD-II (ISO 15765-4): finds the bitrate by listening (500/250/125/1000 kbps, transmitter off until frames come in clean, remembered), 11-bit or 29-bit OBD-II identifiers (`0x7DF`/`0x7E0` or `0x18DB33F1`/`0x18DA10F1`), and the make from the VIN; SSM2 is asked only of Subarus (`bitrate_kbps` 0 = Auto, `obd_id_bits`). Gateway cars whose OBD port is silent until asked: `obd_wake` with the supply on a GPIO or a switched supply. K-line and J1850 cars: an ELM327-type chip on UART2 (`chip_on`). Car-type forks - generic, Subaru, the owner's Legacy - each their own firmware build ([`vehicles/`](vehicles/README.md)); the owner's car checked frame for frame against `main` (`scripts/owner_car_unchanged.py`).
 - Smart Bluetooth ELM327 bridge ([`master/src/Elm327.h`](master/src/Elm327.h), [`master/ELM327_SMART_BRIDGE.md`](master/ELM327_SMART_BRIDGE.md)): BLE (`0xFFF0`/`0xFFE0`) and HC-05 Classic (UART1), zero-CAN-TX RAM cache, off by default (`elm_on`).
 - PSRAM black box (`RawRec.*`): continuous ~10 min ring (~5.3 MB on N16R8), saves `/bb/blackbox.rec` on MIL, new DTC, or Keep.
 - Generic computer discovery and "Talk to one computer" ([`master/src/Computers.h`](master/src/Computers.h), [`master/src/Biu.h`](master/src/Biu.h)): scans `0x700`-`0x7F7` and 29-bit, reads `21` blocks, `22 hh00` DID bitmaps, and `30 xx 01` outputs, nothing hardcoded.
@@ -77,7 +78,7 @@ Details: [`docs/ROADMAP.md`](docs/ROADMAP.md)
 1. **Phase 1 — More Subaru CAN models (`2005-2024+`):** Presets for Gen 1 (`BL`/`BP`, `GR`/`GV`, `SH`), Gen 2 (`BM`/`BR`), Gen 3 (`GP`/`GJ`, `SJ`, `VA`, `ZC6`), and Gen 4 (`SGP`); fix 12-vs-14-bit RPM width, single-wheel speed selection, and zero-stop offset; suggest presets from VIN/ROM/CAN IDs.
 2. **Phase 2 — More SSM versions:** Split `Ssm2.cpp` into transport-independent `Ssm2Codec`, add `0x7E1` TCM/CVT SSM2 polling, FA/FB/EE20 parameter sets, SSM-III/IV over UDS (`0x22`/`0x2A`), optional pre-1999 SSM1.
 3. **Phase 3 — K-Line (`1999-2008` Subarus and ISO/KWP):** Add `L9637D`/`MC33660` on `UART1` (OBD pin 7) + `ADC1` battery voltage wake to the same ESP32-S3 master for 4800-baud SSM2-over-K-Line, ISO 14230-4 fast init, and ISO 9141-2 slow init.
-4. **Phase 4 — Generic OBD-II and extra listener nodes:** Auto-detect `500k`/`250k` 11/29-bit CAN and K-Line, walk `0x00`-`0xC0` PID bitmaps, add `opendbc` converter, and publish reference sketches for a garage MQTT receiver (`nodes/home-station/`) and chassis relay board (`nodes/relay-controller/`).
+4. **Phase 4 — Generic OBD-II and extra listener nodes:** CAN bitrate and 11/29-bit detection, gateway cars and K-line/J1850 cars through an ELM327-type chip done (simulator-tested); still to come: a native K-line transceiver, walk `0x00`-`0xC0` PID bitmaps, add `opendbc` converter, and publish reference sketches for a garage MQTT receiver (`nodes/home-station/`) and chassis relay board (`nodes/relay-controller/`).
 
 ---
 
@@ -85,7 +86,8 @@ Details: [`docs/ROADMAP.md`](docs/ROADMAP.md)
 
 ```bash
 # Flash (plain upload preserves settings, learned signals, layouts, and touch_cal)
-pio run -d master -t upload
+pio run -d master -t upload                  # the 2010 Legacy B4 (the default build)
+pio run -d master -e generic -t upload       # another car type (-e generic or -e subaru)
 pio run -d screens/screen1-round -t upload
 pio run -d screens/screen2-cluster -t upload
 ```
@@ -98,7 +100,24 @@ SKIP_PIO=1 bash scripts/cloud-setup.sh --force   # once on Linux
 python3 scripts/test_all.py                      # sync + master + master-psram + screen1 + screen2
 ```
 
-GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs all five test suites and builds all three firmwares on every PR and push to `main`, attaching screen renders and the OTA `master-firmware` binary.
+GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs all five test suites and builds all three firmwares - the master also as its generic and Subaru forks - on every PR and push to `main`, attaching screen renders and the OTA `master-firmware` binary (and one per fork). A pull request from `general` must also leave the 2010 Legacy's master frame-for-frame the same as `main` ([`scripts/owner_car_unchanged.py`](scripts/owner_car_unchanged.py)).
+
+---
+
+## Car types and branches
+
+The master is one generic core with a fork per car type, each its own firmware build ([`vehicles/`](vehicles/README.md)):
+
+```text
+generic                  any car with CAN OBD-II          pio run -d master -e generic
+└── subaru               + SSM2, 500 kbps, 11-bit IDs     pio run -d master -e subaru
+    └── legacy-bm-2010   + the BM Legacy's computers      pio run -d master   (the default)
+```
+
+| Branch | What it holds |
+|---|---|
+| `main` | Everything: the 2010 Legacy B4 (the default build) and every other car type. |
+| `general` | Work for other cars, merged into `main` when the owner asks; its pull requests are checked frame for frame against `main`. |
 
 ---
 
@@ -110,10 +129,11 @@ GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs all
 | [`master/`](master/) | Master firmware, [`BRINGUP.md`](master/BRINGUP.md), [`ELM327_SMART_BRIDGE.md`](master/ELM327_SMART_BRIDGE.md), [`P1718_DIAGNOSIS.md`](master/P1718_DIAGNOSIS.md), [`configs/`](master/configs/README.md) |
 | [`screens/screen1-round/`](screens/screen1-round/) | 1.28" ESP32-C3 display, [`layouts/`](screens/screen1-round/layouts/README.md), [`enclosure/`](screens/screen1-round/enclosure/README.md) |
 | [`screens/screen2-cluster/`](screens/screen2-cluster/) | 4.3" JC4827W543 display, [`layouts/`](screens/screen2-cluster/layouts/README.md) |
-| [`scripts/`](scripts/) | `test_all.py`, `check_sync.py`, `make_layouts.py`, `cloud-setup.sh` |
+| [`vehicles/`](vehicles/README.md) | Car-type forks: [`generic/`](vehicles/generic/README.md) (with its screen layouts), [`subaru/`](vehicles/subaru/README.md), [`subaru/legacy-bm-2010/`](vehicles/subaru/legacy-bm-2010/README.md) (where the owner's car's files are) |
+| [`scripts/`](scripts/) | `test_all.py`, `check_sync.py`, `make_layouts.py`, `owner_car_unchanged.py`, `cloud-setup.sh` |
 
 ## Contributing
 
-You can work on the master or displays using the PC simulators with no hardware attached. Helpful contributions: car presets in [`master/configs/`](master/configs/), testing experimental features on other cars via [Issues](https://github.com/Trigger-4622/automotive-telemetry/issues), or sharing ESP-NOW listener sketches (garage MQTT, shift lights, relays) built on `MasterPacket.h`.
+You can work on the master or displays using the PC simulators with no hardware attached. Helpful contributions: car presets in [`master/configs/`](master/configs/) or a car type's fork in [`vehicles/`](vehicles/README.md), testing experimental features on other cars via [Issues](https://github.com/Trigger-4622/automotive-telemetry/issues), or sharing ESP-NOW listener sketches (garage MQTT, shift lights, relays) built on `MasterPacket.h`.
 
 Cloud coding sessions read [`CLAUDE.md`](CLAUDE.md) and run `scripts/cloud-setup.sh` automatically (allow `*.platformio.org` if cross-compiling ESP32 binaries in the cloud).

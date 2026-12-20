@@ -7,8 +7,8 @@ The master node knows about CAN IDs, OBD-II PIDs, and Subaru SSM2 addresses. Dis
 ```mermaid
 flowchart LR
     subgraph Car["OBD-II port"]
-        CAN["500 kbps HS-CAN<br/>Broadcast + ISO-TP<br/>OBD-II / SSM2 / UDS / KWP"]
-        KLINE["K-Line (Phase 3)<br/>Pin 7 · UART1"]
+        CAN["HS-CAN, 500 / 250 / 125 / 1000 kbps<br/>Broadcast + ISO-TP<br/>OBD-II 11/29-bit / SSM2 / UDS / KWP"]
+        KLINE["K-line / J1850 (opt-in)<br/>ELM327-type chip · UART2"]
     end
 
     subgraph Master["Master node (ESP32-S3, 16 MB)"]
@@ -84,6 +84,8 @@ MetricEntry (7 B): uint16 metric_id · float value · uint8 flags
 | `GPIO 6` | `NIGHT_LDR` (opt.) | ADC1 divider if not using the car's light switch over CAN/SSM2. |
 | `GPIO 17 / 18` | `UART1 TX / RX` | Optional HC-05 Classic BT module (or planned Phase 3 K-Line transceiver). |
 | `GPIO 7 / 8` | `HC-05 KEY / STATE` | Optional AT setup and phone-connection detection. |
+| `GPIO 16 / 15` | `UART2 RX / TX` | Optional ELM327-type chip for K-line and J1850 cars (`chip_on`, `chip_rx`, `chip_tx`). |
+| ADC1 GPIO (opt.) | Supply sense | OBD pin 16 through a divider (`vbat_pin`, `vbat_div`) for cars whose OBD port is silent until asked (`obd_wake`). |
 | `OBD 6 / 14` | `CANH / CANL` | Twisted stub under ~30 cm. |
 | `OBD 16 / 4, 5` | `+12 V / GND` | Permanently live pin 16 into a fused automotive 12 V to 5 V buck. |
 
@@ -109,4 +111,11 @@ Never run `pio run -t uploadfs` on either display: it replaces the settings part
 2. **Host simulators (`python3 scripts/test_all.py`):**
    - `master` and `master-psram`: unmodified master firmware against a deterministic FreeRTOS mock (`sim_rtos`) and simulated car (`sim_bus`: TWAI error counters, listen-only erratum, ECM, TCM P1718 watchdog, other computers, VDC slope/bank, ELM327 app quirks, radio loss, flash faults) plus Node.js `portal_teach` tests.
    - `screen1` and `screen2`: unmodified UI, `TelemetryStore`, and `ConfigManager` rendered with real LVGL 8.4 into PNGs (`test_host/shots/`), with 32-bit ESP32 TLSF heap estimates (`-m32`) and Node.js `studio_tests.js`.
-3. **QEMU (`master/test_qemu/`):** Real Xtensa ESP32-S3 binary running across both cores with real stacks, heap pressure tests (`--upload`), bootloader OTA rollback (`--ota`), PSRAM black box (`--psram --blackbox`), and candump drive replays (`--replay`).
+3. **The owner's car (`scripts/owner_car_unchanged.py`):** Builds the master simulator from the checkout and from `main`, runs every scenario `main` has on both, and compares every CAN frame and ESP-NOW packet the 2010 Legacy's master sends, at the same moment (CI, on pull requests from `general`).
+4. **QEMU (`master/test_qemu/`):** Real Xtensa ESP32-S3 binary running across both cores with real stacks, heap pressure tests (`--upload`), bootloader OTA rollback (`--ota`), PSRAM black box (`--psram --blackbox`), and candump drive replays (`--replay`).
+
+---
+
+## 5. Car types (forks)
+
+One master firmware, compiled as one fork of a tree ([`vehicles/README.md`](../vehicles/README.md)): `generic` (any car with CAN OBD-II: the bitrate found by listening, 11- or 29-bit OBD-II identifiers, the make from the VIN), `subaru` (adds SSM2, pins 500 kbps and 11-bit identifiers) and `subaru/legacy-bm-2010` (adds the BM Legacy's body and chassis computers: the owner's car and the default build). A fork is a row of `PROFILES` in [`master/src/Vehicle.cpp`](../master/src/Vehicle.cpp), an environment in [`master/platformio.ini`](../master/platformio.ini) (`-D VEHICLE_PROFILE=...`) and a directory under `vehicles/` for its layouts, presets and notes; `check_sync.py` keeps the three together. The displays run the same firmware on every car: a fork's screens are its layouts.

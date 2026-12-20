@@ -56,6 +56,7 @@
 #include "Ssm2.h"
 #include "Computers.h"
 #include "DiagCodes.h"
+#include "ObdChip.h"
 #include "FwUpdate.h"
 #include "DriveLog.h"
 #include "RawRec.h"
@@ -527,15 +528,59 @@ bool diagObdSettled() { return s_obdSettled; }
  * finished a full pass - so it can see what OBD-II covers and ask for the
  * rest - or once OBD-II has proved the ECU will not answer it at all.
  */
+/*
+ * Which car this is (Vehicle.cpp: the fork this build is, and the make its
+ * VIN names). SSM2 is Subaru's own protocol - another make's engine computer
+ * may refuse its requests, ignore them, or read them as something else - so in
+ * Auto a generic build asks it only of a Subaru, or of a car whose VIN it has
+ * not read yet, and that only until the engine computer refuses SSM2's opening
+ * question or leaves it unanswered three times. A Subaru fork always asks.
+ */
+static volatile uint8_t  s_ssmInitMisses = 0;
+static volatile bool     s_ssmNotHere    = false;  /**< This drive: no SSM2.   */
+static volatile uint32_t s_ssmNotHereSession = 0;  /**< ...the bus session it was decided in. */
+void diagSsmInitFailed(bool refused) {
+    if (vehicleIsSubaru()) return;
+    if (!refused && ++s_ssmInitMisses < 3) return;
+    if (!s_ssmNotHere)
+        log_i("SSM2: the engine computer does not speak it (%s) - not asked again until the car is next started",
+              refused ? "it refused" : "three times unanswered");
+    s_ssmNotHere = true;
+    s_ssmNotHereSession = s_busSession;
+}
+/** A new drive (the bus came up again): an engine computer that was not
+ *  ready for SSM2 last time gets its three questions again. */
+static bool ssmNotHereNow() {
+    if (s_ssmNotHere && s_busSession != s_ssmNotHereSession) {
+        s_ssmNotHere = false;
+        s_ssmInitMisses = 0;
+    }
+    return s_ssmNotHere;
+}
+
 bool diagSsmWanted() {
     switch (Cfg.diagMode) {
         case DIAG_MODE_SSM: case DIAG_MODE_BOTH: return true;
-        case DIAG_MODE_AUTO: return s_obdAnswers == 2 || s_obdSettled;
+        case DIAG_MODE_AUTO:
+            // Another make by its VIN, or one whose engine computer would not
+            // answer SSM2: OBD-II alone.
+            if (!vehicleIsSubaru() && (Cfg.vin[0] || ssmNotHereNow())) return false;
+            return s_obdAnswers == 2 || s_obdSettled;
         default: return false;
     }
 }
 
+/** In Auto, SSM2 left out on this car: another make by its VIN, or (not known
+ *  to be a Subaru) an engine computer that refused it or left it unanswered.
+ *  For the portal; a Subaru fork never is. */
+bool diagSsmGated() {
+    return Cfg.diagMode == DIAG_MODE_AUTO && !vehicleIsSubaru() && (Cfg.vin[0] || s_ssmNotHere);
+}
+
 bool diagObdWanted() {
+    // A car read through the OBD chip (ObdChip.h) has no CAN on its port: the
+    // CAN poller stands down. Never true without chip_on.
+    if (obdChipReading()) return false;
     switch (Cfg.diagMode) {
         case DIAG_MODE_OBD: case DIAG_MODE_BOTH: return true;
         case DIAG_MODE_AUTO: return true;
@@ -628,6 +673,7 @@ static struct { TaskHandle_t h; const char *name; uint16_t size; } s_tasks[] = {
     // not in this table.
     { nullptr, "rawrec", 4096 },
     { nullptr, "elm327", 6144 },
+    { nullptr, "chip", 5120 },          // ObdChip.cpp, only with chip_on
 };
 
 void masterWatchStack(const char *name, uint16_t size) {
@@ -701,7 +747,114 @@ static uint32_t settleLeft(uint32_t graceMs = 0) {
     return after < graceMs ? graceMs - after : 0;
 }
 
-uint32_t diagSettleLeftMs() { return settleLeft(); }
+/* ═══════════════ a quiet OBD port (gateway cars) and the supply ══════════════
+ *
+ * Some cars' OBD port carries nothing until a tester asks: a gateway between
+ * it and the car's own buses passes the diagnostic answers only. To the master
+ * such a car is always off, and "Off means off" sends nothing - so obd_wake
+ * (MasterConfig.h) lets it ask a quiet port, but only on evidence that the car
+ * is on which is not the bus: the supply on vbat_pin at the alternator's
+ * voltage (1), or the master's own power on a switched supply (2). 0 - the
+ * default, and the owner's - is "Off means off" as it always was: s_quietUpMs
+ * stays 0 and every check below reads as before.
+ *
+ * While it is on: diagGuardOk() and the OBD-II poller do not wait for traffic
+ * (they would wait for ever); the settle wait counts from the moment it came
+ * on, not from the first frame (on such a car the first frame is the answer to
+ * the first question, and a wait counted from it would stop the asking that
+ * keeps the answers coming); the master does not sleep. busGuardTask still
+ * aborts a frame of ours that nobody acknowledges. With obd_wake 1 the master
+ * also wakes from sleep every VBAT_WAKE_S to look at the supply, and goes
+ * straight back to sleep while the engine is off (setup()).
+ */
+static constexpr uint32_t VBAT_WAKE_S = 30;
+static volatile float    s_vbat          = NAN;   /**< The supply, V (NAN: not wired). */
+static volatile bool     s_engineByVolts = false; /**< At the charging voltage.        */
+static volatile uint32_t s_quietUpMs     = 0;     /**< Asking a quiet port came on (0: off). */
+
+/** The supply now, from vbat_pin through its divider (NAN when not wired). */
+static float vbatReadNow() {
+    if (Cfg.vbatPin < 0) return NAN;
+    uint32_t mv = 0;
+    for (int i = 0; i < 4; i++) mv += analogReadMilliVolts((uint8_t)Cfg.vbatPin);
+    return mv / 4.0f / 1000.0f * Cfg.vbatDiv;
+}
+
+/** obd_wake allows asking a quiet port, now. */
+static bool quietPortWanted() {
+    switch (Cfg.obdWake) {
+        case 1: return s_engineByVolts;
+        case 2: return true;
+        default: return false;
+    }
+}
+
+/** housekeepingTask, every 250 ms: the supply and what it says. The engine runs
+ *  once the supply has held the charging voltage 2 s, and has stopped once it
+ *  has been 0.4 V under it for 10 s (a heavy load at idle dips it). */
+static void quietPortTick() {
+    static uint32_t lastMs = 0, aboveAt = 0, belowAt = 0;
+    static bool above = false, below = false;      // flags, not a 0 stamp: any ms may be 0
+    // Neither asked for nor wired - the default, the owner's: nothing to do,
+    // not even a look at the clock (the task runs exactly as it always did).
+    if (!Cfg.obdWake && Cfg.vbatPin < 0 && !s_quietUpMs && !s_engineByVolts && !above && !below) return;
+    const uint32_t now = millis();
+    if (now - lastMs < 250) return;
+    lastMs = now;
+    if (Cfg.vbatPin >= 0) {
+        const float v = vbatReadNow();
+        const float was = s_vbat;
+        const float f = isnan(was) ? v : was + 0.3f * (v - was);
+        s_vbat = f;
+        if (f >= Cfg.vbatRunV) { below = false; if (!above) { above = true; aboveAt = now; } }
+        else if (f < Cfg.vbatRunV - 0.4f) { above = false; if (!below) { below = true; belowAt = now; } }
+        else above = below = false;
+        // (Tenths as whole numbers: this task's stack is small for printf's floats.)
+        const unsigned dv = isnan(f) || f < 0 ? 0u : (unsigned)(f * 10.0f + 0.5f);
+        if (!s_engineByVolts && above && now - aboveAt >= 2000) {
+            s_engineByVolts = true;
+            log_i("supply %u.%u V: the engine runs", dv / 10, dv % 10);
+        } else if (s_engineByVolts && below && now - belowAt >= 10000) {
+            s_engineByVolts = false;
+            log_i("supply %u.%u V: the engine has stopped", dv / 10, dv % 10);
+        }
+    } else {
+        s_vbat = NAN;
+        s_engineByVolts = false;
+        above = below = false;
+    }
+    const bool on = quietPortWanted();
+    if (on && !s_quietUpMs) {
+        s_quietUpMs = now ? now : 1;               // 0 means off; one ms early at worst
+        log_i("quiet OBD port: asking allowed (%s) - requests after the %u s settle wait",
+              Cfg.obdWake == 1 ? "the engine runs" : "a switched supply", (unsigned)Cfg.startDelayS);
+    } else if (!on && s_quietUpMs) {
+        s_quietUpMs = 0;
+        log_i("quiet OBD port: asking stopped");
+    }
+}
+
+/** The settle wait as everything that transmits sees it: from the bus coming
+ *  up, or - asking a quiet port - from the moment that came on. */
+static uint32_t txSettleLeft(uint32_t graceMs = 0) {
+    const uint32_t up = s_quietUpMs;
+    if (!up) return settleLeft(graceMs);
+    const uint32_t now = millis();
+    const uint32_t len = Cfg.startDelayS * 1000UL;
+    const uint32_t since = now - up;
+    if (since < len) return len - since;
+    return since - len < graceMs ? graceMs - (since - len) : 0;
+}
+
+float masterSupplyV() { return s_vbat; }
+bool masterEngineByVolts() { return s_engineByVolts; }
+bool masterQuietPortOn() { return s_quietUpMs != 0; }
+uint32_t masterQuietPortForMs() {
+    const uint32_t up = s_quietUpMs;               // the stamp first, then the clock
+    return up ? millis() - up : 0;
+}
+
+uint32_t diagSettleLeftMs() { return txSettleLeft(); }
 
 bool diagGuardOk() {
     // A listen-only controller cannot transmit whatever the guard setting,
@@ -709,9 +862,10 @@ bool diagGuardOk() {
     // quiet, in SILENT (the moment it is chosen, not once the controller has
     // been switched), during a bus-off storm or post-bus-off backoff, or while
     // the driver is being replaced or removed.
-    if (s_guardSilent || s_rxGuardSilent || s_busOffStorm || s_twaiSilentNow || settleLeft()) return false;
+    if (s_guardSilent || s_rxGuardSilent || s_busOffStorm || s_twaiSilentNow || txSettleLeft()) return false;
     if (boBackoffLeft() > 0) return false;
-    if (!heardWithin(TX_LIVE_MS) || Cfg.diagMode == DIAG_MODE_SILENT) return false;
+    // A quiet port may be asked when obd_wake says the car is on (above).
+    if ((!heardWithin(TX_LIVE_MS) && !s_quietUpMs) || Cfg.diagMode == DIAG_MODE_SILENT) return false;
     if (s_twaiReinstall || s_twaiShutdown) return false;
     if (!Cfg.guardEnabled) return true;
     return guardPauseLeft() == 0;
@@ -721,9 +875,9 @@ bool diagGuardOk() {
 static uint8_t diagActivityMask() {
     uint8_t m = 0;
     if (s_obdActive)                        m |= 0x01;   // OBD-II poller running
-    if (settleLeft())                       m |= 0x02;   // in the settle wait
+    if (txSettleLeft())                     m |= 0x02;   // in the settle wait
     if (s_guardSilent || s_rxGuardSilent || s_busOffStorm || s_twaiSilentNow) m |= 0x04;  // listen-only
-    if (!(m & 0x04) && guardPauseLeft() == 0 && boBackoffLeft() == 0 && !settleLeft()) m |= 0x08; // free to transmit
+    if (!(m & 0x04) && guardPauseLeft() == 0 && boBackoffLeft() == 0 && !txSettleLeft()) m |= 0x08; // free to transmit
     m |= (uint8_t)((Cfg.diagMode & 0x0F) << 4);
     return m;
 }
@@ -896,7 +1050,7 @@ static bool idPeriodic(const CanIdCount &c) {
 static bool idOnRequest(const CanIdCount &c) {
     // Diagnostic answers, and the computers' answers in the frame table
     // (Computers.h): they come when asked, not to a rhythm.
-    return (!c.extd && c.id >= 0x7DF && c.id <= 0x7EF) || compPseudoId(c.id, c.extd);
+    return obdIsDiagId(c.id, c.extd) || compPseudoId(c.id, c.extd);
 }
 
 /** No car broadcast repeats faster than this. Frames of one ID closer than
@@ -1780,6 +1934,69 @@ static constexpr uint32_t OBD_PHYSICAL_ID   = 0x7E0; /**< to the engine ECU   */
 static constexpr uint32_t OBD_RESPONSE_MIN  = 0x7E8; /**< ECU replies …       */
 static constexpr uint32_t OBD_RESPONSE_MAX  = 0x7EF; /**< … 0x7E8-0x7EF       */
 
+/*
+ * ISO 15765-4 addressing. Most cars answer OBD-II on 11-bit identifiers
+ * (0x7DF to every computer, 0x7E0+n to computer n, its answer on 0x7E8+n);
+ * some (GM, some Asian and European makes) on 29-bit ones: 0x18DB33F1 to
+ * every computer, 0x18DAxxF1 to the computer at address xx, its answer on
+ * 0x18DAF1xx. obd_id_bits says which (11, 29) or 0: find out - 11-bit
+ * first, 29-bit once neither the engine computer nor anyone else has answered
+ * an 11-bit probe. Everything that asks the emissions computers (the poller,
+ * the code reader, the ELM327 bridge's pass-through) goes through obdRequestId
+ * / obdResponseId, so a 29-bit car is asked as an 11-bit one is. In 29-bit
+ * form a computer's slot n is the order its address was first heard in; slot
+ * 0, the engine, is 0x10 (J1979's convention) until a probe shows another.
+ */
+static constexpr uint32_t OBD29_FUNCTIONAL = 0x18DB33F1;
+static constexpr uint32_t OBD29_PHYS_BASE  = 0x18DA00F1;  /**< | address << 8      */
+static constexpr uint32_t OBD29_RESP_BASE  = 0x18DAF100;  /**< | address           */
+static volatile bool    s_obd29 = false;                  /**< This car: 29-bit.  */
+/** The 29-bit form being tried (obdTry29): the poller's own probe asks and
+ *  hears in it, while everything else still sees the car as 11-bit. */
+static volatile bool    s_obd29Probe = false;
+static volatile uint8_t s_obd29Addr[8] = { 0x10, 0x18, 0, 0, 0, 0, 0, 0 };
+
+bool obdIds29() { return s_obd29; }
+uint32_t obdFunctionalId() { return s_obd29 ? OBD29_FUNCTIONAL : OBD_FUNCTIONAL_ID; }
+uint32_t obdRequestId(uint8_t n) {
+    n &= 7;
+    if (!s_obd29) return OBD_PHYSICAL_ID + n;
+    const uint8_t a = s_obd29Addr[n] ? s_obd29Addr[n] : (uint8_t)(0x10 + n);
+    return OBD29_PHYS_BASE | ((uint32_t)a << 8);
+}
+uint32_t obdResponseId(uint8_t n) {
+    n &= 7;
+    if (!s_obd29) return OBD_RESPONSE_MIN + n;
+    const uint8_t a = s_obd29Addr[n] ? s_obd29Addr[n] : (uint8_t)(0x10 + n);
+    return OBD29_RESP_BASE | a;
+}
+/** The slot of an OBD-II answer (11-bit 0x7E8-0x7EF, or 29-bit 0x18DAF1xx),
+ *  -1 for anything else. A 29-bit address not seen before takes a free slot. */
+int obdEcuOf(uint32_t id, bool ext) {
+    if (!ext) return (id >= OBD_RESPONSE_MIN && id <= OBD_RESPONSE_MAX) ? (int)(id - OBD_RESPONSE_MIN) : -1;
+    // An 11-bit car's 29-bit answers are the computers' scan's, not OBD-II.
+    if (!(s_obd29 || s_obd29Probe) || (id & 0xFFFFFF00u) != OBD29_RESP_BASE) return -1;
+    const uint8_t a = (uint8_t)(id & 0xFF);
+    for (int n = 0; n < 8; n++) if (s_obd29Addr[n] == a) return n;
+    for (int n = 2; n < 8; n++)
+        if (!s_obd29Addr[n]) { s_obd29Addr[n] = a; return n; }
+    return 7;
+}
+/** A diagnostic request or answer of either form: on request, never periodic. */
+bool obdIsDiagId(uint32_t id, bool ext) {
+    if (!ext) return id >= OBD_FUNCTIONAL_ID && id <= OBD_RESPONSE_MAX;
+    return id == OBD29_FUNCTIONAL || (id & 0xFFFF0000u) == 0x18DA0000u;
+}
+/** The ELM327 bridge's apps speak 11-bit: their 0x7DF / 0x7E0-0x7E7 /
+ *  0x7E8-0x7EF in the car's own form, anything else as it is. */
+uint32_t obdCarId(uint32_t appId) {
+    if (!s_obd29) return appId;
+    if (appId == OBD_FUNCTIONAL_ID) return OBD29_FUNCTIONAL;
+    if (appId >= OBD_PHYSICAL_ID && appId < OBD_PHYSICAL_ID + 8) return obdRequestId((uint8_t)(appId - OBD_PHYSICAL_ID));
+    if (appId >= OBD_RESPONSE_MIN && appId <= OBD_RESPONSE_MAX) return obdResponseId((uint8_t)(appId - OBD_RESPONSE_MIN));
+    return appId;
+}
+
 static SemaphoreHandle_t s_obdSem      = nullptr;  /**< Reply arrived.      */
 static volatile uint8_t  s_obdWaitPid  = 0xFF;     /**< PID in flight.      */
 static volatile bool     s_obdWaitPhys = true;     /**< ...sent to 0x7E0.   */
@@ -1845,7 +2062,13 @@ bool masterObdSupportKnown() {
  */
 static bool obdRequest(uint8_t pid, bool functional) {
     twai_message_t msg = {};
-    msg.identifier       = functional ? OBD_FUNCTIONAL_ID : OBD_PHYSICAL_ID;
+    if (s_obd29Probe && !s_obd29) {                  // obdTry29's one question
+        msg.identifier = functional ? OBD29_FUNCTIONAL : (OBD29_PHYS_BASE | ((uint32_t)s_obd29Addr[0] << 8));
+        msg.extd       = 1;
+    } else {
+        msg.identifier = functional ? obdFunctionalId() : obdRequestId(0);
+        msg.extd       = s_obd29 ? 1 : 0;
+    }
     msg.data_length_code = 8;
     msg.data[0] = 0x02;      // ISO-TP single frame, 2 payload bytes
     msg.data[1] = 0x01;      // Service 01: show current data
@@ -1865,7 +2088,7 @@ static bool obdRequest(uint8_t pid, bool functional) {
  * @param msg Received frame, already known to be in the response ID range.
  * @note Single-frame only; every Mode-01 PID fits in one.
  */
-static void handleObdResponse(const twai_message_t &msg) {
+static void handleObdResponse(const twai_message_t &msg, int slot) {
     if (msg.data_length_code < 4)   return;
     if ((msg.data[0] & 0xF0) != 0)  return;    // single frame only
     const uint8_t len = msg.data[0] & 0x0F;    // service + PID + data bytes
@@ -1877,7 +2100,7 @@ static void handleObdResponse(const twai_message_t &msg) {
      * answer is still coming, so the wait goes on.
      */
     if (len >= 3 && msg.data[1] == 0x7F && msg.data[2] == 0x01) {
-        if (s_obdWaitPhys && msg.identifier == OBD_RESPONSE_MIN && s_obdWaitPid != 0xFF && s_obdSem) {
+        if (s_obdWaitPhys && slot == 0 && s_obdWaitPid != 0xFF && s_obdSem) {
             if (msg.data[3] == 0x78) s_obdPending = true;          // obdAsk() waits on
             else s_obdNrc = msg.data[3] ? msg.data[3] : 0xFF;
             xSemaphoreGive(s_obdSem);
@@ -1885,12 +2108,12 @@ static void handleObdResponse(const twai_message_t &msg) {
         return;
     }
     if (len < 3 || msg.data[1] != 0x41) return;
-    elmSniffObdFrame(msg.identifier, msg.data, msg.data_length_code);
+    elmSniffObdFrame(OBD_RESPONSE_MIN + (uint32_t)slot, msg.data, msg.data_length_code);
     const uint8_t pid   = msg.data[2];
     const uint8_t avail = (uint8_t)min((int)len - 2, (int)msg.data_length_code - 3);
     const uint8_t *d    = &msg.data[3];
-    const uint8_t who   = (uint8_t)(1u << (msg.identifier - OBD_RESPONSE_MIN));
-    const bool engine   = msg.identifier == OBD_RESPONSE_MIN;
+    const uint8_t who   = (uint8_t)(1u << slot);
+    const bool engine   = slot == 0;
     const bool awaited  = pid == s_obdWaitPid;
 
     // How long the answer took - the first one to a request, and one that
@@ -1921,7 +2144,7 @@ static void handleObdResponse(const twai_message_t &msg) {
         }
         // Only the engine ECU's list completes a range: the transmission
         // ECU's shorter one answering first must not stand in for it.
-        if (msg.identifier == OBD_RESPONSE_MIN) s_rangeGot |= (uint8_t)(1 << (pid >> 5));
+        if (engine) s_rangeGot |= (uint8_t)(1 << (pid >> 5));
     } else if (engine || !(s_pidResponders[pid] & 0x01)) {
         // (Another computer's reading of a PID the engine ECU answers is
         // left out - see s_pidResponders.)
@@ -1981,6 +2204,10 @@ static bool decodeObdPidData(uint8_t pid, const uint8_t *d, uint8_t avail) {
     if (any) s_obdResponses++;
     return any;
 }
+
+/** One Mode 01 answer read another way (ObdChip.cpp: a car without CAN),
+ *  decoded and published exactly as a CAN answer is. */
+bool masterObdDecode(uint8_t pid, const uint8_t *d, uint8_t n) { return decodeObdPidData(pid, d, n); }
 
 /** @brief How one request went. */
 enum AskResult : uint8_t {
@@ -2072,7 +2299,7 @@ static AskResult obdAskMulti(const uint8_t *batch, uint8_t count, uint32_t waitM
     size_t got = 0;
     const uint32_t t0Us = micros();
     const uint32_t window = max(waitMs, (uint32_t)Cfg.obdP2CanMs);
-    const IsoResult ir = isoExchange(OBD_PHYSICAL_ID, OBD_RESPONSE_MIN, OBD_PHYSICAL_ID,
+    const IsoResult ir = isoExchange(obdRequestId(0), obdResponseId(0), obdRequestId(0),
                                      req, (size_t)(1 + count), rsp, sizeof(rsp), got,
                                      window, nullptr, 0);
     if (ir == ISO_BUSY) return ASK_BUSY;
@@ -2213,14 +2440,48 @@ static uint8_t s_physMisses = 0;   /**< Consecutive physical probe misses (auto)
 static bool    s_multiPidConfirmed   = false;
 static bool    s_multiPidUnsupported = false;
 
+/** The car's answer to the probe came on 29-bit identifiers, though asked on
+ *  11-bit ones? No: the 29-bit form is tried as a question of its own, once
+ *  neither the engine computer (physical) nor anyone (functional) answered
+ *  in 11-bit form (obd_id_bits 0). Answered, the car is 29-bit for this power
+ *  cycle; the engine is the computer that answered from 0x10, else the first
+ *  that answered at all. */
+static bool s_obd29Confirmed = false;
+static AskResult obdTry29() {
+    if (Cfg.obdIdBits != 0 || s_obd29Confirmed || s_physicalConfirmed) return ASK_NO_REPLY;
+    s_obd29Probe = true;
+    const AskResult r = obdAsk(0x00, 150, true);   // 0x18DB33F1 01 00
+    s_obd29Probe = false;
+    if (r != ASK_OK) return r;
+    const uint8_t got = s_obdGot;
+    if (!(got & 0x01))
+        for (int n = 1; n < 8; n++)
+            if (got & (1u << n)) {                  // that one is the engine computer
+                const uint8_t a = s_obd29Addr[n];
+                s_obd29Addr[n] = s_obd29Addr[0];
+                s_obd29Addr[0] = a;
+                break;
+            }
+    s_obd29 = true;                                 // from here on, everyone's form
+    s_obd29Confirmed = true;
+    s_physMisses = 0;
+    s_obdPhysical = true;
+    log_i("OBD-II: the car answers on 29-bit identifiers (engine computer 0x%02X)", s_obd29Addr[0]);
+    return ASK_OK;
+}
+
 static AskResult obdProbe(bool &rangesComplete) {
+    // Identifiers: 11 or 29 bits as set, or (0) 11 until the car shows 29.
+    if (Cfg.obdIdBits == 29) s_obd29 = true;
+    else if (Cfg.obdIdBits == 11) s_obd29 = false;
     // Addressing: 1 = engine ECU only, 2 = all ECUs, 0 = try the first.
     if (Cfg.obdAddressing == 2) s_obdPhysical = false;
     else if (Cfg.obdAddressing == 1) s_obdPhysical = true;
     AskResult r;
     if (Cfg.obdAddressing == 2) {
         r = obdAsk(0x00, 150, true);
-        if (r != ASK_OK) return r;
+        if (r != ASK_OK && (r == ASK_BUSY || (r = obdTry29()) != ASK_OK)) return r;
+        if (s_obd29Confirmed) s_obdPhysical = false;
     } else {
         r = obdAsk(0x00, 150, false);           // the engine ECU directly, on 0x7E0
         if (r == ASK_OK) { s_physicalConfirmed = true; s_physMisses = 0; }
@@ -2231,10 +2492,13 @@ static AskResult obdProbe(bool &rangesComplete) {
         else if (s_physicalConfirmed || ++s_physMisses < 4) return r;
         else {
             r = obdAsk(0x00, 150, true);        // last resort: functional 0x7DF
-            if (r != ASK_OK) return r;
-            s_obdPhysical = false;
-            log_w("OBD-II: engine ECU ignored %u physical probes - falling back to 0x7DF",
-                  s_physMisses);
+            if (r == ASK_OK) {
+                s_obdPhysical = false;
+                log_w("OBD-II: engine ECU ignored %u physical probes - falling back to 0x7DF",
+                      s_physMisses);
+            } else if (r == ASK_BUSY || (r = obdTry29()) != ASK_OK) {
+                return r;                       // nobody, in either form
+            }
         }
     }
     rangesComplete = obdProbeRanges();
@@ -2242,7 +2506,8 @@ static AskResult obdProbe(bool &rangesComplete) {
     s_pidSupportKnown = true;
     if (rangesComplete) autoDisableUnsupportedPids();
     log_i("OBD-II: ECU supports %u PIDs (%s addressing)%s", s_pidSupportCount,
-          s_obdPhysical ? "physical 0x7E0" : "functional 0x7DF",
+          s_obdPhysical ? (s_obd29 ? "physical 29-bit" : "physical 0x7E0")
+                        : (s_obd29 ? "functional 0x18DB33F1" : "functional 0x7DF"),
           rangesComplete ? "" : " - some ranges still to read");
     return ASK_OK;
 }
@@ -2421,7 +2686,7 @@ static void obdPollTask(void *) {
     int      last = -1;                /**< Index of the PID chosen last.       */
 
     for (;;) {
-        if (!diagObdWanted() || !diagBusAlive() || !diagGuardOk()) {
+        if (!diagObdWanted() || !(diagBusAlive() || s_quietUpMs) || !diagGuardOk()) {
             s_obdActive = false;
             vTaskDelay(pdMS_TO_TICKS(200));
             continue;
@@ -3089,6 +3354,66 @@ static void canPinsFromConfig() {
     if (s_txPin != CAN_TX_GPIO || s_rxPin != CAN_RX_GPIO)
         log_i("CAN pins: TX on GPIO %d, RX on GPIO %d", (int)s_txPin, (int)s_rxPin);
 }
+/*
+ * The bus's bitrate (bitrate_kbps; 0 = find it, the default on a new master -
+ * most cars' OBD-II CAN is 500 kbit/s, some 250, a few 125 or 1000). Found by
+ * listening: until three frames have come in clean at a rate, more than the
+ * errors seen at it, the controller is listen-only with its TX pad off (and
+ * the CAN Pal silent), so a wrong rate can neither acknowledge, nor flag, nor
+ * send anything on the car's bus. Errors, more than four for every clean
+ * frame, mean the wrong rate: the next one is tried after 400 ms.
+ * A silent bus (the car off) proves nothing either way; the rate in hand waits.
+ * The rate found is kept in NVS ("can"/"rate") and tried first next time.
+ */
+static volatile uint16_t s_rateKbps      = CAN_BITRATE_KBPS;  /**< Installed at.   */
+static volatile bool     s_rateProven    = true;   /**< Set, or heard at it.        */
+static volatile uint32_t s_rateFrames    = 0;      /**< Clean frames at this rate.   */
+static volatile uint32_t s_rateInstallMs = 0;
+static const uint16_t RATE_TRY[] = { 500, 250, 125, 1000 };
+static const int RATE_N = (int)(sizeof RATE_TRY / sizeof RATE_TRY[0]);
+/* Kept as its place in RATE_TRY, one byte, as the TX pin is. */
+static int rateStored() {
+    nvs_handle_t h;
+    int8_t v = -1;
+    if (nvs_open("can", NVS_READONLY, &h) != ESP_OK) return -1;
+    if (nvs_get_i8(h, "rate", &v) != ESP_OK) v = -1;
+    nvs_close(h);
+    return v >= 0 && v < RATE_N ? RATE_TRY[v] : -1;
+}
+static void rateStore(uint16_t k) {
+    if (rateStored() == k) return;
+    int i = 0;
+    while (i < RATE_N && RATE_TRY[i] != k) i++;
+    if (i == RATE_N) return;
+    nvs_handle_t h;
+    if (nvs_open("can", NVS_READWRITE, &h) != ESP_OK) return;
+    nvs_set_i8(h, "rate", (int8_t)i);
+    nvs_commit(h);
+    nvs_close(h);
+}
+static void rateFromConfig() {
+    if (Cfg.bitrateKbps) {
+        s_rateKbps = Cfg.bitrateKbps;
+        s_rateProven = true;
+        return;
+    }
+    const int st = rateStored();
+    if (Cfg.obdWake) {
+        // A quiet port (obd_wake) carries nothing to listen to until asked:
+        // the rate found before, else 500 kbit/s (ISO 15765-4's usual one).
+        s_rateKbps = st > 0 ? (uint16_t)st : RATE_TRY[0];
+        s_rateProven = true;
+        log_i("CAN bitrate: %u kbit/s - a quiet port has nothing to listen to (set bitrate_kbps to change)",
+              (unsigned)s_rateKbps);
+        return;
+    }
+    s_rateKbps = st > 0 ? (uint16_t)st : RATE_TRY[0];
+    s_rateProven = false;
+    log_i("CAN bitrate: finding it - listening at %u kbit/s first", (unsigned)s_rateKbps);
+}
+uint16_t masterBitrateKbps() { return s_rateKbps; }
+bool masterBitrateFound() { return s_rateProven; }
+
 static void txRecessiveForSleep() {
     if (!Cfg.txRecessiveHold) return;
     txPadRecessive();
@@ -3525,6 +3850,22 @@ static void twaiRxTask(void *) {
             xSemaphoreGive(s_twaiReg);
             xSemaphoreGive(s_twaiCtl);
         }
+        // Finding the bitrate: errors, and far more of them than clean frames
+        // (a wrong rate can now and then decode one) - the next rate.
+        if (!s_rateProven && !s_twaiReinstall && millis() - s_rateInstallMs > 400) {
+            twai_status_info_t st;
+            if (twai_get_status_info(&st) == ESP_OK && st.bus_error_count >= 3 &&
+                st.bus_error_count > 4 * s_rateFrames) {
+                int i = 0;
+                while (i < RATE_N && RATE_TRY[i] != s_rateKbps) i++;
+                const uint16_t was = s_rateKbps;
+                s_rateKbps = RATE_TRY[(i + 1) % RATE_N];
+                log_i("CAN bitrate: %u bus errors and no frame at %u kbit/s - trying %u",
+                      (unsigned)st.bus_error_count, (unsigned)was, (unsigned)s_rateKbps);
+                s_twaiWantSilent = true;
+                s_twaiReinstall  = true;
+            }
+        }
         censusServiceReset();
         // The computers' answers, read by the codes task: into the frame
         // table and through the signals like a frame (never the recording).
@@ -3558,6 +3899,15 @@ static void twaiRxTask(void *) {
             // but carries no data (the driver zeroes it). Nothing below may read
             // past data[8], and a remote frame is bus activity, not values.
             rawRecRx(msg);                   // every frame as it came, before anything is made of it
+            if (!s_rateProven && ++s_rateFrames >= 3) {
+                twai_status_info_t st;       // clean frames, and more of them than errors
+                if (twai_get_status_info(&st) == ESP_OK && st.bus_error_count < s_rateFrames) {
+                    s_rateProven = true;     // the guard puts the controller in normal mode
+                    rateStore(s_rateKbps);
+                    log_i("CAN bitrate: %u kbit/s (%u frames heard clean, %u errors)", (unsigned)s_rateKbps,
+                          (unsigned)s_rateFrames, (unsigned)st.bus_error_count);
+                }
+            }
             if (msg.data_length_code > 8) msg.data_length_code = 8;
             const bool remote = msg.rtr;
             if (remote) msg.data_length_code = 0;
@@ -3578,9 +3928,9 @@ static void twaiRxTask(void *) {
             if (!remote) {                   // nothing to decode, learn or count as a period
                 censusAdd(msg, rxMs);
                 if (!ssm2FeedFrame(msg)) {   // mid-exchange SSM2/ISO-TP reply
-                    if (!msg.extd && msg.identifier >= OBD_RESPONSE_MIN &&
-                        msg.identifier <= OBD_RESPONSE_MAX) {
-                        handleObdResponse(msg);
+                    const int obdSlot = obdEcuOf(msg.identifier, msg.extd);
+                    if (obdSlot >= 0) {
+                        handleObdResponse(msg, obdSlot);
                     } else {
                         decodeSignals(msg, rxMs);
                     }
@@ -3837,6 +4187,7 @@ static void housekeepingTask(void *) {
         lastRateMs   = nowMs;
         publishMetric(METRIC_ID_MASTER_CAN_IDS, (float)s_censusUsed, SRC_DERIVED);
 
+        quietPortTick();                 // the supply, and whether a quiet port may be asked
         sleepCheck();
         vTaskDelay(pdMS_TO_TICKS(250));
     }
@@ -3899,16 +4250,16 @@ static void busGuardTask(void *) {
             log_i("receive-error guard: turned off - leaving listen-only");
         }
         // The settle wait, logged once each way: it explains a quiet start.
-        const bool settling = diagBusAlive() && settleLeft();
+        const bool settling = (diagBusAlive() || s_quietUpMs) && txSettleLeft();
         if (settling && !wasSettling)
             log_i("bus up - listening only for %u s while it settles", Cfg.startDelayS);
-        else if (!settling && wasSettling && diagBusAlive()) {
+        else if (!settling && wasSettling && (diagBusAlive() || s_quietUpMs)) {
             log_i("bus settled - requests allowed");
             evLog(EV_SETTLE_END, (uint16_t)Cfg.startDelayS);
         }
         wasSettling = settling;
         const bool wantSilent = Cfg.diagMode == DIAG_MODE_SILENT || s_guardSilent ||
-                                s_rxGuardSilent || s_busOffStorm || settleLeft();
+                                s_rxGuardSilent || s_busOffStorm || txSettleLeft() || !s_rateProven;
         // Towards listen-only the switch is immediate: every moment in normal
         // mode after a guard trip is another moment of error flags on the
         // car's traffic, and the likeliest trip is right after the settle
@@ -4282,6 +4633,13 @@ static void enterDeepSleep() {
     // Wake when the receive pin is pulled low, i.e. the moment a dominant bit
     // appears. The pin must be RTC-capable for ext0 to watch it while asleep.
     esp_sleep_enable_ext0_wakeup((gpio_num_t)s_rxPin, 0);
+    // A quiet port asked by the supply (obd_wake 1): no traffic will wake us
+    // when the car starts, so a look at the supply every VBAT_WAKE_S.
+    if (Cfg.obdWake == 1 && Cfg.vbatPin >= 0) {
+        log_i("and every %u s to look at the supply", (unsigned)VBAT_WAKE_S);
+        Serial.flush();
+        esp_sleep_enable_timer_wakeup((uint64_t)VBAT_WAKE_S * 1000000ULL);
+    }
     esp_deep_sleep_start();
 }
 
@@ -4296,6 +4654,7 @@ static void enterDeepSleep() {
 static void sleepCheck() {
     if (!Cfg.sleepEnabled) return;
     if (fwUpdateBusy()) return;          // a firmware upload in progress finishes first
+    if (s_quietUpMs) return;             // asking a quiet port: the car is on (obd_wake)
 
     const uint32_t idleMs = (uint32_t)Cfg.sleepIdleS * 1000UL;
     // The frame's time first, the clock second. The receive task stamps frames
@@ -4326,6 +4685,9 @@ static void logWakeCause() {
     switch (esp_sleep_get_wakeup_cause()) {
         case ESP_SLEEP_WAKEUP_EXT0:
             log_i("woke on CAN activity");
+            break;
+        case ESP_SLEEP_WAKEUP_TIMER:
+            log_i("woke to look at the supply");
             break;
         case ESP_SLEEP_WAKEUP_UNDEFINED:
             break;                       // ordinary power-on, nothing to say
@@ -4454,8 +4816,8 @@ void masterGetStats(MasterStats &out) {
     // Listen-only the user chose or the guard imposed - not the settle wait,
     // nor the moment after it while the controller switches back to normal.
     out.silent     = Cfg.diagMode == DIAG_MODE_SILENT || s_guardSilent || s_rxGuardSilent ||
-                     s_busOffStorm || (s_twaiSilentNow && !settleLeft(3000));
-    out.settleMs   = settleLeft();
+                     s_busOffStorm || (s_twaiSilentNow && !txSettleLeft(3000));
+    out.settleMs   = txSettleLeft();
     out.errWhileTx = s_errWhileTx;
     out.errIdle    = s_errIdle;
     out.lomTecRead = s_lomTecRead;
@@ -4468,7 +4830,7 @@ void masterGetStats(MasterStats &out) {
     out.guardPauseMs = guardPauseLeft();
     out.busBitsRx  = s_busBitsRx;
     out.canTx      = s_canTxCount;
-    out.bitrate    = Cfg.bitrateKbps;
+    out.bitrate    = s_rateKbps;
     out.stackMinFree = 0;
     out.stackMinTask = "";
     for (const auto &t : s_tasks) {
@@ -4720,6 +5082,9 @@ void masterResetSignalVerify() {
  * from the controller: on this silicon the mode alone still sends error flags.
  */
 static void setupTwai(bool silent) {
+    silent = silent || !s_rateProven;      // a bitrate not yet heard at: listen only
+    s_rateFrames = 0;
+    s_rateInstallMs = millis();
     twai_general_config_t g = TWAI_GENERAL_CONFIG_DEFAULT(
         (gpio_num_t)s_txPin, (gpio_num_t)s_rxPin,
         /*
@@ -4747,7 +5112,7 @@ static void setupTwai(bool silent) {
      * timing registers; the portal marks it as needing a reboot for exactly
      * this reason. */
     twai_timing_config_t t;
-    switch (Cfg.bitrateKbps) {
+    switch (s_rateKbps) {
         case 125:  t = TWAI_TIMING_CONFIG_125KBITS();  break;
         case 250:  t = TWAI_TIMING_CONFIG_250KBITS();  break;
         case 1000: t = TWAI_TIMING_CONFIG_1MBITS();    break;
@@ -4766,14 +5131,14 @@ static void setupTwai(bool silent) {
      * ringing edge is outvoted instead of read as a bit. canTiming 0 keeps
      * the ESP-IDF preset (with the older 87.5 % switch, canSample875).
      */
-    const bool late = Cfg.bitrateKbps != 1000 && (Cfg.canTiming >= 1 || Cfg.canSample875);
+    const bool late = s_rateKbps != 1000 && (Cfg.canTiming >= 1 || Cfg.canSample875);
     if (late) {
-        t.brp   = 80000 / (16 * Cfg.bitrateKbps);   // APB 80 MHz: 500k -> 10
+        t.brp   = 80000 / (16 * s_rateKbps);        // APB 80 MHz: 500k -> 10
         t.tseg_1 = 13;
         t.tseg_2 = 2;
         t.sjw    = 2;
     }
-    t.triple_sampling = Cfg.canTiming == 2 && Cfg.bitrateKbps != 1000;
+    t.triple_sampling = Cfg.canTiming == 2 && s_rateKbps != 1000;
     twai_filter_config_t f = TWAI_FILTER_CONFIG_ACCEPT_ALL();
 
     // The TX pad latched recessive for the install: twai_driver_install()
@@ -4797,7 +5162,7 @@ static void setupTwai(bool silent) {
     }
     s_twaiSilentNow = silent;
     log_i("TWAI up (%s mode) at %u kbit/s, sample point %s%s%s",
-          silent ? "SILENT/listen-only" : "NORMAL", Cfg.bitrateKbps,
+          silent ? "SILENT/listen-only" : "NORMAL", (unsigned)s_rateKbps,
           late ? "87.5%" : "80%", t.triple_sampling ? ", triple sampling" : "",
           !silent && Cfg.txPassive ? ", errors let pass (no error frames)" : "");
 }
@@ -4893,7 +5258,23 @@ void setup() {
     Cfg.begin();
     s_txHoldOnReset = Cfg.txRecessiveHold;
     canPinsFromConfig();             // can_tx / can_rx (GPIO 5 and 4 unless moved)
+    rateFromConfig();                // bitrate_kbps, or (0) the one to listen at first
     slntBoot();                      // the CAN Pal silent until the controller is live
+    // Woken by the timer to look at the supply (obd_wake 1): with the engine
+    // still off, straight back to sleep - before Wi-Fi, the portal or the CAN
+    // controller start, the TX pad and SLNT latched as the sleep left them.
+    if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER && Cfg.obdWake == 1 && Cfg.vbatPin >= 0) {
+        const float v = vbatReadNow();
+        if (!(v >= Cfg.vbatRunV)) {
+            log_i("supply %.1f V: the engine is off - sleeping again for %u s", v, (unsigned)VBAT_WAKE_S);
+            Serial.flush();
+            txRecessiveForSleep();
+            esp_sleep_enable_ext0_wakeup((gpio_num_t)s_rxPin, 0);
+            esp_sleep_enable_timer_wakeup((uint64_t)VBAT_WAKE_S * 1000000ULL);
+            esp_deep_sleep_start();
+        }
+        log_i("supply %.1f V: the engine runs - starting", v);
+    }
     analogReadResolution(12);
 
     // The evidence log lives beside the config on the filesystem, so it survives
@@ -4903,6 +5284,11 @@ void setup() {
     const esp_reset_reason_t rr = esp_reset_reason();
     evLog(EV_BOOT, (uint16_t)rr, MasterConfig::CFG_VERSION);
     log_i("boot: reset reason %d", (int)rr);
+    {
+        char chain[64];
+        vehicleChain(chain, sizeof chain);
+        log_i("boot: firmware for %s (%s)", vehicle().name, chain);
+    }
     {
         MemStats ms;
         memStats(ms);
@@ -4960,6 +5346,7 @@ void setup() {
     rawRecBegin();
     driveLogBegin();
     elmBegin();
+    obdChipBegin();                  // a car without CAN, through an ELM327-type chip (chip_on)
     // Last: the learner sizes its tables to the heap free now, keeping 95 KB
     // for Wi-Fi, the portal and its saves. Anything started after it would
     // take its share out of that reserve - the trouble codes and the drive
@@ -5059,7 +5446,7 @@ void loop() {
                       (unsigned)ll.busyPct, (unsigned)ll.dropped, (unsigned)ll.rests);
         static const char *MODES[] = {"AUTO", "SSM2", "OBD-II", "BOTH", "SILENT"};
         char settleTxt[48] = "";
-        const uint32_t settle = settleLeft();
+        const uint32_t settle = txSettleLeft();
         if (settle && diagBusAlive())
             snprintf(settleTxt, sizeof(settleTxt), " | bus settling, requests in %u s",
                      (unsigned)((settle + 999) / 1000));

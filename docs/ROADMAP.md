@@ -71,7 +71,9 @@ Unlike CAN, a K-Line sits idle at +12 V until a tool talks, so reading battery v
 
 ## Phase 4: Generic OBD-II and extra listener nodes
 
-- **Auto protocol detection:** In `AUTO` mode, listen passively on CAN (`500k`, then `250k`), probe 11-bit `0x7DF` and 29-bit `0x18DB33F1`, check Subaru extensions if matched, and fall back to K-Line (SSM2 `4800 bps`, KWP fast init, 5-baud init). Save the winning protocol to `/config.json`.
+- **Auto protocol detection, CAN (done, simulator-tested):** `bitrate_kbps` 0 listens at `500k`, `250k`, `125k` and `1000k` with the transmitter off until frames come in clean and remembers the rate in NVS; `obd_id_bits` 0 probes 11-bit `0x7E0`/`0x7DF`, then 29-bit `0x18DB33F1`; the make comes from the VIN and SSM2 is asked only of Subarus. See [FEATURES.md](FEATURES.md).
+- **Gateway cars and K-line/J1850 cars (done, simulator-tested):** `obd_wake` asks a silent OBD port while the supply on an ADC pin says the engine runs, or on a switched supply; an ELM327-type chip on UART2 (`chip_on`) reads K-line and J1850 cars.
+- **Still to do:** a native K-line transceiver (`L9637D`, SSM2 at `4800 bps`, KWP fast and 5-baud init) without the chip.
 - **Full J1979 PIDs:** Walk `0x00`-`0xC0` support bitmaps, calculate boost from `MAP - BARO` (`0x33`), and read wideband lambda (`0x24`-`0x3B`), oil temp (`0x5C`), fuel rate (`0x5E`), and hybrid SOC (`0x5B`).
 - **`opendbc` converter (`master/tools/dbc_to_config.py`):** Convert `.dbc` files into signal presets for `master/configs/`.
 - **Garage / home receiver (`nodes/home-station/`):** Reference ESP32 sketch that listens on channel 1 indoors (~100 m range) and forwards fuel, battery, oil-due distance, and DTC alerts to Home Assistant over MQTT without needing Wi-Fi association to the car.
@@ -87,5 +89,5 @@ Pick whichever track you want to work on first; each can be built and checked in
 2. **Track 1B (on-car checks):** Finish validating `Computers`/`Biu`, `horizon`, `Elm327`, PSRAM black box, and CAN Pal on the Legacy B4.
 3. **Track 2A (Phase 2):** Refactor `Ssm2.cpp` into `Ssm2Codec` + `IsoTpCanTransport`, then add `0x7E1` TCM polling and UDS `0x22` support.
 4. **Track 3A (Phase 3):** Add the `UART1` K-Line driver, simulator mock, and 4800-baud SSM2-over-K-Line.
-5. **Track 4A (Phase 4):** `500k`/`250k` + 11/29-bit auto protocol detection and `dbc_to_config.py`.
+5. **Track 4A (Phase 4):** a native K-Line transceiver and `dbc_to_config.py` (CAN bitrate and 11/29-bit detection, gateway cars and the ELM327-type chip are done).
 6. **Track 4B (listeners):** `nodes/home-station/` (Home Assistant / MQTT receiver) and `nodes/relay-controller/`.

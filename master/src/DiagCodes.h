@@ -96,5 +96,8 @@ bool codesRequestClearModule(int slot, char *why, size_t cap);
 void codesGetStatus(CodesStatus &out);
 /** @brief "P1718" / "B0221" for a code's two bytes. */
 void codesName(uint16_t raw, char out[6]);
+/** @brief Stored codes read another way (the OBD chip, a car without CAN):
+ *         the engine's, published as a CAN read's are. */
+void codesFromChip(const uint16_t *raw, uint8_t n);
 /** @brief What a code means (include/DtcText.h). */
 const char *codesText(uint16_t raw);

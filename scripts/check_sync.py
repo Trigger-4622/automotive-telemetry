@@ -13,6 +13,10 @@ that must stay in sync"). Changes nothing; exit code 1 lists what to fix.
    screen (src/config/StudioPage.h from data/www/index.html).
 3. What the studio page copies from the firmware: the warning-lamp symbols
    (tools/telltale_icons.json) and the preview's colours (include/Palette.h).
+4. The car-type forks (vehicles/README.md): each row of master/src/Vehicle.cpp
+   has its directory under vehicles/ and an environment in
+   master/platformio.ini, every environment names a fork, and every directory
+   under vehicles/ with a README is a fork.
 """
 import gzip
 import json
@@ -123,6 +127,47 @@ def studio_copies(screen):
            "not in the palette: %s - the round board's scheme is the reference" % ", ".join(stray))
 
 
+def forks():
+    """vehicles/, master/src/Vehicle.cpp and master/platformio.ini name the
+    same forks (vehicles/README.md)."""
+    src = read("master/src/Vehicle.cpp").decode("utf-8")
+    hdr = read("master/src/Vehicle.h").decode("utf-8")
+    ids = re.findall(r"^\s*(VEH_[A-Z0-9_]+)\s*=\s*\d+", hdr, re.M)
+    ids = [i for i in ids if i != "VEH_COUNT"]
+    rows = re.findall(r"\{\s*(VEH_[A-Z0-9_]+),\s*(VEH_[A-Z0-9_]+),\s*\"([^\"]+)\"", src)
+    keys = {r[0]: r[2] for r in rows}
+    report(sorted(keys) == sorted(ids), "Vehicle.cpp has one row for every fork in Vehicle.h",
+           "Vehicle.h: %s, rows: %s" % (", ".join(ids), ", ".join(sorted(keys))))
+    for vid, key in sorted(keys.items()):
+        report(os.path.exists(path("vehicles/%s/README.md" % key)), "vehicles/%s/README.md (%s)" % (key, vid),
+               "every fork has its directory with a README")
+    dirs = set()
+    for base, subs, files in os.walk(path("vehicles")):
+        rel = os.path.relpath(base, path("vehicles")).replace(os.sep, "/")
+        if rel != "." and "README.md" in files:
+            dirs.add(rel)
+    extra = sorted(dirs - set(keys.values()))
+    report(not extra, "every directory under vehicles/ with a README is a fork",
+           "not in Vehicle.cpp: " + ", ".join(extra))
+    ini = read("master/platformio.ini").decode("utf-8")
+    envs = {}
+    for m in re.finditer(r"^\[env:([^\]]+)\]\n(.*?)(?=^\[|\Z)", ini, re.M | re.S):
+        prof = re.search(r"-D\s*VEHICLE_PROFILE=(VEH_[A-Z0-9_]+)", m.group(2))
+        envs[m.group(1)] = prof.group(1) if prof else None
+    unnamed = sorted(e for e, v in envs.items() if v is None)
+    report(not unnamed, "every master environment names its fork (-D VEHICLE_PROFILE)",
+           "none in: " + ", ".join(unnamed))
+    unknown = sorted("%s=%s" % (e, v) for e, v in envs.items() if v and v not in keys)
+    report(not unknown, "every master environment's fork is in Vehicle.cpp", ", ".join(unknown))
+    built = set(envs.values())
+    report(all(i in built for i in keys), "every fork has a master environment",
+           "none for: " + ", ".join(i for i in sorted(keys) if i not in built))
+    report(envs.get("master-bridge") == "VEH_SUBARU_LEGACY_BM" and
+           re.search(r"^default_envs\s*=\s*master-bridge\s*$", ini, re.M) is not None,
+           "the default master build (master-bridge) is the owner's car",
+           "pio run must build and upload his firmware and nothing else")
+
+
 def main():
     print("identical copies")
     same(["master/include/MasterPacket.h", S1 + "/include/MasterPacket.h",
@@ -149,6 +194,9 @@ def main():
     print("what the studio copies from the firmware")
     for s in (S1, S2):
         studio_copies(s)
+
+    print("the car-type forks")
+    forks()
 
     if problems:
         print("\n%d problem(s):" % len(problems))

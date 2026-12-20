@@ -1,6 +1,7 @@
 # Every pull request and every push to main: the sync checks and the host
 # tests (master in a simulated car, both screens rendered with real LVGL)
-# must pass, and all three firmwares must build. Claude's cloud sessions open
+# must pass, and all three firmwares must build - the master also as its
+# other car-type forks (vehicles/README.md). Claude's cloud sessions open
 # pull requests, so these are also the checks Auto-fix watches.
 name: CI
 
@@ -69,3 +70,52 @@ jobs:
           name: master-firmware
           path: master/.pio/build/master-bridge/firmware.bin
           if-no-files-found: error
+
+  # The master's other car-type forks (vehicles/README.md): the default build
+  # above is the owner's car; these are the same firmware built as the generic
+  # and the Subaru fork.
+  firmware-forks:
+    name: Build - master ${{ matrix.fork }} fork
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        fork: [generic, subaru]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ runner.os }}-${{ hashFiles('master/platformio.ini') }}
+      - run: pip install platformio
+      - run: pio run -d master -e ${{ matrix.fork }}
+      - name: Keep the fork's firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: master-firmware-${{ matrix.fork }}
+          path: master/.pio/build/${{ matrix.fork }}/firmware.bin
+          if-no-files-found: error
+
+  # The owner's car must not change on the general branch (vehicles/README.md,
+  # "The rule"): every scenario main has, on main and on this pull request,
+  # every CAN frame and ESP-NOW packet the master sends compared.
+  owner-car:
+    name: Owner's car unchanged vs main
+    if: github.event_name == 'pull_request' && github.head_ref == 'general'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compilers and libraries
+        run: SKIP_PIO=1 bash scripts/cloud-setup.sh --force
+      - name: Compare with main
+        run: python scripts/owner_car_unchanged.py --ref origin/main

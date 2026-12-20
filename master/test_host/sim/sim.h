@@ -81,7 +81,54 @@ struct EcuConfig {
      *  return true to send nothing. */
     std::function<bool(bool tcm, uint8_t svc)> ignoreIso;
     double   odometerKm      = 123456; ///< What SSM2 address 0x10E reads.
+    /** Another make: OBD-II is answered on 29-bit identifiers only (0x18DB33F1
+     *  to all, 0x18DA10F1 / 0x18DA18F1 to the engine / gearbox, answers on
+     *  0x18DAF110 / 0x18DAF118); 11-bit requests go unanswered. */
+    bool     obd29           = false;
+    /** With ssmEnabled false: refuse SSM2's AA / A8 (7F xx 11) instead of
+     *  leaving them unanswered. */
+    bool     ssmRefuse       = false;
+    /** A gateway between the OBD port and the car's buses: the master hears
+     *  the answers to its requests and nothing of the car's own traffic. */
+    bool     gateway         = false;
+    std::string vin          = "JF1BL5KS59G000123";   ///< Service 09 02.
 };
+
+/** The car's bus bitrate [kbit/s]. A controller installed at another one
+ *  hears every frame as a bus error and nobody acknowledges what it sends. */
+extern int busKbps;
+/** The car's supply (V) and the divider a scenario wires to the master's
+ *  vbat_pin: analogReadMilliVolts(vbatPin) reads supplyV / vbatDivider. */
+extern float supplyV;
+extern int   vbatPin;
+extern float vbatDivider;
+/** An ELM327-compatible chip on the master's UART2 with a car behind it that
+ *  has no CAN on its OBD port (sim_chip.cpp; master/src/ObdChip.cpp). */
+struct Chip {
+    bool     present   = false;   ///< A chip wired to the master's UART2.
+    uint32_t baud      = 38400;   ///< The chip's own rate (garbage at another).
+    bool     carOn     = true;    ///< The car's ignition.
+    uint8_t  carProto  = 3;       ///< The protocol the car answers (ELM number).
+    uint32_t answerMs  = 60;      ///< An answer's time on the K-line.
+    // What happened:
+    bool     wired = false;       ///< The master opened its serial line.
+    uint32_t masterBaud = 0;
+    bool     echo = true, inited = false;
+    uint8_t  proto = 0;           ///< Set by ATSP.
+    uint32_t protosTried = 0;     ///< Bit n: ATSPn was sent.
+    int      commands = 0, canRequests = 0;
+};
+extern Chip chip;
+/** The engine computer's answer to Mode 01 @p pid (the CAN car's PIDs and
+ *  values): bytes in @p d, or -1 when it does not have the PID. */
+int ecmPidAnswer(uint8_t pid, uint8_t *d);
+/** esp_sleep_get_wakeup_cause() at boot (esp_sleep_wakeup_cause_t), and the
+ *  timer a deep sleep armed (0: none). */
+extern int      wakeCause;
+extern uint64_t sleepTimerUs;
+/** At the wrong bitrate: active error flags the master drove onto the car's
+ *  frames (each one destroyed for every module), and frames it sent. */
+extern int wrongRateFlags, wrongRateTx;
 
 /* ── bus faults ─────────────────────────────────────────────────────────── */
 struct BusFaults {
@@ -350,6 +397,8 @@ extern int  bugUninstallWhileWaiting;          ///< Uninstall with a task blocke
 /** Requests to the ISO-TP nodes: key (request ID << 8) | service. */
 extern std::map<uint32_t, int> isoRequests;
 extern int codesCleared;                       ///< Service 04 accepted.
+extern int ssmInits;                           ///< SSM2 init requests (AA) the engine ECU got.
+extern int obd29Requests;                      ///< OBD-II requests heard in 29-bit form (ecu.obd29).
 
 /** The car's other computers, as different as they come (Computers.h finds
  *  them; off unless a scenario switches them on):

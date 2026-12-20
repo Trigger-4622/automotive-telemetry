@@ -58,6 +58,7 @@ static struct Ctrl {
     size_t rxLen = 5;
     std::deque<twai_message_t> rx;
     uint32_t tec = 0, rec = 0, busErrors = 0, rxMissed = 0;
+    uint32_t rateKbps = 500;                            ///< As installed.
     simrtos::Waitable rxw, alertw;
     int waitingRx = 0, waitingAlerts = 0;
     uint64_t recoveryDoneAt = 0;
@@ -163,6 +164,7 @@ esp_err_t twai_driver_install(const twai_general_config_t *g, const twai_timing_
     }
     C = Ctrl();
     C.installed = true;
+    C.rateKbps = rate / 1000;
     // twai_configure_gpio(): gpio_config() makes the pad a GPIO output - showing
     // the GPIO latch's level for a moment - then routes the controller onto it.
     if (!sim::txHeld) sim::installsUnheld++;
@@ -293,11 +295,33 @@ static twai_message_t frame(uint32_t id, std::initializer_list<uint8_t> b) {
     return m;
 }
 
-static void schedule(uint64_t atUs, const twai_message_t &m) { s_pending.emplace(atUs, m); }
+int sim::busKbps = 500;
+
+static void schedule(uint64_t atUs, const twai_message_t &m) {
+    // A 29-bit car: the engine and gearbox answer on 0x18DAF110 / 0x18DAF118.
+    if (ecu.obd29 && !m.extd && (m.identifier == 0x7E8 || m.identifier == 0x7E9)) {
+        twai_message_t x = m;
+        x.identifier = m.identifier == 0x7E8 ? 0x18DAF110 : 0x18DAF118;
+        x.extd = 1;
+        s_pending.emplace(atUs, x);
+        return;
+    }
+    s_pending.emplace(atUs, m);
+}
 void sim::injectFrame(const twai_message_t &m) { schedule(simrtos::nowUs(), m); }
 
+/** A frame on its way is an answer to a request (scheduled), not the car's own
+ *  traffic: what a gateway (ecu.gateway) lets through to the OBD port. */
+static bool s_isReply = false;
 static void deliver(const twai_message_t &m) {
+    if (ecu.gateway && !s_isReply) return;              // behind the gateway: never on the port
     if (!C.installed || C.state != TWAI_STATE_RUNNING || C.inReset) return;
+    if ((int)C.rateKbps != sim::busKbps) {             // the wrong bitrate: errors, no frames
+        const bool active = masterFlagsActive();
+        if (active) sim::wrongRateFlags++;             // the car's frame destroyed
+        masterDetects(active);
+        return;
+    }
     if (faults.radioCorruptRate > 0 && radioOnAir(simrtos::nowUs()) && urand() < faults.radioCorruptRate) {
         sim::radioMisreads++;
         masterDetects(masterFlagsActive());   // errors let pass: lost to the master only
@@ -855,6 +879,16 @@ static void obdRequest(uint32_t id, uint8_t pid) {
     }
 }
 
+int sim::ecmPidAnswer(uint8_t pid, uint8_t *d) {
+    if ((pid & 0x1F) == 0 && pid <= 0xC0) {
+        if (pid != 0 && !has(ECM_PIDS, pid)) return -1;
+        bitmap(ECM_PIDS, pid, d);
+        return 4;
+    }
+    if (!has(ECM_PIDS, pid)) return -1;
+    return obdData(pid, d);
+}
+
 /* ═══════════════════════════ SSM2 responder ══════════════════════════════ */
 
 /* One ISO 15765-2 node per computer: the engine ECU (0x7E0 -> 0x7E8, SSM2 and
@@ -875,6 +909,10 @@ static IsoNode s_epsNode{"EPS", 0x18DA30F1, 0x18DAF130};
 sim::OthersSim sim::others;
 std::map<uint32_t, int> sim::isoRequests;
 int sim::codesCleared = 0;
+int sim::ssmInits = 0;
+int sim::wrongRateFlags = 0;
+int sim::wrongRateTx = 0;
+int sim::obd29Requests = 0;
 
 static uint8_t ssmByte(uint32_t a) {
     const Truth v = truth();
@@ -1102,7 +1140,7 @@ static void obdIsoHandle(IsoNode &n, const std::vector<uint8_t> &req, bool funct
         std::vector<uint8_t> r = {0x49, req[1]};
         if (req[1] == 0x02) {
             r.push_back(1);
-            for (char ch : std::string("JF1BL5KS59G000123")) r.push_back((uint8_t)ch);
+            for (char ch : ecu.vin) r.push_back((uint8_t)ch);
         } else if (req[1] == 0x04) {
             r.push_back(1);
             const std::string cal = "A2WC522N";
@@ -1349,6 +1387,9 @@ static void nodeHandle(IsoNode &n, const std::vector<uint8_t> &req, bool functio
     const bool tcm = &n == &s_tcmNode;
     if (!tcm && (req[0] == 0xAA || req[0] == 0xA8)) {
         if (!functional && ecu.ssmEnabled) ssmHandle(req);
+        else if (!functional && ecu.ssmRefuse)
+            nodeSend(n, {0x7F, req[0], 0x11}, simrtos::nowUs() + ecu.replyLatencyUs);
+        if (req[0] == 0xAA) sim::ssmInits++;
         return;
     }
     if (tcm  && (!ecu.tcmEnabled || (!functional && !ecu.tcmPhysical))) return;
@@ -1458,7 +1499,8 @@ esp_err_t twai_transmit(const twai_message_t *m, TickType_t) {
         if (C.tec > 255) { C.tec = 128; C.state = TWAI_STATE_BUS_OFF; raiseAlert(TWAI_ALERT_BUS_OFF); }
         return ESP_OK;
     }
-    if (faults.nobodyAcks) {                             // nobody to acknowledge it
+    if ((int)C.rateKbps != sim::busKbps) sim::wrongRateTx++;
+    if (faults.nobodyAcks || (int)C.rateKbps != sim::busKbps) {   // nobody to acknowledge it
         transmitted.push_back({simrtos::nowUs(), *m});
         C.txPending = true;
         C.txFrame = *m;
@@ -1483,7 +1525,19 @@ esp_err_t twai_transmit(const twai_message_t *m, TickType_t) {
         C.tec--;
     }
     flagCheck();
-    if (m->identifier == 0x7DF || m->identifier == 0x7E0 || m->identifier == 0x7E1) {
+    // A 29-bit car hears OBD-II only in that form, and answers it as an
+    // 11-bit one would (schedule() puts the answers on 0x18DAF1xx).
+    twai_message_t asked = *m;
+    if (ecu.obd29) {
+        if (!m->extd && (m->identifier == 0x7DF || m->identifier == 0x7E0 || m->identifier == 0x7E1))
+            asked.identifier = 0;                          // not this car's form: ignored
+        else if (m->extd && m->identifier == 0x18DB33F1) { asked.identifier = 0x7DF; asked.extd = 0; }
+        else if (m->extd && m->identifier == 0x18DA10F1) { asked.identifier = 0x7E0; asked.extd = 0; }
+        else if (m->extd && m->identifier == 0x18DA18F1) { asked.identifier = 0x7E1; asked.extd = 0; }
+        if (asked.identifier != m->identifier || asked.extd != m->extd) sim::obd29Requests++;
+        m = &asked;
+    }
+    if (!m->extd && (m->identifier == 0x7DF || m->identifier == 0x7E0 || m->identifier == 0x7E1)) {
         // What was asked of whom (single-frame OBD-II services but 01).
         if ((m->data[0] & 0xF0) == 0 && m->data[1] != 0x01 && m->data[1] < 0x10)
             sim::isoRequests[(m->identifier << 8) | m->data[1]]++;
@@ -1569,7 +1623,9 @@ static void busTask(void *) {
         while (!s_pending.empty() && s_pending.begin()->first <= now) {
             const twai_message_t m = s_pending.begin()->second;
             s_pending.erase(s_pending.begin());
+            s_isReply = true;
             deliver(m);
+            s_isReply = false;
         }
         radioCallbacks(now);
         txService(now);

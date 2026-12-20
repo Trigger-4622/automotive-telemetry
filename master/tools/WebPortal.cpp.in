@@ -28,6 +28,7 @@
 #include "MasterConfig.h"
 #include "Mem.h"
 #include "MasterTelemetry.h"
+#include "ObdChip.h"
 #include "Ssm2.h"
 
 static size_t parseHexBytes(const char *s, uint8_t *out, size_t maxBytes) {
@@ -440,6 +441,36 @@ void WebPortal::setupRoutes() {
         // The MAC the displays see is the one the broadcast leaves from, and
         // with the portal up that is the AP interface, not the station's.
         doc["mac"]    = Portal.running() ? WiFi.softAPmacAddress() : WiFi.macAddress();
+        doc["make"]   = vehicleMake();
+        if (Cfg.chipOn) {
+            ObdChipStatus cs;
+            obdChipGetStatus(cs);
+            JsonObject ch = doc["chip"].to<JsonObject>();
+            ch["state"]   = cs.state;
+            ch["version"] = (const char *)cs.version;
+            ch["proto"]   = cs.proto;
+            ch["proto_name"] = obdChipProtoName(cs.proto);
+            ch["pids"]    = cs.pids;
+            ch["answers"] = cs.answers;
+            ch["no_data"] = cs.noData;
+            ch["why"]     = (const char *)cs.why;
+        }
+        if (Cfg.vbatPin >= 0 || Cfg.obdWake) {
+            JsonObject vb = doc["vbat"].to<JsonObject>();
+            const float v = masterSupplyV();
+            if (!isnan(v)) vb["v"] = roundf(v * 100.0f) / 100.0f;
+            vb["running"] = masterEngineByVolts();
+            vb["quiet"]   = masterQuietPortOn();
+            vb["wake"]    = Cfg.obdWake;
+        }
+        {
+            JsonObject vh = doc["vehicle"].to<JsonObject>();
+            vh["key"]  = vehicle().key;
+            vh["name"] = vehicle().name;
+            char chain[64];
+            vehicleChain(chain, sizeof chain);
+            vh["chain"] = (const char *)chain;      // copied: the buffer goes
+        }
         doc["mode"]   = Cfg.diagMode;
         doc["silent"] = st.silent;
         doc["settle"] = st.settleMs;
@@ -474,6 +505,7 @@ void WebPortal::setupRoutes() {
         b["tx"]      = st.canTx;
         b["bits"]    = st.busBitsRx;
         b["bitrate"] = st.bitrate;
+        b["rate_found"] = masterBitrateFound();
         b["tec"]     = st.tec;
         b["rec"]     = st.rec;
         b["err"]     = st.busErrors;
@@ -537,6 +569,7 @@ void WebPortal::setupRoutes() {
         o["answers"]   = st.obdAnswers;
         o["active"]    = st.obdActive;
         o["physical"]  = st.obdPhysical;
+        o["ids29"]     = obdIds29();
         o["supported"] = st.obdSupported;
         o["rx"]        = st.obdRx;
         // How long the ECU takes to answer [ms], and answers that came after
@@ -547,6 +580,7 @@ void WebPortal::setupRoutes() {
 
         JsonObject so = doc["ssm"].to<JsonObject>();
         so["answers"]   = st.ssmAnswers;
+        if (diagSsmGated()) so["gated"] = true;   // only then: a Subaru's page as it was
         so["init"]      = ss.initOk;
         so["active"]    = ss.active;
         so["ecu_id"]    = ss.initOk ? ss.ecuId : Cfg.ecuId;

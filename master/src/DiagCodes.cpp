@@ -175,7 +175,7 @@ static void syncViewsLocked(const CodesRuntime &rt, bool showAll) {
 
 static IsoResult askSlot(const EcuSlotState &slot, bool useFunc7df, const uint8_t *req, size_t len,
                          uint8_t *rsp, size_t max, size_t &got, char *why, size_t whyCap) {
-    const IsoResult r = isoExchange(useFunc7df ? 0x7DF : slot.tx, slot.rx, slot.tx,
+    const IsoResult r = isoExchange(useFunc7df ? obdFunctionalId() : slot.tx, slot.rx, slot.tx,
                                     req, len, rsp, max, got, REPLY_MS, why, whyCap);
     vTaskDelay(pdMS_TO_TICKS(20));
     return r;
@@ -377,7 +377,13 @@ static ReadResult readCodes(CodesRuntime &rt, bool byUser, bool scanAll) {
     uint8_t heard[32];
     if (scanAll) heard7xx(heard);
 
-    // 1. Engine (0x7E0) and Transmission / Lineartronic CVT (0x7E1)
+    // 1. Engine (0x7E0) and Transmission / Lineartronic CVT (0x7E1) - or
+    // their 29-bit addresses, on a car found to answer OBD-II that way.
+    if (obdIds29())
+        for (uint8_t m = 0; m < 2; m++) {
+            rt.slots[m].tx = obdRequestId(m);
+            rt.slots[m].rx = obdResponseId(m);
+        }
     for (uint8_t m = 0; m < 2; m++) {
         EcuSlotState &slot = rt.slots[m];
         if (m == DTC_TRANSMISSION && !byUser && slot.silent >= SILENT_READS) {
@@ -467,6 +473,13 @@ static ReadResult readCodes(CodesRuntime &rt, bool byUser, bool scanAll) {
     if (scanAll) {
         for (uint8_t s = 2; s < rt.nSlots; s++) {
             EcuSlotState &slot = rt.slots[s];
+            // The built-in body and chassis addresses are the BM Legacy's: its
+            // fork asks them; on another car they may be anything. The
+            // computers the scan found (after them) are asked on every car.
+            if (s < BASE_ECU_N && !vehicle().bmBodyComputers) {
+                slot.state = LIST_NOT_ASKED;
+                continue;
+            }
             // Never transmit on an 11-bit ID that another module broadcasts on.
             if (slot.tx <= 0x7FF && (heard[(slot.tx - 0x700) >> 3] & (1u << (slot.tx & 7)))) {
                 slot.state = LIST_NO_REPLY;
@@ -760,6 +773,20 @@ static void publish() {
     publishMetric(METRIC_ID_DTC_TOTAL, (float)total, SRC_DERIVED);
     for (uint8_t i = 0; i < total && i < DTC_SLOTS; i++)
         publishMetric(METRIC_ID_DTC_1 + i, dtcPack(out[i].raw, out[i].kind, out[i].module), SRC_DERIVED);
+}
+
+/** Stored codes read through the OBD chip (ObdChip.cpp, a car without CAN):
+ *  the engine's, published as a CAN read's are. */
+void codesFromChip(const uint16_t *raw, uint8_t n) {
+    const uint8_t total = n < DTC_SLOTS ? n : (uint8_t)DTC_SLOTS;
+    publishMetric(METRIC_ID_DTC_TOTAL, (float)n, SRC_DERIVED);
+    for (uint8_t i = 0; i < total; i++)
+        publishMetric(METRIC_ID_DTC_1 + i, dtcPack(raw[i], DTC_STORED, DTC_ENGINE), SRC_DERIVED);
+    if (n) {
+        char c[6];
+        dtcCode(raw[0], c);
+        log_i("OBD chip: %u stored code(s), first %s", (unsigned)n, c);
+    }
 }
 
 static void codesTask(void *) {
