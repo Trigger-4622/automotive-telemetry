@@ -77,8 +77,8 @@ Unlike CAN, a K-Line sits idle at +12 V until a tool talks, so reading battery v
 - **Still to do:** a native K-line transceiver (`L9637D`, SSM2 at `4800 bps`, KWP fast and 5-baud init) without the chip.
 - **Full J1979 PIDs (done):** Every `0x00`-`0xC0` support bitmap is read and only supported PIDs are asked; boost from `MAP - BARO` (`0x33`); wideband lambda (`0x24`-`0x3B`), oil temp (`0x5C`), fuel rate (`0x5E`), and hybrid SOC (`0x5B`) decoded.
 - **`opendbc` converter (done, `master/tools/dbc_to_config.py`):** A car's `.dbc` into the master's signals, by name, with units converted and lever tables; merged into the master's own settings with `--base`.
-- **Garage / home receiver (`nodes/home-station/`):** Reference ESP32 sketch that listens on channel 1 indoors (~100 m range) and forwards fuel, battery, oil-due distance, and DTC alerts to Home Assistant over MQTT without needing Wi-Fi association to the car.
-- **Chassis relay node (`nodes/relay-controller/`):** Reference ESP32 sketch that drives relays or PWM outputs from `MasterPacket.h` thresholds (intercooler sprayer, auxiliary fan, exhaust valve, camera trigger).
+- **Garage / home receiver (done, PC-tested, `nodes/home-station/`):** An ESP32 that listens to the car and forwards fuel, battery, odometer, oil-due distance, the check-engine light and its codes to Home Assistant over MQTT discovery, without joining the car's network - it goes over to the home network only to publish, unless that is on the car's channel.
+- **Chassis relay node (done, PC-tested, `nodes/relay-controller/`):** Relays and PWM outputs from `MasterPacket.h` values with hysteresis, minimum on times, pulses and fan ramps (intercooler sprayer, auxiliary fan, exhaust valve, camera trigger), in a safe state whenever a value is not heard.
 
 ---
 
@@ -91,4 +91,4 @@ Pick whichever track you want to work on first; each can be built and checked in
 3. **Track 2A (Phase 2):** Refactor `Ssm2.cpp` into `Ssm2Codec` + `IsoTpCanTransport`, then add `0x7E1` TCM polling and UDS `0x22` support.
 4. **Track 3A (Phase 3):** Add the `UART1` K-Line driver, simulator mock, and 4800-baud SSM2-over-K-Line.
 5. **Track 4A (Phase 4):** a native K-Line transceiver (CAN bitrate and 11/29-bit detection, gateway cars, the ELM327-type chip and `dbc_to_config.py` are done).
-6. **Track 4B (listeners):** `nodes/home-station/` (Home Assistant / MQTT receiver) and `nodes/relay-controller/`.
+6. **Track 4B (listeners):** `nodes/home-station/` and `nodes/relay-controller/` are built and PC-tested; next is trying them on boards.

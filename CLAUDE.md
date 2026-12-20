@@ -12,11 +12,18 @@ PlatformIO projects:
 - `screens/screen1-round/` - ESP32-C3, 1.28" round GC9A01 + CST816S touch, LovyanGFX
 - `screens/screen2-cluster/` - Guition JC4827W543 (ESP32-S3, 4 MB flash, 8 MB PSRAM), 4.3" 480x272 NV3041A QSPI + GT911, Arduino_GFX
 
+and two reference listener boards (`nodes/README.md`, any ESP32; not in the
+owner's car): `nodes/home-station/` (the car to Home Assistant over MQTT)
+and `nodes/relay-controller/` (relays and PWM outputs from the car's
+values), sharing `nodes/lib/TelemetryListener/`.
+
 ## Commands
 
 ```bash
-python scripts/test_all.py                    # everything: sync checks + the three harnesses
-python scripts/test_all.py sync master        # or any of: sync master master-psram screen1 screen2
+python scripts/test_all.py                    # everything: sync checks + the harnesses
+python scripts/test_all.py sync master        # or any of: sync master master-psram screen1 screen2 nodes
+python nodes/test_host/run.py                 # the listener nodes' logic (listener, relay rules, Home Assistant)
+python3 -m platformio run -d nodes/home-station   # a listener node's firmware (also nodes/relay-controller)
 python scripts/check_sync.py                  # just the copies-and-generated-files rules below
 python master/test_host/run.py [scenario] [-v]                 # master in a simulated car (device_config: every fixture)
 python master/test_host/run.py --psram                         # ...every scenario on a module with 8 MB of PSRAM
@@ -109,9 +116,11 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
 ## Things that must stay in sync (`scripts/check_sync.py` enforces them)
 
 - `include/MasterPacket.h` and `include/DtcText.h` (trouble-code names)
-  byte-identical in master and both screens. Metric store sizes move together
+  byte-identical in master and both screens - and in the listener nodes
+  (`nodes/lib/TelemetryListener/MasterPacket.h`,
+  `nodes/home-station/include/DtcText.h`). Metric store sizes move together
   on all three nodes. DtcText.h's table is `static`: one source file per
-  project includes it (DiagCodes.cpp, Telltales.cpp).
+  project includes it (DiagCodes.cpp, Telltales.cpp, HomePublish.cpp).
 - Shared by the two screens, change both: `include/Palette.h`,
   `include/TelltaleIcons.h`, `src/ui/Telltales.*`, `src/ui/PerfTimer.*`,
   `src/ui/DriveViews.*`, `src/ui/AutoScreen.*`, `tools/embed_studio.py`, `tools/make_icons.py`,

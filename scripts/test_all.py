@@ -3,7 +3,7 @@
 screens rendering real LVGL into PNG screenshots.
 
     python scripts/test_all.py                   # everything
-    python scripts/test_all.py master screen2    # some of: sync master master-psram screen1 screen2
+    python scripts/test_all.py master screen2    # some of: sync master master-psram screen1 screen2 nodes
 
 The harnesses build the unmodified firmware sources for the PC first, so the
 first run takes a few minutes and later ones far less. They need g++ and the
@@ -26,6 +26,9 @@ SUITES = {
     "master-psram": ["master", "test_host", "run.py", "--psram"],
     "screen1": ["screens", "screen1-round", "test_host", "run.py"],
     "screen2": ["screens", "screen2-cluster", "test_host", "run.py"],
+    # The listener nodes' logic (nodes/README.md): the shared listener, the
+    # relay controller's rules, the home station's publishing.
+    "nodes": ["nodes", "test_host", "run.py"],
 }
 
 
@@ -48,7 +51,7 @@ def tally(name, lines):
     plus anything worth repeating in the summary."""
     ran, failed, notes = 0, [], []
     for line in lines:
-        if name == "sync":                                          # "  ok   what" / "  FAIL what"
+        if name in ("sync", "nodes"):                               # "  ok   what" / "  FAIL what"
             m = re.match(r"^  (ok  |FAIL) (.+)$", line)
             if m:
                 ran += 1

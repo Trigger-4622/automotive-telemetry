@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [sync, master, master-psram, screen1, screen2]
+        suite: [sync, master, master-psram, screen1, screen2, nodes]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -49,7 +49,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        project: [master, screens/screen1-round, screens/screen2-cluster]
+        project: [master, screens/screen1-round, screens/screen2-cluster, nodes/home-station, nodes/relay-controller]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

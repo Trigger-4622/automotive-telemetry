@@ -78,7 +78,7 @@ Details: [`docs/ROADMAP.md`](docs/ROADMAP.md)
 1. **Phase 1 — More Subaru CAN models (`2005-2024+`):** Presets for Gen 1 (`BL`/`BP`, `GR`/`GV`, `SH`), Gen 2 (`BM`/`BR`), Gen 3 (`GP`/`GJ`, `SJ`, `VA`, `ZC6`), and Gen 4 (`SGP`); the learner's 12-vs-14-bit RPM, single-wheel speed and zero-stop fixes are done (simulator-tested); suggest presets from VIN/ROM/CAN IDs.
 2. **Phase 2 — More SSM versions:** Split `Ssm2.cpp` into transport-independent `Ssm2Codec`, add `0x7E1` TCM/CVT SSM2 polling, FA/FB/EE20 parameter sets, SSM-III/IV over UDS (`0x22`/`0x2A`), optional pre-1999 SSM1.
 3. **Phase 3 — K-Line (`1999-2008` Subarus and ISO/KWP):** Add `L9637D`/`MC33660` on `UART1` (OBD pin 7) + `ADC1` battery voltage wake to the same ESP32-S3 master for 4800-baud SSM2-over-K-Line, ISO 14230-4 fast init, and ISO 9141-2 slow init.
-4. **Phase 4 — Generic OBD-II and extra listener nodes:** CAN bitrate and 11/29-bit detection, every `0x00`-`0xC0` PID bitmap, gateway cars, K-line/J1850 cars through an ELM327-type chip and the `opendbc` converter ([`dbc_to_config.py`](master/tools/dbc_to_config.py)) done (simulator-tested); still to come: a native K-line transceiver and reference sketches for a garage MQTT receiver (`nodes/home-station/`) and chassis relay board (`nodes/relay-controller/`).
+4. **Phase 4 — Generic OBD-II and extra listener nodes:** CAN bitrate and 11/29-bit detection, every `0x00`-`0xC0` PID bitmap, gateway cars, K-line/J1850 cars through an ELM327-type chip, the `opendbc` converter ([`dbc_to_config.py`](master/tools/dbc_to_config.py)) and the reference listener boards ([`nodes/`](nodes/README.md): a Home Assistant station and a relay controller) done (simulator- and PC-tested); still to come: a native K-line transceiver.
 
 ---
 
@@ -97,7 +97,7 @@ Do **not** run `pio run -t uploadfs` on either display; it wipes their settings 
 ```bash
 # Host simulators (no hardware needed)
 SKIP_PIO=1 bash scripts/cloud-setup.sh --force   # once on Linux
-python3 scripts/test_all.py                      # sync + master + master-psram + screen1 + screen2
+python3 scripts/test_all.py                      # sync + master + master-psram + screen1 + screen2 + nodes
 ```
 
 GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs all five test suites and builds all three firmwares - the master also as its generic and Subaru forks - on every PR and push to `main`, attaching screen renders and the OTA `master-firmware` binary (and one per fork). A pull request from `general` must also leave the 2010 Legacy's master frame-for-frame the same as `main` ([`scripts/owner_car_unchanged.py`](scripts/owner_car_unchanged.py)).
@@ -129,6 +129,7 @@ generic                  any car with CAN OBD-II          pio run -d master -e g
 | [`master/`](master/) | Master firmware, [`BRINGUP.md`](master/BRINGUP.md), [`ELM327_SMART_BRIDGE.md`](master/ELM327_SMART_BRIDGE.md), [`P1718_DIAGNOSIS.md`](master/P1718_DIAGNOSIS.md), [`configs/`](master/configs/README.md) |
 | [`screens/screen1-round/`](screens/screen1-round/) | 1.28" ESP32-C3 display, [`layouts/`](screens/screen1-round/layouts/README.md), [`enclosure/`](screens/screen1-round/enclosure/README.md) |
 | [`screens/screen2-cluster/`](screens/screen2-cluster/) | 4.3" JC4827W543 display, [`layouts/`](screens/screen2-cluster/layouts/README.md) |
+| [`nodes/`](nodes/README.md) | Reference listener boards: [`home-station/`](nodes/home-station/) (the car to Home Assistant over MQTT) and [`relay-controller/`](nodes/relay-controller/) (relays and PWM from the car's values) |
 | [`vehicles/`](vehicles/README.md) | Car-type forks: [`generic/`](vehicles/generic/README.md) (with its screen layouts), [`subaru/`](vehicles/subaru/README.md), [`subaru/legacy-bm-2010/`](vehicles/subaru/legacy-bm-2010/README.md) (where the owner's car's files are) |
 | [`scripts/`](scripts/) | `test_all.py`, `check_sync.py`, `make_layouts.py`, `owner_car_unchanged.py`, `cloud-setup.sh` |
 

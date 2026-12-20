@@ -44,7 +44,8 @@ Everything here is grouped by whether it has been run on the 2010 Subaru Legacy 
 | Road slope and bank (`horizon`) | Master + displays | **Experimental** | `ROAD_PITCH`, `ROAD_ROLL`, `ROAD_GRADE` from VDC accelerometers + "Level here" offset |
 | Adafruit CAN Pal & CAN pin config | Master | **Experimental** | `TJA1051T/3` `SLNT` pin tracking TX pad; configurable `can_tx` / `can_rx` GPIOs |
 | Non-BM Subaru CAN profiles | Master | **Experimental** | Replayed in QEMU from 2012 Impreza and 2017 Forester candump logs |
-| Home/garage MQTT & relay sketches | `nodes/` (planned) | **Experimental** | Wire protocol works today; example sketches scheduled in Phase 4 |
+| Home station (Home Assistant) | `nodes/home-station` | **Experimental** | Fuel, battery, odometer, oil due, MIL and codes over MQTT discovery; hops between the car's channel and the home network |
+| Relay controller | `nodes/relay-controller` | **Experimental** | Relays and PWM from the car's values: hysteresis, minimum on time, pulses, fan ramps; safe state when data stops |
 
 ---
 
