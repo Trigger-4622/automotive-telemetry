@@ -560,6 +560,25 @@ size_t usedBytesOf(const std::string &prefix) {
     return n;
 }
 size_t usedBytes() { return usedBytesOf(""); }
+bool timed = false;
+int  erases = 0, walks = 0, entries = 0, logErases = 0;
+void costUs(uint64_t us) { if (timed && us) simrtos::sleepUs(us); }
+void eraseBlocks(int n) {
+    erases += n;
+    for (int i = 0; timed && i < n; i++) {
+        sim::flashStall(35000);
+        simrtos::sleepUs(35000);
+    }
+}
+/** Where a littlefs file of @p size bytes ends: blocks it has, and the end of
+ *  the last. Block n > 0 opens with ctz(n) + 1 pointers of four bytes. */
+static int blocksFor(size_t size, size_t &end) {
+    if (!size) { end = 0; return 0; }
+    int n = 1;
+    end = 4096;
+    while (end < size) { end += 4096 - 4 * (__builtin_ctz((unsigned)n) + 1); n++; }
+    return n;
+}
 }
 LittleFSFS LittleFS;
 
@@ -576,6 +595,8 @@ File File::openNextFile() {
     f._st = std::make_shared<State>();
     f._st->path = _st->list[_st->next++];
     f._st->data = simfs::files[f._st->path];
+    simfs::entries++;
+    simfs::costUs(3000);
     return f;
 }
 
@@ -652,6 +673,7 @@ File LittleFSFS::open(const char *p, const char *mode) {
     f._st = std::make_shared<File::State>();
     f._st->path = path;
     f._st->writing = w || a;
+    f._st->reopened = a;
     if (w) simfs::files[path] = "";
     else if (a) simfs::files[path];            // created if missing, kept if not
     else   f._st->data = simfs::files[path];
@@ -686,7 +708,13 @@ size_t File::write(const uint8_t *buf, size_t len) {
         simfs::noSpace++;
         return 0;
     }
+    size_t endNow, endThen;
+    const int had = simfs::blocksFor(data.size(), endNow), has = simfs::blocksFor(data.size() + n, endThen);
+    const bool copies = _st->reopened && !data.empty() && endNow != data.size() && n;
+    _st->reopened = false;
     data.append((const char *)buf, n);
+    if (logs) simfs::logErases += has - had + (copies ? 1 : 0);
+    simfs::eraseBlocks(has - had + (copies ? 1 : 0));
     return n;
 }
 void File::close() { _st.reset(); }

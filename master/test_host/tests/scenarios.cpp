@@ -19,6 +19,7 @@
 #include "FwUpdate.h"
 #include "esp_ota_ops.h"
 #include "DriveLog.h"
+#include "Mem.h"
 #include "RawRec.h"
 #include "Elm327.h"
 #include "ObdChip.h"
@@ -4233,7 +4234,9 @@ static void scDriveLog() {
     runUntil(40);
     DriveLogStatus st; driveLogStatus(st);
     check(st.recording && !std::strcmp(st.file, "00001.tlg"), "recording into 00001.tlg", st.file);
-    check(st.flushes >= 2, "written to flash as it goes, not only at the end", fmt("%u writes", st.flushes));
+    // (With PSRAM the rows wait for a standstill, a minute at most: drive_log_no_holes.)
+    if (!memPsram())
+        check(st.flushes >= 2, "written to flash as it goes, not only at the end", fmt("%u writes", st.flushes));
     carOff();
     runUntil(45);
     driveLogStatus(st);
@@ -4268,6 +4271,98 @@ static void scDriveLog() {
     check(driveLogDelete("00001.tlg") && !simfs::files.count(simfs::logKey("/log/00001.tlg")), "deleted on request");
     JsonDocument d;
     check(!deserializeJson(d, simfs::files["/config.json"]) && (d["log_on"] | false), "the settings untouched");
+    commonChecks();
+}
+
+/**
+ * No holes in a drive's log, and few erases under it. The flash costs what it
+ * cost on the car (simfs::timed), with 26 drives on it, 24 values at 10 Hz.
+ * Every 4 KB written used to list every drive twice and walk every used block
+ * of the partition four times: 0.4 to 1.6 s without a row, every five seconds
+ * (the car's drives of 2026-12-02) - and two erases, some 45 CAN frames lost in
+ * each. Now rows come at 10 Hz whatever is written, a write is one block; with
+ * PSRAM the blocks wait for a standstill, a minute at most.
+ */
+static double s_stopFrom = 0, s_stopTo = 0;
+static void scDriveLogNoHoles() {
+    storedConfig(R"({"log_on":true,"log_hz":10,"log_max_kb":8000,"start_delay_s":0,
+      "log_ids":[268,269,4097,273,260,261,262,263,264,265,266,267,270,271,272,274,275,276,277,278,279,280,281,282]})");
+    simfs::logsBlank = false;
+    std::string old(75 * 1024, '\0');
+    std::memcpy(&old[0], "TLG1", 4);
+    for (int i = 1; i <= 26; i++) simfs::files[simfs::logKey(fmt("/log/%05d.tlg", i))] = old;
+    simfs::timed = true;
+    s_stopFrom = 130; s_stopTo = 150;                    // 60 km/h but for 20 s at the lights
+    sim::speedOverride = [](double t) { return t >= s_stopFrom && t < s_stopTo ? 0.0 : 60.0; };
+    boot();
+    const bool ps = memPsram();
+    runUntil(20);
+    const std::string path = simfs::logKey("/log/00027.tlg");
+    const int e0 = simfs::logErases, w0 = simfs::walks, n0 = simfs::entries;
+    const size_t at0 = simfs::files.count(path) ? simfs::files[path].size() : 0;
+    // 40 s of driving, nothing older than a minute yet.
+    runUntil(60);
+    const int early = simfs::logErases - e0;
+    check(simfs::walks == w0 && simfs::entries == n0, "a write counts nothing again",
+          fmt("%d walks of the partition, %d files opened in 40 s", simfs::walks - w0, simfs::entries - n0));
+    const size_t at1 = simfs::files.count(path) ? simfs::files[path].size() : 0;
+    if (ps) check(early == 0 && at1 == at0, "moving: the blocks wait in PSRAM", fmt("%d erases", early));
+    else    check(early >= 8 && early <= 11 && at1 - at0 > 30000, "one erase every 4 KB",
+                  fmt("%d erases, %zu bytes", early, at1 - at0));
+    // On to 130 s: the oldest rows are over a minute old, written as they get so.
+    runUntil(129);
+    const size_t at2 = simfs::files.count(path) ? simfs::files[path].size() : 0;
+    const double heldS = (129 - 2) - at2 / 1000.0;        // 1,000 bytes a second, from about 2 s
+    check(heldS > (ps ? 50 : 0) && heldS < (ps ? 70 : 8), "never more than a minute waits",
+          fmt("%.0f s of rows not written", heldS));
+    // At the lights: all of them out, a block at a time.
+    runUntil(140);
+    const size_t at3 = simfs::files[path].size();
+    check((139 - 2) * 1000.0 - at3 < 9000, "standing: written out", fmt("%zu KB on the flash", at3 / 1024));
+    runUntil(175);
+    carOff();
+    runUntil(182);
+    const LogFile L = readLog(path);
+    uint32_t worst = 0;
+    for (size_t i = 1; i < L.t.size(); i++) worst = std::max(worst, L.t[i] - L.t[i - 1]);
+    const double secs = L.t.empty() ? 0 : L.t.back() / 1000.0;
+    check(L.ok && worst <= 190, "no hole in the log", fmt("the longest gap between two rows %u ms", worst));
+    check(secs > 165 && std::fabs(L.rows.size() - secs * 10) < 15, "ten rows a second",
+          fmt("%zu rows over %.1f s", L.rows.size(), secs));
+    bool rising = true;
+    for (size_t i = 1; i < L.t.size(); i++) rising &= L.t[i] > L.t[i - 1];
+    check(rising, "every row once, in order");
+    const int blocks = (int)(simfs::files[path].size() / 4090) + 1;
+    check(simfs::logErases - e0 <= blocks + 3, "an erase a block, none to copy one",
+          fmt("%d erases for %d blocks", simfs::logErases - e0, blocks));
+    check(sim::flashLostAnswers == 0, "no answer lost to a write",
+          fmt("%u CAN frames lost in %u erases", sim::flashLost, sim::flashStalls));
+    sim::speedOverride = nullptr;
+    commonChecks();
+}
+
+/** Rows waiting in memory reach the flash before a restart asked for from the
+ *  portal, before a download, and the drive just begun is in the list. */
+static void scDriveLogRestart() {
+    storedConfig(R"({"log_on":true,"log_hz":10,"start_delay_s":0,"log_ids":[268,269,4097]})");
+    sim::speedOverride = [](double) { return 60.0; };
+    boot();
+    runUntil(12);
+    LogFileInfo li[4];
+    size_t n = driveLogList(li, 4);
+    const std::string path = simfs::logKey("/log/00001.tlg");
+    check(n == 1 && li[0].recording && li[0].rows > 80 && li[0].cols == 3 && li[0].seconds > 8,
+          "the drive being recorded is listed", fmt("%zu file(s), %u rows, %s", n, n ? li[0].rows : 0u,
+          simfs::files.count(path) ? "on the flash" : "in memory"));
+    driveLogFlush();
+    LogFile L = readLog(path);
+    check(L.ok && L.rows.size() > 80, "a download has every row", fmt("%zu rows", L.rows.size()));
+    runUntil(25);
+    masterBeforeRestart();
+    L = readLog(path);
+    check(L.ok && L.rows.size() > 210, "and so has a restart", fmt("%zu rows", L.rows.size()));
+    check(driveLogDelete("00001.tlg") && !simfs::files.count(path), "deleted while recording");
+    sim::speedOverride = nullptr;
     commonChecks();
 }
 
@@ -4680,6 +4775,60 @@ static void scSleepBusyBusRace() {
     runUntil(off + 120);
     check(sim::sleepEntered && tNow() >= off + 89, "asleep 90 s after the car went off",
           fmt("%.1f s after", tNow() - off));
+}
+
+/**
+ * The same race on the values themselves: every clock reading outside a
+ * critical section, by any task but the receiver's, is followed by 2 ms of the
+ * others - frames stamped after it. The G the car broadcasts must never give
+ * way to the one derived from the speed, nor a value the bus carries be missing
+ * from the radio, from a drive's log, or read as weeks old.
+ */
+static void scStampRaces() {
+    vdc.enabled = true;
+    vdc.yawDegS = 6;
+    storedConfig(R"({"start_delay_s":0,"log_on":true,"log_hz":20,"log_ids":[4109,4108,4110],"signals":[
+      {"name":"Yaw","can_id":212,"start":0,"len":16,"be":false,"signed":true,"scale":0.01,"offset":0,"metric":4110,"mode":1},
+      {"name":"Lat G","can_id":212,"start":16,"len":16,"be":false,"signed":true,"scale":0.001,"offset":0,"metric":4108,"mode":1},
+      {"name":"Lon G","can_id":212,"start":32,"len":16,"be":false,"signed":true,"scale":0.001,"offset":0,"metric":4109,"mode":1}]})");
+    boot();
+    runUntil(8);
+    simrtos::g_afterMillis = [] {
+        static bool inside = false;
+        const char *t = simrtos::currentName();
+        if (inside || simrtos::g_criticalDepth || (std::strcmp(t, "broadcast") && std::strcmp(t, "drivelog") &&
+                                                   std::strcmp(t, "obd_poll") && std::strcmp(t, "ssm2"))) return;
+        inside = true;
+        simrtos::sleepUs(2000);
+        inside = false;
+    };
+    int derived = 0, old = 0, gone = 0, looks = 0;
+    double worstRadio = 0;
+    while (tNow() < 60) {
+        loop();
+        looks++;
+        for (uint16_t id : {METRIC_ID_LAT_ACCEL, METRIC_ID_LON_ACCEL, METRIC_ID_YAW_RATE}) {
+            float v; uint32_t age; uint8_t src;
+            if (!metricLookup(id, v, age, src)) { gone++; continue; }
+            derived += src != SRC_RAW;
+            old     += age > 1000;
+            if (const sim::Shown *s = shown(id))
+                worstRadio = std::max(worstRadio, (simrtos::nowUs() - s->tUs) / 1e3);
+        }
+    }
+    simrtos::g_afterMillis = nullptr;
+    check(looks > 1000 && derived == 0 && gone == 0, "the broadcast G never gives way to the derived one",
+          fmt("%d of %d readings", derived, looks * 3));
+    check(old == 0, "none read as old", fmt("%d", old));
+    check(worstRadio < 500, "none missing from the radio", fmt("%.0f ms at the most", worstRadio));
+    carOff();
+    runUntil(66);
+    const LogFile L = readLog(simfs::logKey("/log/00001.tlg"));
+    size_t nan = 0, n = 0;
+    for (size_t i = 0; i < L.rows.size(); i++)
+        if (L.t[i] > 9000) { n++; nan += std::isnan(L.rows[i][0]) || std::isnan(L.rows[i][1]) || std::isnan(L.rows[i][2]); }
+    check(n > 500 && nan == 0, "none missing from the drive's log", fmt("%zu of %zu rows", nan, n));
+    commonChecks();
 }
 
 struct Scenario { const char *name; void (*fn)(); double budgetS; };
@@ -5822,6 +5971,7 @@ static void scRawRecRoundtrip() {
     sim::keepDelivered = true;
     boot();
     runUntil(25);
+    driveLogFlush();                        // with PSRAM its rows are still there
     LogFileInfo li[4];
     check(driveLogList(li, 4) >= 1 && anyLogsFile(), "a drive log on the partition before");
     char why[160] = "";
@@ -6460,6 +6610,18 @@ static void scCompAdd() {
     compRequestScan(why, sizeof why);
     compIdle(120);
     check(foundIndex(0x7DE) >= 0, "kept through the next scan");
+    // An ID below 0x700. "Read all" of the trouble codes looked such a one up
+    // in a table of 0x700-0x7FF, a quarter of a gigabyte in front of it: a
+    // crash, and the master restarted.
+    check(!compAdd(0x231, 0x239, why, sizeof why) && std::strstr(why, "another module"),
+          "the car's own broadcasts are not a request ID", why);
+    check(compAdd(0x6F0, 0x6F8, why, sizeof why), "one nobody sends on is", why);
+    compIdle(60);
+    const uint32_t reads0 = [] { CodesStatus c; codesGetStatus(c); return c.reads; }();
+    codesRequestRead(true);
+    runUntil(tNow() + 20);
+    CodesStatus cs; codesGetStatus(cs);
+    check(cs.reads > reads0 && !cs.busy, "every computer's codes read with it in the list", cs.note);
     sim::speedOverride = [](double) { return 40.0; };
     runUntil(tNow() + 3);
     check(!compAdd(0x7DE, 0x764, why, sizeof why) && std::strstr(why, "moving"), "refused while moving", why);
@@ -6806,6 +6968,16 @@ static void scSsmAlertPace() {
     }
     check(slowest <= 1.5 && longest <= 2.5, "knock, the four cylinders and the A/F correction every 1.5 s or sooner",
           fmt("slowest %.2f s a round, longest wait %.2f s", slowest, longest));
+    // The switch bytes nothing else delivers give way to them, by a second at most.
+    double swSlow = 0, swLong = 0; std::string swText; size_t swN = 0;
+    for (uint32_t a : {0x62u, 0x63u, 0x64u, 0x65u, 0x68u, 0x121u}) {
+        if (at[a].size() < 2) continue;
+        const double r = round(a, w);
+        swN++; swSlow = std::max(swSlow, r); swLong = std::max(swLong, w);
+        swText += fmt(" 0x%03X every %.2f s", (unsigned)a, r);
+    }
+    check(swN >= 2 && swSlow <= 2.4 && swLong <= 3.0, "fans, fuel pump and starter still asked, every 2 s",
+          swText + fmt(", longest wait %.2f s", swLong));
     double others = 0; uint32_t which = 0; size_t n = 0;
     Cfg.lock();
     const auto rows = Cfg.ssm;
@@ -6825,6 +6997,150 @@ static void scSsmAlertPace() {
     check(ss.errors == 0 && ss.nrcs <= 1, "no request failed", fmt("%u errors, %u refusals", ss.errors, ss.nrcs));
     commonChecks();
 }
+
+/**
+ * One address a read, and room for more: the switch bytes are asked every
+ * second, as before - they give way only to engine values that are waiting
+ * (ssm_alert_pace).
+ */
+static void scSsmSwitchRoom() {
+    ecu.ssmMaxAddrs = 1; ecu.ssmSizeNrc = 0x12;
+    simfs::files["/config.json"] = R"({"cfg_ver":5,"diag_mode":1,"start_delay_s":0})";
+    boot();
+    Cfg.lock();                       // two engine values and nothing else wanted
+    for (auto &e : Cfg.ssm) { e.enabled = e.address == 0x11 || e.address == 0x15; e.periodMs = 1000; }
+    Cfg.generation++;
+    Cfg.unlock();
+    runUntil(60);
+    std::map<uint32_t, std::vector<double>> at;
+    for (const auto &r : sim::transmitted)
+        if (isSsm(r.msg) && r.msg.data[0] == 5 && r.msg.data[1] == 0xA8 && tOf(r.tUs) >= 20)
+            at[(uint32_t)r.msg.data[3] << 16 | r.msg.data[4] << 8 | r.msg.data[5]].push_back(tOf(r.tUs));
+    double slowest = 0; std::string text; size_t n = 0;
+    for (uint32_t a : {0x62u, 0x63u, 0x64u, 0x65u, 0x68u, 0x121u}) {
+        const std::vector<double> &t = at[a];
+        if (t.size() < 2) continue;
+        const double r = (t.back() - t.front()) / (t.size() - 1);
+        n++; slowest = std::max(slowest, r);
+        text += fmt(" 0x%03X every %.2f s", (unsigned)a, r);
+    }
+    check(n >= 3 && slowest <= 1.25, "with room on the channel each switch byte is asked every second", text);
+    commonChecks();
+}
+
+/** Each SSM2 address answers with a byte of its own, so that a value shown can
+ *  be told to be its own address's and no other's. */
+static int ssmOwnByte(uint32_t a) { return (int)(40 + (a * 7 + (a >> 8) * 13) % 90); }
+
+/** The SSM2 rows asked for whose value on the displays is not their own
+ *  address's answer: a reading taken for another one's. */
+static int ssmMixedUp(const std::vector<RtSsm> &rows) {
+    int bad = 0;
+    for (const auto &e : rows) {
+        if (!e.enabled || e.isSigned) continue;
+        const sim::Shown *s = shown(e.metricId);
+        if (!s || sourceOf(e.metricId) != SRC_SSM) continue;
+        const int raw = e.bytes == 2 ? ssmOwnByte(e.address) << 8 | ssmOwnByte(e.address + 1) : ssmOwnByte(e.address);
+        if (std::fabs(s->value - (raw * e.scale + e.offset)) > std::fabs(e.scale) * 0.5f) bad++;
+    }
+    return bad;
+}
+
+/**
+ * Answers to SSM2 reads that never come: one in twelve, as on the car's drive of
+ * 2026-12-04 (257 of 2,918: bus errors, and the flash being written). Each held
+ * the bus for ssm_to, a second - OBD-II's questions as well: 257 of its 892 s.
+ * The ECU answers in 19 ms, and once that is known a read waits 150: the engine
+ * alerts and OBD-II keep nearly the pace they have with nothing lost.
+ */
+static void scSsmLostAnswers() {
+    const std::string text = readFixture("car_config_2026-12-23.json");
+    check(!text.empty(), "the car's settings of 2026-12-23");
+    if (text.empty()) return;
+    simfs::files["/config.json"] = text;
+    wireAs(text);
+    ecu.ssmMaxAddrs = 1; ecu.ssmSizeNrc = 0x12; ecu.ssmPartialCaps = true;
+    ecu.replyLatencyUs = 9500; ecu.ssmLatencyUs = 19000;
+    ecu.ssmOverride = ssmOwnByte;
+    ecu.ssmLoseEveryN = 12;
+    boot();
+    runUntil(40);
+    Cfg.lock();
+    const auto rows = Cfg.ssm;
+    Cfg.unlock();
+    const uint64_t obd0 = sim::obdRequests;
+    const uint32_t lost0 = sim::ssmLost;
+    int mixed = 0;
+    while (tNow() < 140) { loop(); mixed = std::max(mixed, ssmMixedUp(rows)); }
+    std::map<uint32_t, std::vector<double>> at;
+    for (const auto &r : sim::transmitted)
+        if (isSsm(r.msg) && r.msg.data[0] == 5 && r.msg.data[1] == 0xA8 && tOf(r.tUs) >= 40 && tOf(r.tUs) < 140)
+            at[(uint32_t)r.msg.data[3] << 16 | r.msg.data[4] << 8 | r.msg.data[5]].push_back(tOf(r.tUs));
+    double slowest = 0;
+    for (uint32_t a : {0x199u, 0xCEu, 0xCFu, 0xD8u, 0xD9u, 0x09u})
+        slowest = std::max(slowest, at[a].size() > 1 ? (at[a].back() - at[a].front()) / (at[a].size() - 1) : 999.0);
+    const uint32_t lost = sim::ssmLost - lost0;
+    const double obd = (sim::obdRequests - obd0) / 100.0;
+    Ssm2Status ss; ssm2GetStatus(ss);
+    check(lost > 60, "one answer in twelve lost", fmt("%u in 100 s", lost));
+    check(slowest <= 1.6, "the engine alerts still come round every 1.6 s or sooner", fmt("%.2f s", slowest));
+    check(obd >= 21, "OBD-II keeps its pace", fmt("%.1f requests a second", obd));
+    check(ss.active && ss.initOk, "SSM2 never given up");
+    check(mixed == 0, "every value its own address's", fmt("%d mixed up", mixed));
+    ecu.ssmOverride = nullptr;
+    commonChecks();
+}
+
+/**
+ * ...and answers that come after all: one in twenty-five takes 160 to 460 ms,
+ * and every other read of a two-byte value, the ECU on it alone until it is
+ * given. "E8 xx" does not name its address: the late answer for the first byte
+ * taken for the read asked again, that one's would be taken for the second
+ * byte's. The next read waits until the engine computer has answered another
+ * question since - or, with OBD-II off, until ssm_to is over.
+ */
+static void ssmSlowRun(bool obd) {
+    std::string text = readFixture("car_config_2026-12-23.json");
+    check(!text.empty(), "the car's settings of 2026-12-23");
+    if (text.empty()) return;
+    if (!obd) {
+        JsonDocument d;
+        deserializeJson(d, text);
+        d["diag_mode"] = DIAG_MODE_SSM;
+        text.clear();
+        serializeJson(d, text);
+    }
+    simfs::files["/config.json"] = text;
+    wireAs(text);
+    ecu.ssmMaxAddrs = 1; ecu.ssmSizeNrc = 0x12; ecu.ssmPartialCaps = true;
+    ecu.replyLatencyUs = 9500; ecu.ssmLatencyUs = 19000;
+    ecu.ssmOverride = ssmOwnByte;
+    int reads = 0, twos = 0;
+    ecu.ssmSlow = [&](uint32_t a) -> uint32_t {
+        if (tNow() < 20) return 0;                        // its usual pace first
+        const uint32_t us = 160000 + (++reads * 37) % 300 * 1000;
+        const bool two = a == 0x10E || a == 0x18;
+        return (two && ++twos % 2) || (!two && reads % 25 == 0) ? us : 0;
+    };
+    boot();
+    runUntil(40);
+    Cfg.lock();
+    const auto rows = Cfg.ssm;
+    Cfg.unlock();
+    const uint32_t slow0 = sim::ssmSlowed;
+    int mixed = 0, seen = 0;
+    while (tNow() < 120) { loop(); mixed = std::max(mixed, ssmMixedUp(rows)); }
+    for (const auto &e : rows) seen += e.enabled && sourceOf(e.metricId) == SRC_SSM;
+    Ssm2Status ss; ssm2GetStatus(ss);
+    check(sim::ssmSlowed - slow0 >= 20, "answers that take 160 to 460 ms", fmt("%u in 80 s", sim::ssmSlowed - slow0));
+    check(seen >= 15 && mixed == 0, "no late answer taken for another address's", fmt("%d values, %d mixed up", seen, mixed));
+    check(ss.active && ss.initOk, "SSM2 goes on");
+    ecu.ssmOverride = nullptr;
+    ecu.ssmSlow = nullptr;
+    commonChecks();
+}
+static void scSsmSlowAnswer() { ssmSlowRun(true); }
+static void scSsmSlowAnswerAlone() { ssmSlowRun(false); }
 
 /**
  * ...and how the owner gets there: a file of just those settings ("ssm_gap" and
@@ -7161,6 +7477,14 @@ static void scBiuBmLegacy() {
     const uint8_t badReset[2] = {0x11, 0x01};
     check(!biuRequestSend(0x750, 0x758, badReset, 2, why, sizeof why) && std::strstr(why, "blocked"),
           "ECUReset (0x11) refused", why);
+    const uint8_t prog[2] = {0x10, 0x02}, ssmWrite[5] = {0xB8, 0x00, 0x00, 0x10, 0x01};
+    check(!biuRequestSend(0x750, 0x758, prog, 2, why, sizeof why) && std::strstr(why, "blocked"),
+          "a programming session (10 02) refused", why);
+    check(!biuRequestSend(0x7E0, 0x7E8, ssmWrite, 5, why, sizeof why) && std::strstr(why, "engine off"),
+          "an SSM2 write (B8) with the engine running refused", why);
+    const uint8_t blockRead[6] = {0xA0, 0x00, 0x00, 0x00, 0x07, 0x05};
+    check(biuRequestSend(0x7E0, 0x7E8, blockRead, 6, why, sizeof why), "SSM2's block read (A0) sent", why);
+    waitBiuIdle();
     const uint8_t tpReq[2] = {0x3E, 0x00};
     check(!biuRequestSend(0x705, 0x70D, tpReq, 2, why, sizeof why) && std::strstr(why, "broadcasts"),
           "an ID another module sends on refused", why);
@@ -9566,6 +9890,8 @@ static const Scenario SCENARIOS[] = {
     {"g_derived", scGDerived, 0},
     {"g_taught", scGTaught, 0},
     {"drive_log", scDriveLog, 0},
+    {"stamp_races", scStampRaces, 0},
+    {"drive_log_no_holes", scDriveLogNoHoles, 0}, {"drive_log_restart", scDriveLogRestart, 0},
     {"drive_log_full", scDriveLogFull, 0},
     {"log_own_partition", scLogOwnPartition, 0}, {"log_own_full", scLogOwnFull, 0},
     {"log_old_table", scLogOldTable, 0}, {"log_move_old", scLogMoveOld, 0},
@@ -9602,6 +9928,9 @@ static const Scenario SCENARIOS[] = {
     {"blackbox_saved_while_downloading", scBlackBoxSavedWhileDownloading, 0},
     {"blackbox_tidy_at_boot", scBlackBoxTidyAtBoot, 0}, {"restart_answers_first", scRestartAnswersFirst, 0},
     {"ssm_nrc12_batch1", scSsmNrc12Batch1, 0}, {"ssm_alert_pace", scSsmAlertPace, 0}, {"ssm_alert_upload", scSsmAlertUpload, 0},
+    {"ssm_switch_room", scSsmSwitchRoom, 0},
+    {"ssm_lost_answers", scSsmLostAnswers, 0}, {"ssm_slow_answer", scSsmSlowAnswer, 0},
+    {"ssm_slow_answer_alone", scSsmSlowAnswerAlone, 0},
     {"comp_scan_dedup", scCompScanDedup, 0},
     {"learn_guards_and_arb", scLearnGuardsAndArb, 0},
     {"auto_disable_unsupported", scAutoDisableUnsupported, 0},

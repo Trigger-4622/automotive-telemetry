@@ -3,8 +3,8 @@
  * @brief AP, REST API and the embedded configuration page.
  *
  * The page source lives in the project as a readable HTML file and is folded
- * into this file by a build script; what is compiled is the single string
- * below. Four tabs: Dashboard (what is happening, in plain words), Bus (the
+ * into this file by a build script, compressed; what is compiled is the one
+ * array below. Four tabs: Dashboard (what is happening, in plain words), Bus (the
  * raw traffic and hand mapping), Sources (where each value comes from, in the
  * order the master prefers them) and Settings.
  */
@@ -89,7 +89,9 @@ static DNSServer s_dns;
  * only when the firmware does, and keeping it here means the master needs no
  * `uploadfs` step — see the note in MasterConfig.h about why that matters.
  */
-static const char PORTAL_HTML[] PROGMEM = R"HTML(@@PAGE@@)HTML";
+/** Compressed only: every browser takes it so, and the plain copy beside it was
+ *  195 KB of every firmware - uploaded with each update, and checked by the
+ *  boot loader at every start. */
 static const uint8_t PORTAL_HTML_GZ[] PROGMEM = {@@PAGE_GZ@@};
 
 void WebPortal::begin() {
@@ -170,21 +172,13 @@ private:
 };
 
 /**
- * @brief Send a JSON document to the client. Small/medium replies (<= 1435 B)
- *        serialize once into a stack MSS buffer, skipping the duplicate
- *        measureJson() tree walk; large documents (/api/config, /api/live)
- *        stream directly through ClientBuffer without heap allocation.
+ * @brief Send a JSON document to the client, through one TCP segment's worth
+ *        of stack at a time, no heap. Measured, then written: a try at fitting
+ *        a big one (/api/config, /api/live) into a small buffer first walked
+ *        it a third time.
  */
 static void __attribute__((noinline)) sendJson(JsonDocument &doc, int code = 200) {
-    char fast[1436];
-    const size_t n = serializeJson(doc, fast, sizeof(fast));
-    if (n < sizeof(fast)) {
-        s_server.client().setNoDelay(true);
-        s_server.setContentLength(n);
-        s_server.send(code, "application/json", "");
-        if (n) s_server.client().write((const uint8_t *)fast, n);
-        return;
-    }
+    s_server.client().setNoDelay(true);
     s_server.setContentLength(measureJson(doc));
     s_server.send(code, "application/json", "");
     WiFiClient client = s_server.client();
@@ -328,31 +322,25 @@ static void __attribute__((noinline)) addCensusRows(JsonArray ca, bool edges) {
 }
 
 void WebPortal::setupRoutes() {
-    static const char *HEADERS[] = {"Content-Type", "If-None-Match", "Accept-Encoding"};
-    s_server.collectHeaders(HEADERS, 3);
+    static const char *HEADERS[] = {"Content-Type", "If-None-Match"};
+    s_server.collectHeaders(HEADERS, 2);
 
     s_server.on("/", HTTP_GET, []() {
         FwStatus fs;
         fwStatus(fs);
-        const bool gz = s_server.header("Accept-Encoding").indexOf("gzip") >= 0;
         char etag[44];
-        snprintf(etag, sizeof etag, "\"p-%s-%u%s\"", fs.build[0] ? fs.build : "0",
-                 (unsigned)sizeof(PORTAL_HTML_GZ), gz ? "-gz" : "");
+        snprintf(etag, sizeof etag, "\"p-%s-%u\"", fs.build[0] ? fs.build : "0",
+                 (unsigned)sizeof(PORTAL_HTML_GZ));
         s_server.client().setNoDelay(true);
         s_server.sendHeader("ETag", etag);
         s_server.sendHeader("Cache-Control", "no-cache");
-        s_server.sendHeader("Vary", "Accept-Encoding");
         if (s_server.header("If-None-Match") == etag) {
             s_server.send(304, "text/plain", "");
             return;
         }
-        if (gz) {
-            s_server.sendHeader("Content-Encoding", "gzip");
-            s_server.send_P(200, "text/html; charset=utf-8",
-                            (const char *)PORTAL_HTML_GZ, sizeof(PORTAL_HTML_GZ));
-            return;
-        }
-        s_server.send_P(200, "text/html; charset=utf-8", PORTAL_HTML);
+        s_server.sendHeader("Content-Encoding", "gzip");
+        s_server.send_P(200, "text/html; charset=utf-8",
+                        (const char *)PORTAL_HTML_GZ, sizeof(PORTAL_HTML_GZ));
     });
 
     s_server.on("/api/config", HTTP_GET, []() {

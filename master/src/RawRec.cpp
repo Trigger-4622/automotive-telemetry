@@ -581,13 +581,16 @@ static void saveStep(bool all) {
         uint8_t h[STOP_OFF + 1];
         headerBytes(h, bytes);               // the space it had: the file, as a partition
         h[STOP_OFF] = 0x00;                  // complete
-        masterBusStall();
-        bool ok = s_saveFile.write(h, sizeof h) == sizeof h;
-        uint8_t ff[64];
-        memset(ff, 0xFF, sizeof ff);
-        for (uint32_t at = sizeof h; ok && at < DATA_OFF; at += sizeof ff) {
-            const size_t k = DATA_OFF - at < sizeof ff ? DATA_OFF - at : sizeof ff;
-            ok = s_saveFile.write(ff, k) == k;
+        bool ok;
+        {
+            const FlashWrite writing;
+            ok = s_saveFile.write(h, sizeof h) == sizeof h;
+            uint8_t ff[64];
+            memset(ff, 0xFF, sizeof ff);
+            for (uint32_t at = sizeof h; ok && at < DATA_OFF; at += sizeof ff) {
+                const size_t k = DATA_OFF - at < sizeof ff ? DATA_OFF - at : sizeof ff;
+                ok = s_saveFile.write(ff, k) == k;
+            }
         }
         if (!ok) { saveAbort("a write failed"); return; }
         s_savePos = s_holdLo;
@@ -617,9 +620,12 @@ static void saveStep(bool all) {
         // Straight from PSRAM (held: nothing overwrites it), split where the ring wraps.
         const uint32_t at = (uint32_t)(s_savePos % s_bbSize);
         const size_t k1 = k < s_bbSize - at ? k : s_bbSize - at;
-        masterBusStall();                    // the write may erase: the CAN interrupt held off
-        bool ok = s_saveFile.write(s_bb + at, k1) == k1;
-        if (ok && k1 < k) ok = s_saveFile.write(s_bb, k - k1) == k - k1;
+        bool ok;
+        {
+            const FlashWrite writing;        // it may erase: the CAN interrupt held off
+            ok = s_saveFile.write(s_bb + at, k1) == k1;
+            if (ok && k1 < k) ok = s_saveFile.write(s_bb, k - k1) == k - k1;
+        }
         if (!ok) { saveAbort("a write failed (the logs partition full?)"); return; }
         s_savePos += k;
         driveLogAuxOwe((size_t)(s_holdHi - s_savePos));
@@ -918,7 +924,7 @@ void rawRecBegin() {
     if (Cfg.bbOn && memPsram()) {
         MemStats ms;
         memStats(ms);
-        const size_t keep = BB_LEAVE + learnerPsramNeed();
+        const size_t keep = BB_LEAVE + learnerPsramNeed() + MEM_PS_SMALL;
         size_t want = ms.psFree > keep ? ms.psFree - keep : 0;
         if (want > BB_MAX) want = BB_MAX;
         want = want / SECTOR * SECTOR;

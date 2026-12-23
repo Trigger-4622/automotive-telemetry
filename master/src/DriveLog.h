@@ -19,10 +19,16 @@
  *   rows: u32 ms since the start, then f32 per column (NaN: not fresh)
  * The portal turns it into CSV with the metrics' names.
  *
- * Rows are kept in RAM and written 4 KB at a time (every ~7 s at 10 Hz with
- * the default 14 columns), each write announced with masterBusStall(): a
- * flash write holds the CAN interrupt off, and the frames it costs are not
- * the bus's fault. A power cut loses at most the rows not yet written.
+ * Rows are kept in RAM and written a LittleFS block (4 KB) at a time, to the
+ * block's end exactly, so that each write erases one block and copies none.
+ * Every one is a FlashWrite (MasterTelemetry.h): an erase stops both cores and
+ * the CAN interrupt for 30 to 46 ms, so no question of the master's is on the
+ * bus meanwhile, and the frames it costs are not the bus's fault. Without PSRAM
+ * a block is written as soon as it is full (every 4 s at 10 Hz with 24
+ * columns); with it the rows wait - a minute at the most - for the car to
+ * stand still. What the logs take is counted at the start of a drive and near
+ * the limits, not at every write. A crash or a power cut loses the rows not
+ * yet written; a planned restart, a sleep and a download write them first.
  */
 #pragma once
 #include <Arduino.h>

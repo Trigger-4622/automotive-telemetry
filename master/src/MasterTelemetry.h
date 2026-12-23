@@ -131,6 +131,9 @@ uint32_t masterObdSupportMask(uint8_t basePid, bool &probed);
 /** @brief Perform one Mode-01 query through the OBD-II engine under
  *         diagBusLock() (0 = OK, 1 = no reply, 2 = NRC, 3 = busy/refused). */
 uint8_t masterObdQueryPid(uint8_t pid, uint32_t waitMs);
+/** @brief OBD-II requests the engine computer has answered so far: one more
+ *         than there were, and it has answered a question put to it since. */
+uint32_t masterEngineAnswers();
 /** @} */
 
 /** @brief Counters behind the serial heartbeat and the portal's Live tab. */
@@ -218,6 +221,28 @@ void masterBusBlind();
 /** @brief ...and a stall: the frames around it were also timed late (a flash
  *         write holds the CAN interrupt off). The gaps next to it are skipped. */
 void masterBusStall();
+/**
+ * @brief Around a flash write: masterBusStall(), and no question of ours on
+ *        the bus while it lasts.
+ *
+ * An erase (30-46 ms a 4 KB block on the car) stops both cores and the CAN
+ * receive interrupt with them: an answer that comes meanwhile is lost, and
+ * whoever asked waits its whole timeout - a second for SSM2, on the car's
+ * recordings the largest single cost there was. So the request in progress is
+ * waited for (200 ms at most; the write is not put off longer), and the next
+ * one waits for the write. Never call it with the bus lock held.
+ * @return what masterFlashEnd() wants back.
+ */
+bool masterFlashBegin();
+void masterFlashEnd(bool held);
+/** @brief ...for the length of a block. */
+struct FlashWrite {
+    FlashWrite() : held(masterFlashBegin()) {}
+    ~FlashWrite() { masterFlashEnd(held); }
+    FlashWrite(const FlashWrite &) = delete;
+    FlashWrite &operator=(const FlashWrite &) = delete;
+    const bool held;
+};
 
 /** @brief One entry of the persistent evidence log, for the portal. */
 struct EvView {

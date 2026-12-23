@@ -264,23 +264,25 @@ static void evSaveNow() {
         r.add(snap[i].ms); r.add(snap[i].type); r.add(snap[i].act);
         r.add(snap[i].a);  r.add(snap[i].b);
     }
-    masterBusStall();                            // the flash write holds the CAN interrupt off
-    File f = LittleFS.open(EV_TMP, "w");
-    if (f) {
-        const size_t expected = measureJson(d);
-        size_t written;
-        {
-            JsonFileWriter w(f);
-            serializeJson(d, w);
-            w.flush();
-            written = w.written();
-        }
-        f.close();
-        if (!written || written != expected) {
-            LittleFS.remove(EV_TMP);              // a short write never replaces the log
-        } else if (!LittleFS.rename(EV_TMP, EV_PATH)) {
-            LittleFS.remove(EV_PATH);
-            LittleFS.rename(EV_TMP, EV_PATH);
+    {
+        const FlashWrite writing;                    // it holds the CAN interrupt off
+        File f = LittleFS.open(EV_TMP, "w");
+        if (f) {
+            const size_t expected = measureJson(d);
+            size_t written;
+            {
+                JsonFileWriter w(f);
+                serializeJson(d, w);
+                w.flush();
+                written = w.written();
+            }
+            f.close();
+            if (!written || written != expected) {
+                LittleFS.remove(EV_TMP);              // a short write never replaces the log
+            } else if (!LittleFS.rename(EV_TMP, EV_PATH)) {
+                LittleFS.remove(EV_PATH);
+                LittleFS.rename(EV_TMP, EV_PATH);
+            }
         }
     }
     xSemaphoreGive(s_evSaveMutex);
@@ -365,6 +367,19 @@ static inline bool isStateMetric(uint16_t id) {
            id == METRIC_ID_GEAR_MANUAL;
 }
 
+/**
+ * @brief How old @p stamp is at @p now, both millis().
+ *
+ * Another task may have stamped since the clock was read - the receive task
+ * runs on the other core. That is an age of 0; the plain difference is 49 days:
+ * a value just heard was "older than hold_ms" and gave way to a derived one, was
+ * left out of a broadcast, or logged as not known (`stamp_races`).
+ */
+static inline uint32_t ageAt(uint32_t now, uint32_t stamp) {
+    const uint32_t d = now - stamp;
+    return d > 0xFFFFFFFFu - 60000u ? 0 : d;       // newer than now by up to a minute
+}
+
 static void publishMetricAt(uint16_t id, float value, uint8_t source, uint32_t now) {
     // A NaN would also defeat the broadcaster's change test (NaN != NaN) and
     // go out every burst.
@@ -390,7 +405,7 @@ static void publishMetricAt(uint16_t id, float value, uint8_t source, uint32_t n
          * lower-ranked writer yields while a higher-ranked one is fresh.
          */
         const bool blocked = slot->source > source &&
-                             now - slot->lastUpdateMs < Cfg.sourceHoldMs;
+                             ageAt(now, slot->lastUpdateMs) < Cfg.sourceHoldMs;
         if (!blocked) {
             wakeBcast          = isStateMetric(id) && (!slot->everSent || slot->value != value);
             slot->value        = value;
@@ -438,7 +453,7 @@ void metricLookupBatch(const uint16_t *ids, float *values, uint32_t *ages, size_
         const MasterMetric *m = findSlot(ids[i]);
         if (m) {
             values[i] = m->value;
-            ages[i]   = now - m->lastUpdateMs;
+            ages[i]   = ageAt(now, m->lastUpdateMs);
         } else {
             values[i] = NAN;
             ages[i]   = 0xFFFFFFFFu;
@@ -1037,6 +1052,12 @@ static volatile uint32_t s_blindEpoch = 0;
 static volatile uint32_t s_stallEpoch = 0;
 void masterBusBlind() { s_blindEpoch = s_blindEpoch + 1; rawRecDeaf(); }
 void masterBusStall() { s_stallEpoch = s_stallEpoch + 1; masterBusBlind(); }
+bool masterFlashBegin() {
+    const bool held = s_busMutex && xSemaphoreTake(s_busMutex, pdMS_TO_TICKS(200)) == pdTRUE;
+    masterBusStall();
+    return held;
+}
+void masterFlashEnd(bool held) { if (held) xSemaphoreGive(s_busMutex); }
 
 /** Frames received and bus errors counted, by mode: [0] normal, [1] listen-only. */
 static volatile uint32_t s_rxByMode[2]  = {0, 0};
@@ -2078,6 +2099,27 @@ static bool obdRequest(uint8_t pid, bool functional) {
     return masterTransmit(msg, 20);
 }
 
+/** @brief Decode one Mode 01 PID's payload bytes against @ref OBD_POLL_TABLE. */
+static bool decodeObdPidData(uint8_t pid, const uint8_t *d, uint8_t avail) {
+    bool any = false;
+    for (const auto &def : OBD_POLL_TABLE) {
+        if (def.pid != pid || def.off + def.bytes > avail) continue;
+        uint32_t raw = 0;
+        for (uint8_t b = 0; b < def.bytes; b++) raw = (raw << 8) | d[def.off + b];
+        raw >>= def.shift;
+        if (def.mask) raw &= def.mask;
+        int64_t v = raw;
+        if (def.is_signed && !def.mask) {
+            const uint8_t nb = def.bytes * 8 - def.shift;
+            if (raw & (1UL << (nb - 1))) v -= (int64_t)1 << nb;
+        }
+        publishMetric(def.metric_id, (float)v * def.scale + def.offset, SRC_OBD);
+        any = true;
+    }
+    if (any) s_obdResponses++;
+    return any;
+}
+
 /**
  * @brief Parse a 0x7E8-0x7EF reply against @ref OBD_POLL_TABLE.
  *
@@ -2148,22 +2190,7 @@ static void handleObdResponse(const twai_message_t &msg, int slot) {
     } else if (engine || !(s_pidResponders[pid] & 0x01)) {
         // (Another computer's reading of a PID the engine ECU answers is
         // left out - see s_pidResponders.)
-        bool any = false;
-        for (const auto &def : OBD_POLL_TABLE) {
-            if (def.pid != pid || def.off + def.bytes > avail) continue;
-            uint32_t raw = 0;
-            for (uint8_t b = 0; b < def.bytes; b++) raw = (raw << 8) | d[def.off + b];
-            raw >>= def.shift;
-            if (def.mask) raw &= def.mask;
-            int64_t v = raw;
-            if (def.is_signed && !def.mask) {
-                const uint8_t nb = def.bytes * 8 - def.shift;
-                if (raw & (1UL << (nb - 1))) v -= (int64_t)1 << nb;
-            }
-            publishMetric(def.metric_id, (float)v * def.scale + def.offset, SRC_OBD);
-            any = true;
-        }
-        if (any) s_obdResponses++;
+        decodeObdPidData(pid, d, (uint8_t)avail);
     }
     s_pidResponders[pid] = s_pidResponders[pid] | who;
     if (awaited && s_obdSem) {
@@ -2182,27 +2209,6 @@ static uint8_t obdPidDataBytes(uint8_t pid) {
         if (def.pid == pid && def.off + def.bytes > w)
             w = (uint8_t)(def.off + def.bytes);
     return w;
-}
-
-/** @brief Decode one Mode 01 PID's payload bytes against @ref OBD_POLL_TABLE. */
-static bool decodeObdPidData(uint8_t pid, const uint8_t *d, uint8_t avail) {
-    bool any = false;
-    for (const auto &def : OBD_POLL_TABLE) {
-        if (def.pid != pid || def.off + def.bytes > avail) continue;
-        uint32_t raw = 0;
-        for (uint8_t b = 0; b < def.bytes; b++) raw = (raw << 8) | d[def.off + b];
-        raw >>= def.shift;
-        if (def.mask) raw &= def.mask;
-        int64_t v = raw;
-        if (def.is_signed && !def.mask) {
-            const uint8_t nb = def.bytes * 8 - def.shift;
-            if (raw & (1UL << (nb - 1))) v -= (int64_t)1 << nb;
-        }
-        publishMetric(def.metric_id, (float)v * def.scale + def.offset, SRC_OBD);
-        any = true;
-    }
-    if (any) s_obdResponses++;
-    return any;
 }
 
 /** One Mode 01 answer read another way (ObdChip.cpp: a car without CAN),
@@ -2233,6 +2239,9 @@ enum AskResult : uint8_t {
  *  here, not from when the poller asked for the bus: in AUTO an SSM2 exchange
  *  can hold the bus for tens of ms first. */
 static uint32_t s_obdSentAtMs = 0;
+/** Requests the engine computer answered (masterEngineAnswers). */
+static volatile uint32_t s_obdEngineOk = 0;
+uint32_t masterEngineAnswers() { return s_obdEngineOk; }
 
 /**
  * The bus stays ours until the request is settled: answered by every computer
@@ -2279,6 +2288,7 @@ static AskResult obdAsk(uint8_t pid, uint32_t waitMs, bool functional) {
     // Who answers this PID is whoever just did: one that has stopped is not
     // waited for again, and its place as the preferred source goes with it.
     if (functional && got) s_pidResponders[pid] = got;
+    if (got & 0x01) s_obdEngineOk = s_obdEngineOk + 1;
     if (sent && !got && !s_obdNrc) s_obdLastOpen = true;   // a reply from here on is late
     diagBusUnlock();
     if (!sent) return ASK_BUSY;
@@ -2339,6 +2349,7 @@ static AskResult obdAskMulti(const uint8_t *batch, uint8_t count, uint32_t waitM
         gotMask |= (uint8_t)(1u << kFound);
         pos += 1 + dlen;
     }
+    if (gotMask) s_obdEngineOk = s_obdEngineOk + 1;
     return gotMask ? ASK_OK : ASK_NO_REPLY;
 }
 
@@ -2358,14 +2369,20 @@ uint32_t masterObdSupportMask(uint8_t basePid, bool &probed) {
  *  on-demand ELM327 queries so total OBD-II TX rate never exceeds req_max_hz.
  *  @{ */
 static volatile uint32_t s_reqLastSendMs = 0;
+/** @brief Wait for the budget's next request (req_max_hz 0: no wait). It
+ *         delays, never drops. */
+static void obdPace() {
+    if (!Cfg.reqMaxHz) return;
+    const uint32_t minGap = max((uint32_t)1, (uint32_t)(1000u / Cfg.reqMaxHz));
+    const uint32_t since  = millis() - s_reqLastSendMs;
+    if (since < minGap) vTaskDelay(pdMS_TO_TICKS(minGap - since));
+}
 /** @} */
 
 uint8_t masterObdQueryPid(uint8_t pid, uint32_t waitMs) {
     if (!diagGuardOk() || !masterHeardWithin(250)) return (uint8_t)ASK_BUSY;
     if (Cfg.reqMaxHz) {
-        const uint32_t minGap = max((uint32_t)1, (uint32_t)(1000u / Cfg.reqMaxHz));
-        const uint32_t since  = millis() - s_reqLastSendMs;
-        if (since < minGap) vTaskDelay(pdMS_TO_TICKS(minGap - since));
+        obdPace();
         if (!diagGuardOk() || !masterHeardWithin(250)) return (uint8_t)ASK_BUSY;
     }
     const AskResult r = obdAsk(pid, waitMs);
@@ -2769,13 +2786,7 @@ static void obdPollTask(void *) {
         if (idx < 0) { vTaskDelay(pdMS_TO_TICKS(idleMs)); continue; }
         const RtPid &p = pids[idx];
 
-        // Pace before sending: the overall request budget (req_max_hz, 0 =
-        // off) spreads requests over time. It delays, never drops.
-        if (Cfg.reqMaxHz) {
-            const uint32_t minGap = max((uint32_t)1, (uint32_t)(1000u / Cfg.reqMaxHz));
-            const uint32_t since  = millis() - s_reqLastSendMs;
-            if (since < minGap) vTaskDelay(pdMS_TO_TICKS(minGap - since));
-        }
+        obdPace();
 
         // Packed multi-PID Mode 01 (up to 6 due data PIDs per physical 0x7E0
         // request). Automatically falls back to single-PID if the ECU refuses
@@ -2840,11 +2851,7 @@ static void obdPollTask(void *) {
                 // One PID in the batch caused an NRC: let the next pass ask p.pid
                 // on its own so only the unsupported PID backs off.
                 unanswered = 0;
-                if (Cfg.reqMaxHz) {
-                    const uint32_t minGap = max((uint32_t)1, (uint32_t)(1000u / Cfg.reqMaxHz));
-                    const uint32_t since  = millis() - s_reqLastSendMs;
-                    if (since < minGap) vTaskDelay(pdMS_TO_TICKS(minGap - since));
-                }
+                obdPace();
             } else {
                 // ASK_NO_REPLY after multi-PID was already confirmed working.
                 if (++unanswered >= OBD_GONE_RUN) {
@@ -2945,7 +2952,7 @@ void masterUpdateDerived() {
     portENTER_CRITICAL(&s_metricMux);
     for (size_t i = 0; i < K_COUNT; i++) {
         const MasterMetric *m = findSlot(IDS[i]);
-        if (m) sn[i] = { m->value, now - m->lastUpdateMs, m->source, true };
+        if (m) sn[i] = { m->value, ageAt(now, m->lastUpdateMs), m->source, true };
         else   sn[i] = { 0.0f, 0xFFFFFFFFu, SRC_NONE, false };
     }
     portEXIT_CRITICAL(&s_metricMux);
@@ -4067,7 +4074,7 @@ static void broadcastTask(void *) {
         portENTER_CRITICAL(&s_metricMux);
         for (size_t i = 0; i < MAX_MASTER_METRICS; i++) {
             MasterMetric &m = s_metrics[i];
-            if (!m.used || now - m.lastUpdateMs > Cfg.metricTtlMs) continue;
+            if (!m.used || ageAt(now, m.lastUpdateMs) > Cfg.metricTtlMs) continue;
             const bool moved = !m.everSent || m.value != m.sentValue;
             const bool due = earlyWake
                 ? (forceAll || (moved && isStateMetric(m.id)))
@@ -4907,7 +4914,8 @@ bool masterCensusRow(size_t index, CensusView &out, uint8_t *edges) {
         : 0;
     memcpy(out.data, c.data, 8);
     memcpy(out.changed, c.changed, 8);
-    out.ageMs = millis() - c.lastMs;
+    const uint32_t heard = c.lastMs;       // the frame's time first, then the clock
+    out.ageMs = millis() - heard;
     if (edges) memcpy(edges, c.edges, 64);   // bytes: a torn copy is off by one flip at most
     return true;
 }
@@ -4960,7 +4968,7 @@ size_t masterGetMetrics(MetricViewM *out, size_t max) {
         if (!m.used || w >= max) continue;
         out[w].id     = m.id;
         out[w].value  = m.value;
-        out[w].ageMs  = now - m.lastUpdateMs;
+        out[w].ageMs  = ageAt(now, m.lastUpdateMs);
         out[w].source = m.source;
         w++;
     }
@@ -4977,7 +4985,7 @@ bool masterMetricAt(size_t slot, MetricViewM &out) {
     if (used) {
         out.id     = m.id;
         out.value  = m.value;
-        out.ageMs  = now - m.lastUpdateMs;
+        out.ageMs  = ageAt(now, m.lastUpdateMs);
         out.source = m.source;
     }
     portEXIT_CRITICAL(&s_metricMux);
@@ -5030,6 +5038,7 @@ int masterSlntState() {
 void masterBeforeRestart() {
     Cfg.serviceSave();               // a save another task asked for
     evSaveNow();                     // and the evidence log's last few seconds
+    driveLogFlush();                 // and the drive's rows still in memory
     // Off the bus for the restart, the TX pad latched recessive until the new
     // firmware's setup() drives it itself (txRecessiveBoot releases the latch).
     // In between it would be an unconfigured pad, and a transceiver input

@@ -13,12 +13,18 @@
 #include <vector>
 
 #include "MasterConfig.h"
+#include "MasterPacket.h"
 #include "MasterTelemetry.h"
+#include "Mem.h"
 #include "RawRec.h"
 
 static constexpr const char *DIR      = "/log";
-static constexpr size_t   BUF_BYTES   = 4096;     /**< Written when this full…  */
-static constexpr uint32_t FLUSH_MS    = 15000;    /**< …or this old.            */
+static constexpr uint32_t BLOCK       = 4096;     /**< LittleFS's block: one erase each.          */
+static constexpr size_t   BUF_BYTES   = BLOCK + 256;  /**< Rows held without PSRAM: a block of the
+                                                       file, and the row that completes it.       */
+static constexpr uint32_t FLUSH_MS    = 15000;    /**< A row waits at most this long...           */
+static constexpr uint32_t HOLD_MS     = 60000;    /**< ...or with PSRAM this, for a standstill.   */
+static constexpr uint32_t STEP_MS     = 200;      /**< Between two blocks written while standing. */
 static constexpr size_t   RESERVE     = 128 * 1024;  /**< Never used: settings saves. */
 static constexpr uint32_t FRESH_MS    = 1500;     /**< Older values log as NaN. */
 static constexpr size_t   MAX_COLS    = 24;
@@ -57,8 +63,25 @@ static uint32_t capBytes() {
 }
 
 static SemaphoreHandle_t s_mx = nullptr;
-static uint8_t  s_buf[BUF_BYTES];
-static size_t   s_len = 0;
+/*
+ * The rows not written yet: a ring, s_small, or MEM_PS_LOG of PSRAM where the
+ * module has some. s_wr and s_fl are places in the drive's file - what it holds
+ * with every row so far, and what of it is on the flash.
+ *
+ * Written a LittleFS block at a time, to the block's end exactly. An append to
+ * a file whose last block is not full copies that block to a freshly erased one
+ * first; written 4,096 bytes at a time wherever that fell, every write erased
+ * two blocks - and an erase is 30 to 46 ms in which neither core runs and the
+ * CAN controller's FIFO (five frames) overflows: 406 of them in 15 minutes of
+ * the car's drive of 2026-12-04, some 45 frames each. With PSRAM the blocks
+ * wait for the car to stand still, a minute at most.
+ */
+static uint8_t  s_small[BUF_BYTES];
+static uint8_t *s_buf = s_small;
+static size_t   s_cap = BUF_BYTES;
+static uint32_t s_wr = 0, s_fl = 0;
+static uint32_t s_blk = 0, s_blkAt = 0, s_blkEnd = BLOCK;   /**< The file's block s_fl is in: its
+                                                 number, and where it begins and ends in the file. */
 static bool     s_rec = false;              /**< A drive is open.               */
 static char     s_path[24] = "", s_name[16] = "";
 static std::vector<uint16_t> s_cols;
@@ -66,7 +89,15 @@ static uint8_t  s_hz = 10;
 static uint32_t s_t0 = 0, s_rows = 0, s_lastFlush = 0, s_flushes = 0, s_next = 1;
 static char     s_note[64] = "";
 static bool     s_full = false;             /**< Out of room: wait for the next drive. */
-static uint32_t s_cachedUsedKb = 0, s_cachedFreeKb = 0, s_cacheAtMs = 0;
+/*
+ * What the logs take, and the partition: counted once, then moved on by what is
+ * written. Counting means opening every drive in the directory and walking
+ * every used block of the partition. Done twice around every 4 KB written, it
+ * kept the logger for 0.4 to 1.6 s each time - no rows meanwhile: 185 of the
+ * 962 s of the car's drive of 2026-12-02 are missing from its log
+ * (`drive_log_no_holes`).
+ */
+static uint32_t s_logB = 0, s_usedB = 0, s_totalB = 0, s_countedMs = 0;
 static bool     s_spaceValid = false;
 
 static void put32(uint8_t *p, uint32_t v) { for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i)); }
@@ -106,13 +137,26 @@ static uint32_t logBytes(const std::vector<Entry> &v) {
     return n;
 }
 
+/** @brief Count the space for real; @p v: the drives, listed already. */
+static void countSpace(const std::vector<Entry> &v) {
+    s_logB = logBytes(v);
+    s_usedB = (uint32_t)s_fs->usedBytes();
+    if (!s_totalB) s_totalB = (uint32_t)s_fs->totalBytes();   // a walk of the partition as well
+    s_countedMs  = millis();
+    s_spaceValid = true;
+}
 static void refreshSpaceLocked() {
     if (s_off) { s_spaceValid = false; return; }
-    s_cachedUsedKb = (logBytes(scan()) + 1023) / 1024;
-    const size_t used = s_fs->usedBytes(), total = s_fs->totalBytes();
-    s_cachedFreeKb = total > used ? (uint32_t)((total - used) / 1024) : 0;
-    s_cacheAtMs    = millis();
-    s_spaceValid   = true;
+    countSpace(scan());
+}
+
+/** @brief @p more bytes fit going by the last count and what was written since,
+ *         with two blocks to spare. Not while a black box is being saved beside
+ *         the drives, nor on a count over a minute old of the partition the
+ *         settings share: then it is counted. */
+static bool fitsByCount(size_t more) {
+    if (!s_spaceValid || s_auxOwed || (!s_own && millis() - s_countedMs >= 60000)) return false;
+    return s_logB + more <= capBytes() && s_usedB + more + 2 * BLOCK + reserve() <= s_totalB;
 }
 
 /**
@@ -121,6 +165,7 @@ static void refreshSpaceLocked() {
  * @return false when even with every other file gone it would not fit.
  */
 static bool makeRoom(size_t more, bool aux = false) {
+    if (!aux && fitsByCount(more)) return true;
     const uint32_t cap = capBytes();
     // Drives that would not delete: esp_littlefs will not unlink a file that
     // is open - one being downloaded from the portal. Passed over, or the
@@ -128,14 +173,9 @@ static bool makeRoom(size_t more, bool aux = false) {
     std::vector<std::string> stuck;
     for (;;) {
         std::vector<Entry> v = scan();
-        const uint32_t lb = logBytes(v);
-        const bool capOk  = aux || lb + more <= cap;   // a file beside them is not a drive
-        const size_t used = s_fs->usedBytes(), total = s_fs->totalBytes();
-        s_cachedUsedKb = (lb + 1023) / 1024;
-        s_cachedFreeKb = total > used ? (uint32_t)((total - used) / 1024) : 0;
-        s_cacheAtMs    = millis();
-        s_spaceValid   = true;
-        const bool diskOk = used + more + reserve() + (aux ? 0 : s_auxOwed) <= total;
+        countSpace(v);
+        const bool capOk  = aux || s_logB + more <= cap;   // a file beside them is not a drive
+        const bool diskOk = s_usedB + more + reserve() + (aux ? 0 : s_auxOwed) <= s_totalB;
         if (capOk && diskOk) return true;
         // The oldest that is not the drive being written.
         const Entry *victim = nullptr;
@@ -148,7 +188,7 @@ static bool makeRoom(size_t more, bool aux = false) {
         if (!victim) return false;
         char p[24];
         snprintf(p, sizeof p, "%s/%s", DIR, victim->name);
-        masterBusStall();
+        const FlashWrite writing;
         if (!s_fs->remove(p)) {
             log_w("log: could not delete %s (open?) - trying the next", victim->name);
             stuck.push_back(victim->name);
@@ -159,29 +199,102 @@ static bool makeRoom(size_t more, bool aux = false) {
     }
 }
 
-/** @brief Write the RAM rows to the file. Under s_mx. */
-static void flushLocked() {
-    if (!s_rec || !s_len || s_full) return;
-    if (!makeRoom(s_len)) {
-        s_full = true;
-        snprintf(s_note, sizeof s_note, "stopped: log space full (%u KB)", (unsigned)(capBytes() / 1024));
-        log_w("log: %s", s_note);
-        s_len = 0;
-        return;
+static uint32_t waiting() { return s_wr - s_fl; }
+static size_t   rowBytes() { return 4 + 4 * s_cols.size(); }
+
+/** @brief Into the ring; the caller has made sure it fits. */
+static void put(const uint8_t *p, size_t n) {
+    const size_t at = s_wr % s_cap, k = std::min(n, s_cap - at);
+    memcpy(s_buf + at, p, k);
+    memcpy(s_buf, p + k, n - k);
+    s_wr += n;
+}
+
+/** @brief The drive stops here: @p what, and the rows waiting are dropped. */
+static void stopLocked(const char *what) {
+    s_full = true;
+    s_fl = s_wr;
+    strlcpy(s_note, what, sizeof s_note);
+    log_w("log: %s", s_note);
+}
+
+/**
+ * @brief Write the rows waiting up to the end of the file's block - or, with
+ *        @p part, what there is of it. Under s_mx.
+ *
+ * A LittleFS file is a list of blocks, each but the first opening with
+ * pointers to earlier ones: block n holds ctz(n) + 1 of them, four bytes each.
+ * @return true if something was written.
+ */
+static bool writeLocked(bool part) {
+    if (!s_rec || s_full) return false;
+    const uint32_t to = std::min(s_wr, s_blkEnd);
+    if (to == s_fl || (to < s_blkEnd && !part)) return false;
+    const size_t n = to - s_fl;
+    if (!makeRoom(n)) {
+        char why[sizeof s_note];
+        snprintf(why, sizeof why, "stopped: log space full (%u KB)", (unsigned)(capBytes() / 1024));
+        stopLocked(why);
+        return false;
     }
-    masterBusStall();                       // the write holds the CAN interrupt off
-    File f = s_fs->open(s_path, "a");
-    const size_t w = f ? f.write(s_buf, s_len) : 0;
-    if (f) f.close();
-    if (w != s_len) {
-        s_full = true;
-        snprintf(s_note, sizeof s_note, "stopped: flash write failed");
-        log_e("log: %s (%u of %u bytes)", s_note, (unsigned)w, (unsigned)s_len);
+    size_t w = 0;
+    {
+        const FlashWrite writing;           // it holds the CAN interrupt off
+        File f = s_fs->open(s_path, "a");
+        const size_t at = s_fl % s_cap, k = std::min(n, s_cap - at);
+        if (f) w = f.write(s_buf + at, k);
+        if (w == k && k < n) w += f.write(s_buf, n - k);
+        if (f) f.close();
     }
-    s_len = 0;
+    if (w != n) {
+        log_e("log: wrote %u of %u bytes", (unsigned)w, (unsigned)n);
+        s_spaceValid = false;
+        stopLocked("stopped: flash write failed");
+        return false;
+    }
+    s_logB += n;
+    if (s_fl == s_blkAt) s_usedB += BLOCK;   // a block begun; one part full is copied to another, its own freed
+    s_fl = to;
+    if (s_fl == s_blkEnd) {
+        s_blkAt = s_blkEnd;
+        s_blkEnd += BLOCK - 4 * (__builtin_ctz(++s_blk) + 1);
+    }
     s_lastFlush = millis();
     s_flushes++;
-    refreshSpaceLocked();
+    return true;
+}
+
+/** @brief Write every row waiting. Under s_mx. */
+static void flushLocked() {
+    while (writeLocked(true))
+        if (waiting()) vTaskDelay(1);        // the rest of this core, between two erases
+}
+
+/** @brief The road speed says the car stands still. */
+static bool standing() {
+    float v; uint32_t age; uint8_t src;
+    return metricLookup(METRIC_ID_SPEED, v, age, src) && age < 3000 && v <= 1.0f;
+}
+
+/**
+ * @brief After each row: write a block if this is the moment. Under s_mx.
+ *
+ * Without PSRAM as soon as one is full, as ever. With it once the car stands
+ * still - the values an erase holds up are not missed there - and in any case
+ * before the oldest row has waited HOLD_MS: what a crash or a power cut can
+ * cost of the drive.
+ */
+static void writeWhenDue() {
+    const bool     whole = s_wr >= s_blkEnd;
+    const uint32_t now   = millis();
+    const uint32_t oldMs = waiting() / rowBytes() * (1000u / (s_hz ? s_hz : 10));
+    if (s_buf == s_small) {
+        if (whole || now - s_lastFlush >= FLUSH_MS) writeLocked(true);
+    } else if (oldMs >= HOLD_MS || waiting() + 2 * rowBytes() > s_cap) {
+        writeLocked(true);
+    } else if (whole && now - s_lastFlush >= STEP_MS && standing()) {
+        writeLocked(false);
+    }
 }
 
 static void closeLocked(const char *why) {
@@ -201,26 +314,29 @@ static void startLocked(uint32_t session) {
     Cfg.unlock();
     if (s_cols.size() > MAX_COLS) s_cols.resize(MAX_COLS);
     if (s_cols.empty()) { snprintf(s_note, sizeof s_note, "nothing chosen to record"); return; }
+    if (s_buf == s_small)
+        if (uint8_t *big = (uint8_t *)memPsMalloc(MEM_PS_LOG)) { s_buf = big; s_cap = MEM_PS_LOG; }
     s_fs->mkdir(DIR);
-    std::vector<Entry> v = scan();
+    const std::vector<Entry> v = scan();
     for (const auto &e : v) s_next = max(s_next, (uint32_t)atoi(e.name) + 1);
     if (s_next > 99999) s_next = 1;
     snprintf(s_name, sizeof s_name, "%05u.tlg", (unsigned)s_next++);
     snprintf(s_path, sizeof s_path, "%s/%s", DIR, s_name);
-    s_len = 0;
-    memcpy(s_buf, "TLG1", 4);
-    s_buf[4] = 1; s_buf[5] = s_hz; s_buf[6] = (uint8_t)s_cols.size(); s_buf[7] = 0;
-    put32(s_buf + 8, session);
-    put32(s_buf + 12, millis());
-    s_len = 16;
-    for (uint16_t id : s_cols) { put16(s_buf + s_len, id); s_len += 2; }
+    s_wr = s_fl = s_blk = s_blkAt = 0;
+    s_blkEnd = BLOCK;
+    uint8_t h[16 + 2 * MAX_COLS] = {'T', 'L', 'G', '1', 1, s_hz, (uint8_t)s_cols.size(), 0};
+    put32(h + 8, session);
+    put32(h + 12, millis());
+    size_t hn = 16;
+    for (uint16_t id : s_cols) { put16(h + hn, id); hn += 2; }
+    put(h, hn);
     s_t0 = millis();
     s_rows = 0;
     s_rec = true;
     s_full = false;
     s_note[0] = '\0';
     s_lastFlush = millis();
-    refreshSpaceLocked();
+    countSpace(v);
     log_i("log: recording %u values at %u Hz into %s", (unsigned)s_cols.size(), s_hz, s_name);
 }
 
@@ -236,7 +352,7 @@ static bool colsChanged() {
  * @brief Move the drives the older firmware left on the settings partition to
  *        the logs' own: each copied, its size checked, then deleted there.
  *
- * Once, at the start, before anything is recorded (s_buf is the copy buffer).
+ * Once, at the start, before anything is recorded (s_small is the copy buffer).
  * Every write is announced like the logger's own. A copy that falls short is
  * removed and the original kept; one already there whole (a move cut short by
  * a power cut) only has its original deleted.
@@ -259,10 +375,10 @@ static void moveOldLogsLocked() {
             size_t copied = 0;
             bool ok = src && dst;
             while (ok && copied < e.bytes) {
-                const size_t n = src.read(s_buf, BUF_BYTES);
+                const size_t n = src.read(s_small, BLOCK);
                 if (!n) break;
                 masterBusStall();               // a flash write holds the CAN interrupt off
-                ok = dst.write(s_buf, n) == n;
+                ok = dst.write(s_small, n) == n;
                 copied += n;
             }
             if (src) src.close();
@@ -292,9 +408,15 @@ static void logTask(void *) {
     bool wasAlive = false;
     float vals[MAX_COLS];
     uint32_t ages[MAX_COLS];
+    // Rows on a clock of their own: a write within a period no longer moves
+    // the ones after it.
+    uint32_t due = millis();
     for (;;) {
         const uint8_t hz = s_rec ? s_hz : Cfg.logHz;
-        vTaskDelay(pdMS_TO_TICKS(1000 / (hz ? hz : 10)));
+        due += 1000 / (hz ? hz : 10);
+        int32_t left = (int32_t)(due - millis());
+        if (left < -1000) due = millis();         // held up for long (a download): no burst to catch up
+        vTaskDelay(pdMS_TO_TICKS(left > 0 ? left : 1));
         const bool alive = diagBusAlive();
         if (alive && !wasAlive) session++;
         wasAlive = alive;
@@ -309,24 +431,21 @@ static void logTask(void *) {
         } else {
             if (s_rec && colsChanged()) closeLocked("new choice of values");
             if (!s_rec) startLocked(session);
-            const size_t ncol = s_cols.size();
-            const size_t row = 4 + 4 * ncol;
             // The car going off: the last values are still "fresh" for a
             // moment, but nothing new is on the bus - no rows of stale data.
             if (s_rec && !s_full && masterHeardWithin(500)) {
-                if (s_len + row > BUF_BYTES) flushLocked();
-                uint8_t *p = s_buf + s_len;
-                const uint32_t now = millis();
-                put32(p, now - s_t0);
+                const size_t ncol = s_cols.size();
+                uint8_t row[4 + 4 * MAX_COLS];
+                put32(row, millis() - s_t0);
                 metricLookupBatch(s_cols.data(), vals, ages, ncol);
                 const uint32_t maxAge = max((uint32_t)FRESH_MS, (uint32_t)Cfg.metricTtlMs);
                 for (size_t i = 0; i < ncol; i++) {
                     const float v = ages[i] <= maxAge ? vals[i] : NAN;
-                    memcpy(p + 4 + 4 * i, &v, 4);
+                    memcpy(row + 4 + 4 * i, &v, 4);
                 }
-                s_len += row;
+                put(row, 4 + 4 * ncol);
                 s_rows++;
-                if (millis() - s_lastFlush >= FLUSH_MS) flushLocked();
+                writeWhenDue();
             }
         }
         xSemaphoreGive(s_mx);
@@ -363,7 +482,8 @@ static void mountOwn() {
     if (ok) {
         s_fs = &s_logFs;
         s_own = true;
-        log_i("log: drive logs on their own partition (%u KB)", (unsigned)(s_logFs.totalBytes() / 1024));
+        s_totalB = (uint32_t)s_logFs.totalBytes();
+        log_i("log: drive logs on their own partition (%u KB)", (unsigned)(s_totalB / 1024));
     } else {
         log_w("log: no \"%s\" partition (the older partition table) - drive logs stay on the "
               "settings partition, at most %u KB", LOG_LABEL, (unsigned)SHARED_MAX_KB);
@@ -390,7 +510,7 @@ size_t driveLogList(LogFileInfo *out, size_t max) {
         strlcpy(o.name, e.name, sizeof o.name);
         o.bytes = e.bytes;
         o.recording = s_rec && !strcmp(e.name, s_name);
-        uint32_t bytes = e.bytes + (o.recording ? s_len : 0);
+        uint32_t bytes = e.bytes + (o.recording ? waiting() : 0);
         // The header says how long a row is; the last row says how long it ran.
         char p[24];
         snprintf(p, sizeof p, "%s/%s", DIR, e.name);
@@ -404,6 +524,17 @@ size_t driveLogList(LogFileInfo *out, size_t max) {
             if (o.recording) o.seconds = (millis() - s_t0) / 1000.0f;
         }
         if (f) f.close();
+    }
+    // The drive just begun may have nothing on the flash yet.
+    if (s_rec && !s_fl && n < max) {
+        LogFileInfo &o = out[n++];
+        o = {};
+        strlcpy(o.name, s_name, sizeof o.name);
+        o.recording = true;
+        o.hz = s_hz;
+        o.cols = (uint8_t)s_cols.size();
+        o.rows = s_rows;
+        o.seconds = (millis() - s_t0) / 1000.0f;
     }
     xSemaphoreGive(s_mx);
     return n;
@@ -423,26 +554,34 @@ void driveLogFlush() {
 }
 
 bool driveLogDelete(const char *name) {
-    char p[24];
-    if (!s_mx || !driveLogPath(name, p, sizeof p)) return false;
+    if (!s_mx || s_off || !plainName(name)) return false;
     xSemaphoreTake(s_mx, portMAX_DELAY);
-    if (s_rec && !strcmp(name, s_name)) { closeLocked("deleted"); }
-    masterBusStall();
-    const bool ok = s_fs->remove(p);
+    const bool open = s_rec && !strcmp(name, s_name);
+    if (open) {
+        s_fl = s_wr;                         // its rows go with it
+        closeLocked("deleted");
+    }
+    char p[24];
+    bool ok = driveLogPath(name, p, sizeof p);
+    if (ok) {
+        const FlashWrite writing;
+        ok = s_fs->remove(p);
+    }
     refreshSpaceLocked();
     xSemaphoreGive(s_mx);
-    return ok;
+    return ok || open;
 }
 
 void driveLogDeleteAll() {
     if (!s_mx) return;
     xSemaphoreTake(s_mx, portMAX_DELAY);
     if (s_off) { xSemaphoreGive(s_mx); return; }
+    s_fl = s_wr;                             // rows not written yet go as well
     closeLocked("deleted");
     for (const auto &e : scan()) {
         char p[24];
         snprintf(p, sizeof p, "%s/%s", DIR, e.name);
-        masterBusStall();
+        const FlashWrite writing;
         s_fs->remove(p);
     }
     refreshSpaceLocked();
@@ -459,15 +598,15 @@ void driveLogStatus(DriveLogStatus &out) {
         strlcpy(out.note, "off: a raw bus recording has the log space (Bus tab)", sizeof out.note);
         return;
     }
-    out.partKb = (uint32_t)(s_fs->totalBytes() / 1024);
     if (!s_mx) return;
     xSemaphoreTake(s_mx, portMAX_DELAY);
     out.recording = s_rec && !s_full;
     strlcpy(out.file, s_name, sizeof out.file);
     out.rows = s_rows;
-    if (!s_spaceValid || (!s_own && millis() - s_cacheAtMs >= 5000)) refreshSpaceLocked();
-    out.usedKb = s_cachedUsedKb;
-    out.freeKb = s_cachedFreeKb;
+    if (!s_spaceValid || (!s_own && millis() - s_countedMs >= 5000)) refreshSpaceLocked();
+    out.partKb = s_totalB / 1024;
+    out.usedKb = (s_logB + 1023) / 1024;
+    out.freeKb = s_totalB > s_usedB ? (s_totalB - s_usedB) / 1024 : 0;
     out.flushes = s_flushes;
     strlcpy(out.note, s_note, sizeof out.note);
     xSemaphoreGive(s_mx);
@@ -498,8 +637,7 @@ void driveLogReclaim() {
             s_full = false;
             s_note[0] = '\0';
             refreshSpaceLocked();
-            log_i("log: the logs partition is the drive logs' again (%u KB)",
-                  (unsigned)(s_logFs.totalBytes() / 1024));
+            log_i("log: the logs partition is the drive logs' again (%u KB)", (unsigned)(s_totalB / 1024));
         } else {
             log_e("log: the logs partition would not format - drive logs stay off");
         }
@@ -515,11 +653,14 @@ File driveLogAuxCreate(const char *path, size_t bytes) {
     if (!driveLogAuxReady()) return File();
     xSemaphoreTake(s_mx, portMAX_DELAY);
     File f;
-    char dir[24];
-    strlcpy(dir, path, sizeof dir);
-    char *slash = strrchr(dir, '/');
-    if (slash && slash != dir) { *slash = '\0'; s_fs->mkdir(dir); }
-    if (!s_off && makeRoom(bytes, true)) f = s_fs->open(path, "w");
+    if (!s_off && makeRoom(bytes, true)) {
+        const FlashWrite writing;
+        char dir[24];
+        strlcpy(dir, path, sizeof dir);
+        char *slash = strrchr(dir, '/');
+        if (slash && slash != dir) { *slash = '\0'; s_fs->mkdir(dir); }
+        f = s_fs->open(path, "w");
+    }
     s_spaceValid = false;
     xSemaphoreGive(s_mx);
     return f;
@@ -529,14 +670,14 @@ void driveLogAuxOwe(size_t bytes) { s_auxOwed = bytes; }
 
 bool driveLogAuxRemove(const char *path) {
     if (!driveLogAuxReady() || !s_fs->exists(path)) return false;
-    masterBusStall();
+    const FlashWrite writing;
     s_spaceValid = false;
     return s_fs->remove(path);
 }
 
 bool driveLogAuxRename(const char *from, const char *to) {
     if (!driveLogAuxReady() || !s_fs->exists(from)) return false;
-    masterBusStall();
+    const FlashWrite writing;
     s_spaceValid = false;
     return s_fs->rename(from, to);
 }

@@ -2700,6 +2700,12 @@ function fwWait(old,done){const t0=Date.now();
 
 renderSettings();
 go(location.hash.slice(1));
-load();poll();setInterval(poll,1000);setInterval(pollBus,1000);setInterval(pollEvlog,3000);setInterval(pollRaw,2000);
-setInterval(pollCodes,3000);setInterval(pollBiu,3000);setInterval(pollLogs,3000);setInterval(pollComp,3000);
+/* Nothing is asked while the page is not on screen - another app in front, the
+   phone locked: the master would answer every second for nobody, on the core and
+   the radio the displays' values go out by. A teach or an update under way does
+   its own asking and goes on. */
+const POLLS=[[poll,1000],[pollBus,1000],[pollEvlog,3000],[pollRaw,2000],[pollCodes,3000],[pollBiu,3000],[pollLogs,3000],[pollComp,3000]];
+for(const[f,ms]of POLLS)setInterval(()=>{if(!document.hidden)f()},ms);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){PREV=null;ZT=0;for(const[f]of POLLS)f()}});
+load();poll();
 </script></body></html>

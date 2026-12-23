@@ -535,7 +535,7 @@ bool MasterConfig::saveLocked() {
      * A half-written table would be parsed as a valid but wrong config, which
      * is a far nastier failure than simply keeping the old settings.
      */
-    masterBusStall();                // the flash write holds the CAN interrupt off
+    const FlashWrite writing;        // it holds the CAN interrupt off
     File f = LittleFS.open(CFG_TMP, "w");
     if (!f) {
         log_e("config: cannot open %s for writing", CFG_TMP);
@@ -1121,6 +1121,7 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
     // make a parameter vanish on save.
     if (v["ssm"].is<JsonArrayConst>()) {
         ssm.clear();
+        ssm.reserve(v["ssm"].size());
         for (JsonVariantConst e : v["ssm"].as<JsonArrayConst>()) {
             RtSsm t;
             t.address  = (e["addr"] | 0u) & 0xFFFFFFu;
@@ -1154,6 +1155,7 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
     }
     if (v["pids"].is<JsonArrayConst>()) {
         pids.clear();
+        pids.reserve(v["pids"].size());
         for (JsonVariantConst e : v["pids"].as<JsonArrayConst>()) {
             RtPid p;
             p.pid      = (uint8_t)jkey(e["pid"], 0xFF);
@@ -1166,6 +1168,7 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
     }
     if (v["signals"].is<JsonArrayConst>()) {
         signals.clear();
+        signals.reserve(min(v["signals"].size(), MAX_RT_SIGNALS));
         for (JsonVariantConst e : v["signals"].as<JsonArrayConst>()) {
             RtSignal s;
             s.canId     = e["can_id"] | 0u;

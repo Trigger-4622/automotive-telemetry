@@ -38,6 +38,11 @@ struct EcuConfig {
     std::function<int(uint32_t addr)> ssmOverride;
     int      dropReplyEveryN = 0;      ///< Drop every Nth OBD reply (0 = never).
     int      ssmCutEveryN    = 0;      ///< Stop every Nth multi-frame SSM reply half-way.
+    int      ssmLoseEveryN   = 0;      ///< Every Nth answer to an SSM2 read never comes (a bus error).
+    /** An answer to an SSM2 read that takes this long [us] instead (0: as ever),
+     *  by the first address read - and the ECU, which answers one question at a
+     *  time, keeps the ones after it waiting as long. */
+    std::function<uint32_t(uint32_t addr)> ssmSlow;
     /** Trouble codes each computer holds (raw, 0x1718 = P1718), on top of
      *  what the TCM model latches: P1718 in the TCM, P0700 in the ECM. */
     std::vector<uint16_t> ecmStored, ecmPending, tcmStored, tcmPending;
@@ -469,6 +474,17 @@ struct OthersSim {
     std::vector<uint64_t> asked;
 };
 extern OthersSim others;
+extern uint32_t ssmLost, ssmSlowed; ///< Answers ecu.ssmLoseEveryN and ecu.ssmSlow took.
+/**
+ * A flash erase (simfs::timed): the CAN interrupt cannot run until @p us from
+ * now. The controller's own FIFO takes five frames; what comes after them is
+ * lost (rx_overrun_count), an answer to the master's question as well.
+ */
+void flashStall(uint64_t us);
+extern uint32_t flashStalls;      ///< Such moments so far...
+extern uint32_t flashLost;        ///< ...and the frames they cost.
+extern uint32_t flashLostAnswers; ///< Of those, computers' answers to the master.
+
 /** Speed of the car in km/h at time t (seconds since start), replacing the
  *  built-in drive; nullptr = the built-in drive. */
 extern double (*speedOverride)(double t);

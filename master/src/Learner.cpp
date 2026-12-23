@@ -1843,9 +1843,12 @@ void learnerBegin() {
         if (budget >= learnerPsramNeed()) {
             s_maxC = MAX_C; s_maxB = MAX_B;
         } else {
+            // A fifth for the bits, and what their maximum leaves of it to the
+            // fields: a few KB short of the need, fields used to drop to 354.
             const size_t room = budget > slotBytes(NA_PS, NB_PS) ? budget - slotBytes(NA_PS, NB_PS) : 0;
-            s_maxC = constrain((room * 8 / 10) / perField(NA_PS), (size_t)48, MAX_C);
             s_maxB = constrain((room * 2 / 10) / perBit(NB_PS), (size_t)48, MAX_B);
+            const size_t bits = min(room, s_maxB * perBit(NB_PS));
+            s_maxC = constrain((room - bits) / perField(NA_PS), (size_t)48, MAX_C);
         }
         inPs = allocTables(true);
         if (!inPs) log_w("learner: PSRAM would not take %u KB - sizing to the internal heap",

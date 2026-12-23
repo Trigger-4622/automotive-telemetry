@@ -548,7 +548,7 @@ static void obdChipTask(void *) {
             proto = klSearch(noLine);
             if (noLine) {
                 char why[72];
-                snprintf(why, sizeof why, "no echo on the K-line (RX GPIO %d, TX GPIO %d): the transceiver or its 12 V",
+                snprintf(why, sizeof why, "no echo on the K-line (RX GPIO %d, TX GPIO %d): transceiver or its 12 V",
                          (int)Cfg.chipRxPin, (int)Cfg.chipTxPin);
                 setState(CHIP_NO_CHIP, why);
                 vTaskDelay(pdMS_TO_TICKS(10000));

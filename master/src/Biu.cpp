@@ -117,15 +117,25 @@ static bool validDiagPair(uint32_t tx, uint32_t rx, char *why, size_t cap) {
     return true;
 }
 
+/** What changes a computer - SSM2's two writes (B0, B8) as well: with the
+ *  engine off and the key on only. The app bridge's list (elmGate). */
 static bool isWriteOrControlSid(const uint8_t *req, size_t len) {
     if (!len) return false;
-    const uint8_t sid = req[0];
-    if (sid == 0x30) return !(len >= 3 && req[2] == 0x01);  // 30 <id> 01 only reads state
-    return sid == 0x04 || sid == 0x14 || sid == 0x2E || sid == 0x2F || sid == 0x3B;
+    switch (req[0]) {
+        case 0x30:
+            return !(len >= 3 && req[2] == 0x01);           // 30 <id> 01 only reads state
+        case 0x04: case 0x08: case 0x14: case 0x2C: case 0x2E: case 0x2F: case 0x32: case 0x3B:
+        case 0x83: case 0x84: case 0x86: case 0x87: case 0xB0: case 0xB8:
+            return true;
+        default:
+            return false;
+    }
 }
 
-static bool isBlockedDangerousSid(uint8_t sid) {
-    switch (sid) {
+static bool isBlockedDangerous(const uint8_t *req, size_t len) {
+    switch (req[0]) {
+        case 0x10: // DiagnosticSessionControl: a programming session (10 02, 10 85)
+            return len > 1 && ((req[1] & 0x7F) == 0x02 || (req[1] & 0x7F) == 0x05);
         case 0x11: // ECUReset
         case 0x27: // SecurityAccess
         case 0x28: // CommunicationControl
@@ -134,6 +144,7 @@ static bool isBlockedDangerousSid(uint8_t sid) {
         case 0x35: // RequestUpload
         case 0x36: // TransferData
         case 0x37: // RequestTransferExit
+        case 0x38: // RequestFileTransfer
         case 0x3D: // WriteMemoryByAddress
         case 0x85: // ControlDTCSetting
             return true;
@@ -410,8 +421,8 @@ static void actuateStep(BiuRuntime &rt) {
         rt.st.actId     = rt.reqOutId;
         rt.st.actVal    = rt.reqOutVal;
         rt.st.actLeftMs = rt.reqOutMs;
-        snprintf(rt.st.writeNote, sizeof rt.st.writeNote, "Output 0x%02X active (0x%02X) for %.1f s…",
-                 rt.reqOutId, rt.reqOutVal, rt.reqOutMs / 1000.0f);
+        snprintf(rt.st.writeNote, sizeof rt.st.writeNote, "Output 0x%02X active (0x%02X) for %u.%u s…",
+                 rt.reqOutId, rt.reqOutVal, rt.reqOutMs / 1000u, rt.reqOutMs % 1000u / 100u);   // no float under a lock
         portEXIT_CRITICAL(&s_mux);
         log_i("biu: actuated output 0x%02X = 0x%02X for %u ms", rt.reqOutId, rt.reqOutVal, (unsigned)rt.reqOutMs);
     } else {
@@ -603,7 +614,7 @@ bool biuRequestSend(uint32_t tx, uint32_t rx, const uint8_t *req, size_t len, ch
         snprintf(why, cap, "command must be 1 to 16 bytes");
         return false;
     }
-    if (isBlockedDangerousSid(req[0])) {
+    if (isBlockedDangerous(req, len)) {
         snprintf(why, cap, "service 0x%02X (reset/security/flash/routine) is blocked for vehicle safety", req[0]);
         return false;
     }

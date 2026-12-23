@@ -165,13 +165,9 @@ bool compAdd(uint32_t tx, uint32_t rx, char *why, size_t cap) {
         snprintf(why, cap, "0x%X is not one computer's request ID", (unsigned)tx);
         return false;
     }
-    if (!t29 && tx >= 0x700) {
-        uint8_t heard[32];
-        heard7xx(heard);
-        if (heard[(tx - 0x700) >> 3] & (1u << (tx & 7))) {
-            snprintf(why, cap, "another module sends on 0x%X", (unsigned)tx);
-            return false;
-        }
+    if (!t29 && masterIdHeardOnBus(tx, false)) {      // the car's own frames, below 0x700 most of them
+        snprintf(why, cap, "another module sends on 0x%X", (unsigned)tx);
+        return false;
     }
     s_addTx = tx;
     s_addRx = rx;

@@ -97,11 +97,6 @@ static CodesRuntime *ensureRuntime() {
     return s_rt;
 }
 
-/** Map 11-bit IDs heard broadcasting on the bus (0x700..0x7FF) so we never send on them. */
-static void heard7xx(uint8_t map[32]) {
-    masterHeard7xx(map);
-}
-
 static bool containsTag(const CompFound &f, const char *needle) {
     for (uint8_t q = 0; q < ASK_N; q++) {
         if (f.ans[q].how != HOW_ANSWERED) continue;
@@ -374,9 +369,6 @@ static ReadResult readCodes(CodesRuntime &rt, bool byUser, bool scanAll) {
     char      why[40] = "";
     bool      sent = false, tcmFunc = s_st.tcmFunctional, someBusy = false;
 
-    uint8_t heard[32];
-    if (scanAll) heard7xx(heard);
-
     // 1. Engine (0x7E0) and Transmission / Lineartronic CVT (0x7E1) - or
     // their 29-bit addresses, on a car found to answer OBD-II that way.
     if (obdIds29())
@@ -481,7 +473,7 @@ static ReadResult readCodes(CodesRuntime &rt, bool byUser, bool scanAll) {
                 continue;
             }
             // Never transmit on an 11-bit ID that another module broadcasts on.
-            if (slot.tx <= 0x7FF && (heard[(slot.tx - 0x700) >> 3] & (1u << (slot.tx & 7)))) {
+            if (slot.tx <= 0x7FF && masterIdHeardOnBus(slot.tx, false)) {
                 slot.state = LIST_NO_REPLY;
                 continue;
             }

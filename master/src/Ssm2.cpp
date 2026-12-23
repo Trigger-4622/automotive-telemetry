@@ -110,6 +110,7 @@ static const SwDef SW_TABLE[] = {
 };
 static constexpr size_t SW_COUNT = sizeof(SW_TABLE) / sizeof(SW_TABLE[0]);
 static constexpr uint16_t SW_PERIOD_MS = 200;
+static constexpr int32_t  SW_YIELD_MS  = 1000;   /**< Single-address reads: how long a switch byte lets engine values go first. */
 static uint8_t s_swRefused = 0;           /**< Bit per distinct switch byte. */
 
 /* ───────────────────────────────── state ─────────────────────────────────── */
@@ -464,17 +465,22 @@ static void othersFinish(uint32_t sentAtMs) {
     }
 }
 
+/** isoRecv() gave up without a single frame of a reply (a reply that began and
+ *  broke off is over: nothing of it can pass for another's). */
+static bool s_silent = false;
+
 /**
  * @brief Receive the reply to @p svc (or a negative response), ignoring
  *        anything else that turns up on 0x7E8 in the meantime.
- * @return Bytes in @p out, 0 on timeout or a broken sequence.
+ * @return Bytes in @p out, 0 on timeout (@ref s_silent) or a broken sequence.
  */
 static size_t isoRecv(uint8_t svc, uint8_t *out, size_t max) {
     uint32_t deadline = millis() + s_link->timeoutMs;
+    s_silent = false;
     twai_message_t m;
     for (;;) {
         const int32_t left = (int32_t)(deadline - millis());
-        if (left <= 0 || !rxFrame(m, left)) { linkErr("no reply from ECU"); return 0; }
+        if (left <= 0 || !rxFrame(m, left)) { linkErr("no reply from ECU"); s_silent = true; return 0; }
         if (otherAnswer(m)) continue;
         const uint8_t pci = m.data[0] & 0xF0;
 
@@ -529,6 +535,48 @@ static size_t isoRecv(uint8_t svc, uint8_t *out, size_t max) {
 enum ExResult : uint8_t { EX_OK, EX_NRC, EX_FAIL, EX_BUSY };
 
 /**
+ * @name Reads that go unanswered
+ *
+ * ssm_to, how long an answer is waited for, is a second, as the desktop tools
+ * have it. The owner's ECU answers a read in 19 ms, 55 at the most of 14,000
+ * recorded on the car; an answer that is lost - a bus error, the flash being
+ * written - held the bus for the whole second, OBD-II's questions with it: 257
+ * of the 892 s of the drive of 2026-12-04. So once twenty answers have shown
+ * the ECU's pace, a read waits eight times their average, 150 ms at the least.
+ *
+ * That must not let an answer that comes after all be taken for the next
+ * read's: "E8 <bytes>" does not say which address it is about. An ECU answers
+ * one question at a time, so the next read waits until the engine computer has
+ * answered an OBD-II request put to it since - then nothing is still to come
+ * for the one before - or, where none is asked, for the rest of ssm_to.
+ * (`ssm_lost_answers`, `ssm_slow_answer`)
+ * @{
+ */
+static constexpr uint16_t PACE_ANSWERS = 20;
+static constexpr uint32_t PACE_MIN_MS  = 150;
+static uint32_t s_paceUs = 0;             /**< An answered read, averaged [us]. */
+static uint16_t s_paceN  = 0;             /**< Reads in it, up to PACE_ANSWERS. */
+static bool     s_open   = false;         /**< A read is unanswered...          */
+static uint32_t s_openAtMs = 0;           /**< ...sent then...                  */
+static uint32_t s_openMark = 0;           /**< ...masterEngineAnswers() then.   */
+
+static uint32_t readWaitMs() {
+    if (s_paceN < PACE_ANSWERS) return Cfg.ssmTimeoutMs;
+    return min((uint32_t)Cfg.ssmTimeoutMs, max(PACE_MIN_MS, s_paceUs / 125));      // 8 x average
+}
+static void readAnswered(uint32_t us) {
+    s_paceUs = s_paceUs ? s_paceUs - s_paceUs / 8 + us / 8 : us;
+    if (s_paceN < PACE_ANSWERS) s_paceN++;
+}
+/** @return true while an answer to an earlier read could still come. */
+static bool readOpen() {
+    if (s_open && (masterEngineAnswers() != s_openMark || millis() - s_openAtMs >= Cfg.ssmTimeoutMs))
+        s_open = false;
+    return s_open;
+}
+/** @} */
+
+/**
  * @brief One request/reply with the diagnostic channel to ourselves.
  * @param[out] got Reply length (valid for EX_OK and EX_NRC).
  */
@@ -537,10 +585,25 @@ static ExResult exchange(const uint8_t *req, size_t len, uint8_t svc,
     got = 0;
     if (!diagGuardOk()) { setErr("%s", guardWhy()); return EX_BUSY; }
     if (!diagBusLock(250)) return EX_BUSY;
-    s_ssmLink.timeoutMs = Cfg.ssmTimeoutMs;
+    const bool read = svc == SSM_RSP_READ;
+    s_ssmLink.timeoutMs = read ? readWaitMs() : Cfg.ssmTimeoutMs;
     s_inExchange = true;
     flushRx();
-    if (isoSend(req, len)) got = isoRecv(svc, rsp, max);
+    const uint32_t t0 = micros(), atMs = millis();
+    if (isoSend(req, len)) {
+        got = isoRecv(svc, rsp, max);
+        if (read && got) {
+            readAnswered(micros() - t0);
+        } else if (read && s_silent) {
+            // Nothing else on the bus either: the car is going off, not one
+            // answer lost. The channel is kept for the whole of ssm_to, as
+            // before - no last question into a bus falling silent (`sleep`).
+            while (millis() - atMs < Cfg.ssmTimeoutMs && !masterHeardWithin(100)) vTaskDelay(pdMS_TO_TICKS(10));
+            s_open = true;
+            s_openAtMs = atMs;
+            s_openMark = masterEngineAnswers();
+        }
+    }
     s_inExchange = false;
     diagBusUnlock();
 
@@ -888,14 +951,19 @@ static PollResult ssm2PollOnce() {
         if (total) s_cursor = (s_cursor + 1) % total;
 
         if (Cfg.ssmSwitches && s_initOk) {
-            // In single-address fallback mode (cap == 1), poll switch bytes at
-            // 1 Hz instead of 5 Hz so four switch bytes never crowd out fast
-            // engine channels (MAP, timing, VVT, lambda).
+            // One address a request (cap == 1): a switch byte takes as long as
+            // an engine value, so once a second, not five times. And it gives
+            // way: ranked SW_YIELD_MS less late than it is, it is asked every
+            // second where there is room, and up to that much later where
+            // engine values are waiting. On the owner's car - some 12 requests
+            // a second, all of them spoken for - fans, fuel pump and starter
+            // took a quarter of them from the knock and misfire figures.
             const uint32_t swPeriod = (cap == 1) ? 1000u : (uint32_t)SW_PERIOD_MS;
             for (int b = 0; b < 6; b++) {
                 if (s_swRemoved & (1u << b)) continue;     // listed in ssm_removed
-                const int32_t late = lateness(now, s_swPoll[b], swPeriod);
+                int32_t late = lateness(now, s_swPoll[b], swPeriod);
                 if (late < 0) continue;
+                if (cap == 1) late -= SW_YIELD_MS;
                 // Only a byte some switch is still needed from: supported,
                 // not refused, and not already read from the bus.
                 bool needed = false;
@@ -1079,6 +1147,7 @@ static void ssm2Task(void *) {
         }
 
         s_active = true;
+        if (readOpen()) { vTaskDelay(pdMS_TO_TICKS(10)); continue; }
         const PollResult r = ssm2PollOnce();
         uint32_t wait = max((uint32_t)Cfg.ssmGapMs, (uint32_t)50);
 
