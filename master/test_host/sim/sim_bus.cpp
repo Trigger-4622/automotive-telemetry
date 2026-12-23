@@ -952,6 +952,10 @@ int sim::wrongRateTx = 0;
 int sim::obd29Requests = 0;
 
 static uint8_t ssmByte(uint32_t a) {
+    if (ecu.ssmOverride) {
+        const int own = ecu.ssmOverride(a);
+        if (own >= 0) return (uint8_t)own;
+    }
     const Truth v = truth();
     const uint16_t rpm4 = (uint16_t)(v.rpm * 4);
     const uint16_t odo2 = (uint16_t)(ecu.odometerKm / 2);
@@ -1021,7 +1025,7 @@ static void nodeSend(IsoNode &n, const std::vector<uint8_t> &msg, uint64_t at) {
 
 static void ssmHandle(const std::vector<uint8_t> &req) {
     ssmRequests++;
-    const uint64_t at = simrtos::nowUs() + ecu.replyLatencyUs;
+    const uint64_t at = simrtos::nowUs() + (ecu.ssmLatencyUs ? ecu.ssmLatencyUs : ecu.replyLatencyUs);
     if (req[0] == 0xAA) {
         std::vector<uint8_t> r = {0xEA, 0xA1, 0x10, 0x09, 0x5B, 0x44, 0x3C, 0x41, 0x07};
         if (ecu.ssmPartialCaps) {

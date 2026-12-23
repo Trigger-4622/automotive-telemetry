@@ -118,6 +118,7 @@ def canrec_check(base):
 
 
 DBC_TOOL = os.path.join(ROOT, "tools", "dbc_to_config.py")
+DRIVE_STATS = os.path.join(ROOT, "tools", "drive_stats.py")
 DBC_DIR = os.path.join(HERE, "dbc")
 
 
@@ -319,6 +320,84 @@ def run_dbc_unit():
     return "dbc_tool", 1 if fails else 0, "\n".join(lines), time.time() - t
 
 
+def run_drive_stats_unit():
+    """master/tools/drive_stats.py --layout: a rule sees a reading for as long as
+    the master repeats it, and stays, goes and comes back as AutoScreen.cpp has it."""
+    import contextlib
+    import importlib.util
+    import io
+    import tempfile
+    t = time.time()
+    spec = importlib.util.spec_from_file_location("drive_stats_mod", DRIVE_STATS)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    lines = []
+    fails = 0
+
+    def chk(cond, msg, detail=""):
+        nonlocal fails
+        lines.append("  %s %s%s" % ("ok  " if cond else "FAIL", msg, "   " + str(detail) if detail else ""))
+        if not cond:
+            fails += 1
+
+    # Engine speed on 0x231, the lever's two bits on 0x253, fine knock asked by SSM2.
+    mod.setup({"metric_ttl_ms": 10000,
+               "signals": [{"can_id": 0x231, "start": 0, "len": 16, "metric": 0x010C, "mode": 3},
+                           {"can_id": 0x253, "start": 28, "len": 2, "bits": [28, 29], "metric": 0x100F, "mode": 1,
+                            "map": [[3, 80], [2, 82], [1, 78], [0, 68]]}],
+               "ssm": [{"addr": 0x199, "metric": 0x2002, "scale": 0.25, "offset": -32, "enabled": True}]})
+
+    def drive(knocks, lever=lambda t: 0, rpm=lambda t: 1500, seconds=60):
+        """a candump log: [(when, degrees)] the knock readings"""
+        f = []
+        for k in range(seconds * 10):
+            at = k / 10
+            f.append((at, "231#" + rpm(at).to_bytes(2, "little").hex().upper() + "0" * 12))
+            f.append((at + 0.001, "253#%016X" % int.from_bytes((lever(at) << 28).to_bytes(8, "little"), "big")))
+        for at, deg in knocks:
+            f.append((at, "7E0#05A8000001990000"))
+            f.append((at + 0.02, "7E8#02E8%02X0000000000" % round((deg + 32) * 4)))
+        return "".join("(%.6f) can0 %s\n" % x for x in sorted(f))
+
+    def play(layout, log):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "drive.log")
+            with open(p, "w") as h:
+                h.write(log)
+            with contextlib.redirect_stdout(io.StringIO()):
+                return mod.play(layout, p)
+
+    knock = {"metric_id": "0x2002", "op": "<=", "value": -4}
+    rule = lambda **k: {"screens": [{"id": "dash", "type": "dash"}, dict({"id": "engine", "type": "quad",
+                        "show_when": [knock], "hold_ms": 500, "back_after_s": 2}, **k)]}
+    slow = [(k * 4.3, -5 if k == 3 else 0) for k in range(14)]          # one low reading, 4.3 s apart
+    n, sec = play(rule(), drive(slow))["engine"]
+    chk(n == 1 and 5.5 < sec < 6.1, "one reading 4.3 s from the next holds a 500 ms rule: the screen up 5.8 s",
+        "%d times, %.1f s" % (n, sec))
+    fast = lambda low: [(k * 1.2, -5 if 10 <= k < 10 + low else 0) for k in range(45)]
+    n, _ = play(rule(hold_ms=3200), drive(fast(2)))["engine"]
+    chk(n == 0, "two readings 1.2 s apart do not hold one of 3200 ms", n)
+    n, sec = play(rule(hold_ms=3200), drive(fast(3)))["engine"]
+    chk(n == 1 and 2.1 < sec < 2.8, "three do", "%d times, %.1f s" % (n, sec))
+    n, _ = play(rule(show_when=[knock, {"metric_id": "0x010C", "op": ">=", "value": 1000}]),
+                drive(slow, rpm=lambda t: 650))["engine"]
+    chk(n == 0, "every condition must hold: not at idle", n)
+    n, sec = play(rule(max_s=3), drive([(k * 1.2, -5) for k in range(45)]))["engine"]
+    chk(n == 1 and 2.8 < sec < 3.3, "max_s takes it down, and it does not come back while the condition lasts",
+        "%d times, %.1f s" % (n, sec))
+    gear = {"screens": [{"id": "dash", "type": "dash"}, {"id": "park", "type": "park", "show_when": [{"gear": "R"}],
+            "hold_ms": 300, "back_after_s": 5, "back_now_when": [{"gear": "P"}]}]}
+    n, sec = play(gear, drive([], lever=lambda t: 2 if 10 <= t < 20 else 3 if t >= 20 else 0))["park"]
+    chk(n == 1 and 9.4 < sec < 10.1, "a gear from the lever's table; back_now_when ends it at once",
+        "%d times, %.1f s" % (n, sec))
+    lamp = {"screens": [{"id": "dash", "type": "dash"}], "warnings": {"lamps": {"knock": {
+            "metric_id": "0x2002", "threshold": -4.0, "hysteresis": 0.5, "debounce_ms": 3200, "hold_ms": 5000}}}}
+    a, b = play(lamp, drive(fast(2)))["knock"][0], play(lamp, drive(fast(4)))["knock"]
+    chk(a == 0 and b[0] == 1 and 6.0 < b[1] < 7.2, "a lamp waits its debounce and stays lit its hold", (a, b))
+    lines.append("drive_stats_tool: %d/%d checks passed" % (len(lines) - fails, len(lines)))
+    return "drive_stats_tool", 1 if fails else 0, "\n".join(lines), time.time() - t
+
+
 def main():
     args = [a for a in sys.argv[1:] if a not in ("-v", "--psram")]
     verbose = "-v" in sys.argv
@@ -333,6 +412,11 @@ def main():
         sys.exit(1 if code else 0)
     if args == ["dbc_tool"]:
         name, code, out, dt = run_dbc_unit()
+        print(f"\n=== {name} ({dt:.1f} s) ===\n{out.rstrip()}")
+        print("\n" + ("ALL SCENARIOS PASSED" if code == 0 else "FAILED: " + name))
+        sys.exit(1 if code else 0)
+    if args == ["drive_stats_tool"]:
+        name, code, out, dt = run_drive_stats_unit()
         print(f"\n=== {name} ({dt:.1f} s) ===\n{out.rstrip()}")
         print("\n" + ("ALL SCENARIOS PASSED" if code == 0 else "FAILED: " + name))
         sys.exit(1 if code else 0)
@@ -353,7 +437,8 @@ def main():
     portal = not args or "portal_teach" in args
     canrec_u = not args or "canrec_tool" in args
     dbc_u = not args or "dbc_tool" in args
-    args = [a for a in args if a not in ("portal_teach", "canrec_tool", "dbc_tool")]
+    stats_u = not args or "drive_stats_tool" in args
+    args = [a for a in args if a not in ("portal_teach", "canrec_tool", "dbc_tool", "drive_stats_tool")]
     for n in args or scenarios(env):               # (portal_teach alone was handled above)
         if n == "device_config" and not mine and fixtures:
             runs += [(n, f) for f in fixtures]
@@ -374,7 +459,7 @@ def main():
             print(out.rstrip())
         if code != 0:
             failed.append(name)
-    for wanted, unit in ((canrec_u, run_canrec_unit), (dbc_u, run_dbc_unit)):
+    for wanted, unit in ((canrec_u, run_canrec_unit), (dbc_u, run_dbc_unit), (stats_u, run_drive_stats_unit)):
         if not wanted:
             continue
         name, code, out, dt = unit()

@@ -910,9 +910,10 @@
    },
    "knock": {
     "metric_id": "0x2002",
-    "threshold": -3.0,
+    "threshold": -4.0,
     "hysteresis": 0.5,
-    "debounce_ms": 500,
+    "engine": true,
+    "debounce_ms": 3200,
     "hold_ms": 5000
    },
    "custom_1": {

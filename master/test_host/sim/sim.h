@@ -32,6 +32,10 @@ struct EcuConfig {
     bool     dfco705         = false;  ///< 0x705 B3-B4 drops to raw 0 during high-RPM DFCO coast.
     uint8_t  ssmStmin        = 0;      ///< STmin in the ECU's flow control.
     uint32_t replyLatencyUs  = 4000;   ///< ECU reply delay.
+    uint32_t ssmLatencyUs    = 0;      ///< ...for SSM2 (0 = replyLatencyUs; the car's takes 19 ms, 9.5 for OBD-II).
+    /** SSM2 bytes a scenario gives a value of its own (a burst of misfires, a
+     *  knock correction): 0-255, or -1 for the simulator's. */
+    std::function<int(uint32_t addr)> ssmOverride;
     int      dropReplyEveryN = 0;      ///< Drop every Nth OBD reply (0 = never).
     int      ssmCutEveryN    = 0;      ///< Stop every Nth multi-frame SSM reply half-way.
     /** Trouble codes each computer holds (raw, 0x1718 = P1718), on top of

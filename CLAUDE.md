@@ -44,6 +44,7 @@ python master/tools/build_portal.py           # after editing master/tools/porta
 python master/tools/known_catalogue.py        # after adding metric IDs to MasterPacket.h
 python master/tools/canrec.py canrec.bin [--events]   # a raw bus recording or a black box (portal Bus tab) -> candump log
 python master/tools/drive_stats.py settings.json drive.log   # what the screens' rules would see in a recorded drive
+python master/tools/drive_stats.py settings.json --layout layout.json drive.log   # ...a layout's rules and lamps played over it: how often, when, how long
 python master/tools/dbc_to_config.py car.dbc [--base settings.json]   # a car's DBC (opendbc) -> the master's signals
 python scripts/make_layouts.py                # the shipped screen layouts (screens/*/layouts/ and vehicles/generic/layouts/), from one script
 ```
@@ -256,6 +257,21 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   never zero a timestamp or compare a signed distance to a deadline: powered
   for 24.8 days, the old poller's zeroed deadlines read as in the future and
   not one PID was asked after the next key-on (`obd_resume_old_clock`).
+- **SSM2 one address at a time, and what a display makes of it**
+  (`ssm_alert_pace`, `ssm_alert_upload`, 2026-12-23): the owner's ECU refuses a read of more than
+  one address (7F A8 12), so each of his 21 SSM2 values and the switch bytes is
+  a request of its own (19 ms to answer, then `ssm_gap`), most overdue first.
+  With one period for all they came round every 5.2 to 6.3 s (5.7 s in his
+  drives of December): of 3 s bursts of misfires, as cylinder 4 had on Dec 2,
+  five in nine were seen (in the simulator; now all nine). So a row's `period` is what the value is worth: fine
+  knock, the four roughness counters and the A/F correction 1000 ms, lambda,
+  timing, VVT and MAP 2000, load and battery 3000, the rest 5000, with
+  `ssm_gap` 60 - the alerts' values every 1.25 s, none of the others later than
+  before, OBD-II as before; settings only (`car_config_2026-12-23.json`). A new
+  SSM2 value takes its share of those 12 requests a second: give it a period.
+  The master repeats a reading to the displays until the next one (for
+  `metric_ttl_ms`), so a rule's `hold_ms` and a lamp's `debounce_ms` count
+  repeats, not readings: 500 ms was one reading, not three.
 - **Learned signals: proposing and confirming** (`verify_slow_value`,
   `candidate_judged`, `candidate_second_look`, `learn_not_coarse`,
   `learn_needs_steps`). The learner (Learner.cpp) proposes a field as
@@ -806,12 +822,13 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
 2010 Legacy B4 (fifth generation, BM5: EJ204 with the TR690 Lineartronic CVT, six
 steps in the manual gate), 500 kbit/s CAN on OBD pins 6/14. The ECU answers SSM2 (SYS
 A11009, ROM 5B443C4107) and OBD-II on 0x7E0/0x7E8. About 25 broadcast IDs.
-The car's saved config (`master/test_host/fixtures/`: read back 2026-09-25
-with diag mode 2 = OBD-II only - the file the P1718 scenarios drive with - and
-2026-09-26 with diag mode 0 = Auto; 2026-11-14 is the newest, 32 signals, its
-VIN's serial masked) holds 18 signals: learned RPM 0x231, pedal/throttle 0x232, coolant
-0x451, MAF and fuel level 0x705, intake temp 0x706; mapped by hand handbrake
-0x4B1, lights 0x351, seatbelt 0x432, steering 0x331, reverse 0x451, neutral
+The car's saved config (`master/test_host/fixtures/`, the VIN's serial masked:
+read back 2026-09-25 with diag mode 2 = OBD-II only - the file the P1718
+scenarios drive with - and 2026-09-26 with diag mode 0 = Auto; 2026-11-14, 32
+signals; 2026-12-23, the newest, 83 signals, a CAN Pal on moved pins and the
+SSM2 periods above) holds 18 signals in the first two: learned RPM 0x231,
+pedal/throttle 0x232, coolant 0x451, MAF and fuel level 0x705, intake temp
+0x706; mapped by hand handbrake 0x4B1, lights 0x351, seatbelt 0x432, steering 0x331, reverse 0x451, neutral
 0x252. Not yet taught: door, high beam, cruise; oil pressure has no known
 source. Turn signals: the indicator run of 2026-11-19 (`master/test_host/
 traffic/legacy_2010_teach_turn.json`) found no frame on this bus that follows
@@ -1443,9 +1460,13 @@ when it does not (`lamp_hazard_switch`).
   braking, 0.30 g speeding up and a 10 % slope held 3 s; coolant tops at 96,
   the charging voltage at 14.0-14.5 V but 12.9-13.4 V in the first minute's
   idle (CHARGING waits for 12.6 V, 20 s); the pedal reading stops at 44 % (a
-  launch is judged on the throttle, 78 % wide open); fine knock dips for one
-  reading at a time, to -6.75° and 49 times in one drive, so the knock rule
-  and lamp want three readings (500 ms). `layout_daily` and `layout_race`
+  launch is judged on the throttle, 78 % wide open); fine knock is what the
+  ECU has learned - on Dec 2 it went on showing -3.0° for 73 s at the lights,
+  the one real pull was -5 to -6.75° at 1500 rpm under load - so the knock
+  rule and lamp want 4° for 3.2 s (three readings: "SSM2 one address at a
+  time" above), the screen above 1000 rpm only (`knockAlert` in ui_tests.cpp;
+  at 500 ms and -3° it came up 7 times on that drive, now once, by
+  `drive_stats.py --layout`). `layout_daily` and `layout_race`
   drive every rule on both boards, the everyday cases that must bring up
   nothing included; `layout_tour_daily` and `layout_tour_race` draw every
   screen of each while cruising (`tour_*.png` in the run's renders). LVGL

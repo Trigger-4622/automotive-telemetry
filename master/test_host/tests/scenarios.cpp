@@ -1448,6 +1448,16 @@ static std::string readFixture(const char *name) {
     return text;
 }
 
+/** The simulated car's transceiver on the pins this settings file says it is
+ *  on (the owner's: a CAN Pal, TX on GPIO 4, RX on 5, SLNT on 16). */
+static void wireAs(const std::string &settings) {
+    JsonDocument d;
+    if (deserializeJson(d, settings)) return;
+    sim::canTxPin = d["can_tx"] | (int)CAN_TX_GPIO;
+    sim::canRxPin = d["can_rx"] | (int)CAN_RX_GPIO;
+    sim::xcvrSlntPin = (d["can_xcvr"] | 0) == 1 ? (d["can_slnt"] | -1) : -1;
+}
+
 /**
  * A whole settings file uploaded from the portal. The owner's of 2026-11-17
  * (45 signals, 36 KB) would not save: "Save failed". The server held the
@@ -2179,6 +2189,7 @@ static void scDeviceConfig() {
     check(!deserializeJson(stored, text), "stored config parses");
     simfs::files["/config.json"] = text;
     s_keepSettle = true;                          // the file exactly as stored
+    wireAs(text);
 
     boot();
     runUntil(2);
@@ -6737,6 +6748,139 @@ static void scSsmNrc12Batch1() {
     commonChecks();
 }
 
+/**
+ * Engine alerts in time (2026-12-23). The car's ECU takes one address a read
+ * (7F A8 12 otherwise), so each of its SSM2 values is a request of its own; all
+ * asked at one period they came round every 5.2 to 6.3 s (5.7 s on his drives of
+ * December), and a 3 s burst of misfires had an even chance of not being seen.
+ * His settings now say what each is worth: fine knock, the four roughness
+ * counters and the A/F correction every second, the rest every 2 to 5 s, 60 ms
+ * between requests (200 before). Every alert's value comes round in about
+ * 1.3 s, none of the others later than before, OBD-II keeps its pace, and every
+ * burst is on the radio while it lasts.
+ */
+static void scSsmAlertPace() {
+    const std::string text = readFixture("car_config_2026-12-23.json");
+    check(!text.empty(), "the car's settings of 2026-12-23");
+    if (text.empty()) return;
+    simfs::files["/config.json"] = text;
+    wireAs(text);
+    ecu.ssmMaxAddrs = 1; ecu.ssmSizeNrc = 0x12; ecu.ssmPartialCaps = true;     // the car's ECU,
+    ecu.replyLatencyUs = 9500; ecu.ssmLatencyUs = 19000;                       // at its own pace
+    // Cylinder 4 misfires for 3 s every 13.4 s, as on Dec 2 (32 counts).
+    auto burst = [](double t) { return t >= 45 && std::fmod(t - 45, 13.4) < 3.0; };
+    ecu.ssmOverride = [&](uint32_t a) { return a == 0xD9 ? (burst(tNow()) ? 32 : 0) : -1; };
+    boot();
+    runUntil(40);
+    const uint64_t obd0 = sim::obdRequests;
+    int bursts = 0, seen = 0;
+    double worstSeen = 0, began = 0;
+    bool was = false, got = false;
+    while (tNow() < 160) {
+        loop();
+        const bool b = burst(tNow());
+        if (b && !was) { bursts++; began = tNow(); got = false; }
+        was = b;
+        const sim::Shown *r = shown(METRIC_ID_SSM_ROUGH_C4);
+        if (b && !got && r && r->value > 30) { got = true; seen++; worstSeen = std::max(worstSeen, tNow() - began); }
+    }
+    ecu.ssmOverride = nullptr;
+    Ssm2Status ss; ssm2GetStatus(ss);
+    check(ss.initOk && ss.batch == 1, "one address a read", fmt("init=%d batch=%u", (int)ss.initOk, ss.batch));
+
+    // When each address was asked: its average round and its longest wait.
+    std::map<uint32_t, std::vector<double>> at;
+    for (const auto &r : sim::transmitted)
+        if (isSsm(r.msg) && r.msg.data[0] == 5 && r.msg.data[1] == 0xA8 && tOf(r.tUs) >= 40 && tOf(r.tUs) < 160)
+            at[(uint32_t)r.msg.data[3] << 16 | r.msg.data[4] << 8 | r.msg.data[5]].push_back(tOf(r.tUs));
+    auto round = [&](uint32_t a, double &longest) {
+        const std::vector<double> &t = at[a];
+        longest = t.size() > 1 ? 0 : 999;
+        for (size_t i = 1; i < t.size(); i++) longest = std::max(longest, t[i] - t[i - 1]);
+        return t.size() > 1 ? (t.back() - t.front()) / (t.size() - 1) : 999.0;
+    };
+    double slowest = 0, longest = 0, w = 0;
+    for (uint32_t a : {0x199u, 0xCEu, 0xCFu, 0xD8u, 0xD9u, 0x09u}) {
+        slowest = std::max(slowest, round(a, w));
+        longest = std::max(longest, w);
+    }
+    check(slowest <= 1.5 && longest <= 2.5, "knock, the four cylinders and the A/F correction every 1.5 s or sooner",
+          fmt("slowest %.2f s a round, longest wait %.2f s", slowest, longest));
+    double others = 0; uint32_t which = 0; size_t n = 0;
+    Cfg.lock();
+    const auto rows = Cfg.ssm;
+    Cfg.unlock();
+    for (const auto &e : rows) {
+        if (!e.enabled) continue;
+        n++;
+        const double r = round(e.address, w);
+        if (r > others) { others = r; which = e.address; }
+    }
+    check(n == 21 && others <= 6.3, "none of the 21 asked for later than before (every 5.2 to 6.3 s)",
+          fmt("%zu values, 0x%03X every %.2f s", n, (unsigned)which, others));
+    const double obd = (sim::obdRequests - obd0) / 120.0;
+    check(obd >= 22, "OBD-II keeps its pace (24.9 a second before)", fmt("%.1f a second", obd));
+    check(bursts >= 8 && seen == bursts && worstSeen <= 2.0, "every 3 s burst of misfires is on the radio in 2 s",
+          fmt("%d of %d, the slowest after %.2f s", seen, bursts, worstSeen));
+    check(ss.errors == 0 && ss.nrcs <= 1, "no request failed", fmt("%u errors, %u refusals", ss.errors, ss.nrcs));
+    commonChecks();
+}
+
+/**
+ * ...and how the owner gets there: a file of just those settings ("ssm_gap" and
+ * the SSM2 table) uploaded on the portal while the master runs on the ones it
+ * had. The readings speed up without a restart, and nothing else changes - not
+ * the learned signals, nor a Wi-Fi password he set since.
+ */
+static void scSsmAlertUpload() {
+    const std::string text = readFixture("car_config_2026-12-23.json");
+    JsonDocument now, before, part;
+    check(!deserializeJson(now, text), "the car's settings of 2026-12-23");
+    if (now.isNull()) return;
+    before.set(now);
+    before["ssm_gap"] = 200;
+    for (JsonObject e : before["ssm"].as<JsonArray>()) if (e["enabled"] | false) e["period"] = 250;
+    before["ap_pass"] = "his own password";
+    std::string old, file;
+    serializeJson(before, old);
+    part["ssm_gap"] = now["ssm_gap"];
+    part["ssm"] = now["ssm"];
+    serializeJson(part, file);
+    simfs::files["/config.json"] = old;
+    wireAs(old);
+    ecu.ssmMaxAddrs = 1; ecu.ssmSizeNrc = 0x12; ecu.ssmPartialCaps = true;
+    ecu.replyLatencyUs = 9500; ecu.ssmLatencyUs = 19000;
+    boot();
+    runUntil(40);
+    auto knocks = [](double a, double b) {
+        return txCount([](const twai_message_t &m) {
+            return isSsm(m) && m.data[0] == 5 && m.data[1] == 0xA8 && m.data[4] == 0x01 && m.data[5] == 0x99; }, a, b);
+    };
+    const uint64_t slow = knocks(15, 40);
+    before.clear();
+    Cfg.toJson(before);                             // as they stand: this ECU's VIN and PIDs are in them
+    std::string why;
+    check(portalPost(file.c_str(), &why), "the file of two settings is taken", why);
+    before["ssm_gap"] = now["ssm_gap"];
+    before["ssm"] = now["ssm"];
+    for (const char *where : {"in use", "in the flash"}) {
+        JsonDocument after;
+        if (!strcmp(where, "in use")) Cfg.toJson(after);
+        else deserializeJson(after, simfs::files["/config.json"]);
+        std::vector<std::string> diffs;
+        jsonDiff(before.as<JsonVariantConst>(), after.as<JsonVariantConst>(), "config", diffs);
+        for (size_t i = 0; i < diffs.size() && i < 20; i++) std::printf("      %s\n", diffs[i].c_str());
+        check(diffs.empty() && !strcmp(after["ap_pass"] | "", "his own password") && after["signals"].size() == 83,
+              fmt("nothing else changed, %s", where).c_str(),
+              fmt("%u differences, %u signals", (unsigned)diffs.size(), (unsigned)after["signals"].size()));
+    }
+    runUntil(70);
+    const uint64_t fast = knocks(45, 70);
+    check(slow <= 6 && fast >= 17, "fine knock from every 5 s to every 1.3 s, without a restart",
+          fmt("%llu then %llu readings in 25 s", (unsigned long long)slow, (unsigned long long)fast));
+    commonChecks();
+}
+
 /** Module scan deduplication, OBD 01 00 fallback, stray reply rejection, and
  *  duplicate response-ID read blocking (0x700 vs 0x750). */
 static void scCompScanDedup() {
@@ -9457,7 +9601,8 @@ static const Scenario SCENARIOS[] = {
     {"blackbox_beside_drive_log", scBlackBoxBesideDriveLog, 0},
     {"blackbox_saved_while_downloading", scBlackBoxSavedWhileDownloading, 0},
     {"blackbox_tidy_at_boot", scBlackBoxTidyAtBoot, 0}, {"restart_answers_first", scRestartAnswersFirst, 0},
-    {"ssm_nrc12_batch1", scSsmNrc12Batch1, 0}, {"comp_scan_dedup", scCompScanDedup, 0},
+    {"ssm_nrc12_batch1", scSsmNrc12Batch1, 0}, {"ssm_alert_pace", scSsmAlertPace, 0}, {"ssm_alert_upload", scSsmAlertUpload, 0},
+    {"comp_scan_dedup", scCompScanDedup, 0},
     {"learn_guards_and_arb", scLearnGuardsAndArb, 0},
     {"auto_disable_unsupported", scAutoDisableUnsupported, 0},
     {"preset_legacy_b4", scPresetLegacyB4, 0},

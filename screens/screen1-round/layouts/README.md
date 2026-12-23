@@ -28,7 +28,7 @@ kind of event:
 | coolant 103 °C, held 3 s | the big coolant gauge, its card at once | - | its tile red, ENGINE HOT at 108 |
 | CVT fluid 110 °C, held 5 s | the CVT screen, its card at once | - | its tile amber, CVT HOT at 115 |
 | a misfire (any cylinder's roughness 10, 0.4 s) | the four cylinders | - | - |
-| the ECU pulling 3° of timing, three readings in a row | knock, timing, A/F learning, load | - | the knock lamp |
+| the ECU has pulled 4° of timing for three readings (3.2 s) above 1000 rpm | knock, timing, A/F learning, load | - | the knock lamp |
 | fuel at 12 %, held 10 s | fuel and economy, for 10 s | - | - |
 | 12.8 V or less above 1500 rpm, held 10 s | the vitals; CHARGING at 20 s | - | - |
 | over 15.2 V | VOLTAGE HIGH card | - | its lamp |
@@ -44,8 +44,14 @@ The thresholds come from the car's own drives (Dec 2 and Dec 4: everyday
 driving peaked at 0.44 g across, 0.25 g braking, 0.30 g speeding up and a
 9.6 % slope held 3 s; coolant at 96 °C, the fans' point; the charging voltage
 14.0-14.5 V, and 12.9-13.4 V for the first minute at idle - the CHARGING lamp
-waits for 12.6 V for 20 s; fine knock dipped to as much as -6.75° 49 times in
-one 15-minute drive, each for one reading - a rule needs three). The pedal
+waits for 12.6 V for 20 s). Fine knock is the correction the ECU has learned,
+not knock as it happens: on Dec 2 it went on showing -3.0° for 73 s at the
+lights, and the one real pull was -5 to -6.75° at 1500 rpm under load. The
+master repeats a reading until the next, so a time held counts repeats: 3.2 s
+is three readings with the master's settings of 2026-12-23 (one every 1.2 s;
+every 4 to 8 s before, when 500 ms was one). Played over the drives
+(`master/tools/drive_stats.py --layout`) the rule comes up once on Dec 2, for
+that pull, and never on Dec 4; at 500 ms and -3° it came up 7 times. The pedal
 reading stops at 44 % with the pedal down, so a launch is the throttle's 60 %
 (78 % is wide open).
 

@@ -11,11 +11,15 @@ Every metric is one the car's master publishes (config26); every rule threshold 
 from the car's own drives (master/tools/drive_stats.py on Dec 2 08:55, Dec 2 09:34 and Dec 4):
 normal driving peaked at 0.44 g across, 0.25 g braking, 0.30 g accelerating, a 9.6 %
 grade held 3 s, coolant 96 C, CVT fluid 62 C, 14.0-14.5 V charging (12.9-13.4 V for the
-first minute at idle), fine knock dips to -6.75 deg for one reading only (49 of them
-in one drive, none held 0.3 s), roughness 7 once; the pedal reading stops at 44 % and the
-throttle at 78 % (wide open), so launches are judged on the throttle.
+first minute at idle), roughness 7 once; the pedal reading stops at 44 % and the
+throttle at 78 % (wide open), so launches are judged on the throttle. Fine knock is what
+the ECU has learned, not knock as it happens: at the lights on Dec 2 it went on showing
+-3.0 deg for 73 s; the one real pull was -5 to -6.75 at 1500 rpm under load. And a value
+the master asks for is repeated until its next reading (every 1.2 s for knock and the
+roughness with the settings of 2026-12-23, 4 to 8 s before), so a hold_ms counts repeats.
 
-Thresholds from new drives: master/tools/drive_stats.py on their candump logs.
+Thresholds from new drives: master/tools/drive_stats.py on their candump logs, and the
+layouts written here played over a drive with its --layout.
 
 usage: python scripts/make_layouts.py [repo root]
 """
@@ -129,8 +133,10 @@ R_CVT_HOT = {"hold_ms": 5000, "max_s": 20, "back_after_s": 10,
              "back_now_when": [{"metric_id": ATF, "op": "<=", "value": ATF_WARN - 6}]}
 R_MISFIRE = {"match": "any", "hold_ms": 400, "max_s": 20, "back_after_s": 10,
              "show_when": [{"metric_id": m, "op": ">=", "value": 10} for m in ROUGH]}
-R_KNOCK = {"hold_ms": 500, "max_s": 12, "back_after_s": 6,          # three readings in a row
-           "show_when": [{"metric_id": KNOCK, "op": "<=", "value": -3.0}]}
+KNOCK_HOLD_MS = 3200                 # three readings, 1.2 s apart
+R_KNOCK = {"hold_ms": KNOCK_HOLD_MS, "max_s": 12, "back_after_s": 6,     # driving: not what idle repeats
+           "show_when": [{"metric_id": KNOCK, "op": "<=", "value": -4.0},
+                         {"metric_id": RPM, "op": ">=", "value": 1000}]}
 R_FUEL_LOW = {"hold_ms": 10000, "max_s": 10, "back_after_s": 2,
               "show_when": [{"metric_id": FUEL, "op": "<=", "value": 12}]}
 R_CHARGING = {"hold_ms": 10000, "max_s": 15, "back_after_s": 5,     # driving, not the first idle
@@ -177,7 +183,8 @@ def quad(sid, label, cs, rule=None, **kw):
 
 
 # ── lamps and the watchdog ────────────────────────────────────────────────────
-KNOCK_LAMP = {"metric_id": KNOCK, "threshold": -3.0, "hysteresis": 0.5, "debounce_ms": 500, "hold_ms": 5000}
+KNOCK_LAMP = {"metric_id": KNOCK, "threshold": -4.0, "hysteresis": 0.5, "engine": True,
+              "debounce_ms": KNOCK_HOLD_MS, "hold_ms": 5000}
 L_ICE = {"enabled": True, "metric_id": OUTSIDE, "rule": "below", "threshold": 3, "hysteresis": 1,
          "tone": "blue", "icon": "warn", "title": "ICE RISK", "detail": "ROADS MAY BE ICY", "units": "°C",
          "popup": "once", "popup_secs": 6, "debounce_ms": 10000}
@@ -278,7 +285,7 @@ regular = {
             "engine (knock, timing, A/F learning, load), trip (odometer, oil change due, outside, trouble "
             "codes), diagnostics. By itself, only for the car's own condition: coolant at 103 C (held 3 s), "
             "the CVT with its fluid at 110 C (held 5 s), the cylinders' roughness on a misfire (any at 10 "
-            "for 0.4 s), the engine figures when the ECU pulls 3 deg of timing for three readings in a row, "
+            "for 0.4 s), the engine figures when the ECU has pulled 4 deg of timing for three readings above 1000 rpm, "
             "the fuel at 12 % (10 s, once), the vitals when the battery reads 12.8 V or less above 1500 rpm "
             "for 10 s; and the car with its path in R, the car from above in P or with a door open. The "
             "only one of the three that pops a card: the car's lamps, the watchdog's coolant (103 / 108) and "

@@ -2691,10 +2691,47 @@ SCENARIO(layout_generic) {
  * of it. The regular round comes up by itself only for the car's own
  * condition, the race round only for the road and the driving, the rectangle
  * only to show the car's information while it stands in P. The thresholds are
- * the car's own drives' (Dec 2 and Dec 4): so a single reading of fine knock
- * (the ECU pulled -6.75 deg for one reading, 49 times in one drive), the
- * 12.9 V of the first minute's idle and an everyday 0.4 g corner bring up
- * nothing, and a launch keeps the timers up while the car speeds up. */
+ * the car's own drives' (Dec 2 and Dec 4): so a reading or two of fine knock,
+ * the last correction the ECU goes on showing at the lights, the 12.9 V of the
+ * first minute's idle and an everyday 0.4 g corner bring up nothing, and a
+ * launch keeps the timers up while the car speeds up. */
+
+/** Knock, on either daily layout, as the drive of Dec 2 had it. The master
+ *  repeats a reading until its next one, 1.2 s later with the car's settings
+ *  (master's ssm_alert_pace), so the display counts time: two readings are
+ *  2.5 s, three 3.7 s. At a standstill the ECU goes on showing what it last
+ *  learned: -3.0 for 73 s then. The rule of 500 ms and -3 deg came up 7 times
+ *  on that drive (drive_stats.py --layout); this one once, for the real pull. */
+static void knockAlert(int engine) {
+    car.set(METRIC_ID_SPEED, 0);
+    car.set(METRIC_ID_RPM, 650);
+    car.set(METRIC_ID_SSM_FINE_KNOCK, -3.0f);
+    run(20000);
+    CHECK((int)UI._active == 0 && !lampOn("knock"), "daily: -3 deg at the lights: screen %zu, lamp %d", UI._active,
+          lampOn("knock"));
+    car.set(METRIC_ID_SSM_FINE_KNOCK, -5.0f);              // deeper: the lamp may say so, the dash stays
+    run(6000);
+    CHECK((int)UI._active == 0, "daily: -5 deg at the lights covered the dash (%zu)", UI._active);
+    car.set(METRIC_ID_SSM_FINE_KNOCK, 0);
+    run(6000);
+    car.set(METRIC_ID_SPEED, 80);
+    car.set(METRIC_ID_RPM, 1500);
+    car.set(METRIC_ID_SSM_FINE_KNOCK, -6.75f);             // two readings
+    run(2500);
+    car.set(METRIC_ID_SSM_FINE_KNOCK, 0);
+    run(2000);
+    CHECK((int)UI._active == 0 && !lampOn("knock"), "daily: two knock readings: screen %zu, lamp %d", UI._active,
+          lampOn("knock"));
+    car.set(METRIC_ID_SSM_FINE_KNOCK, -5.0f);              // three
+    run(3700);
+    CHECK((int)UI._active == engine && lampOn("knock"), "daily: knock for three readings, on %zu (want %d), lamp %d",
+          UI._active, engine, lampOn("knock"));
+    shot("daily_knock");
+    car.set(METRIC_ID_SSM_FINE_KNOCK, 0);
+    run(6600);
+    CHECK((int)UI._active == 0, "daily: knock gone 6.6 s, on %zu, want the dash", UI._active);
+}
+
 #if LCD_WIDTH == LCD_HEIGHT
 SCENARIO(layout_daily) {
     JsonDocument d;
@@ -2793,22 +2830,7 @@ SCENARIO(layout_daily) {
     CHECK((int)UI._active == 0, "daily: CVT fluid cooled, on %zu, want the dash", UI._active);
     run(30000);                                            // the cards those raised are gone
 
-    // Knock: one reading of -6.75 (the drive of Dec 2 had 49) brings up
-    // nothing; the ECU pulling 3.5 deg for three readings in a row does.
-    car.set(METRIC_ID_SSM_FINE_KNOCK, -6.75f);
-    run(250);
-    car.set(METRIC_ID_SSM_FINE_KNOCK, 0);
-    run(2000);
-    CHECK((int)UI._active == 0 && !lampOn("knock"), "daily: one knock reading: screen %zu, lamp %d", UI._active,
-          lampOn("knock"));
-    car.set(METRIC_ID_SSM_FINE_KNOCK, -3.5f);
-    run(800);
-    CHECK((int)UI._active == engine && lampOn("knock"), "daily: knock -3.5 held, on %zu (want %d), lamp %d",
-          UI._active, engine, lampOn("knock"));
-    shot("daily_knock");
-    car.set(METRIC_ID_SSM_FINE_KNOCK, 0);
-    run(6600);
-    CHECK((int)UI._active == 0, "daily: knock gone 6.6 s, on %zu, want the dash", UI._active);
+    knockAlert(engine);
 
     car.set(METRIC_ID_SSM_ROUGH_C1, 22);                   // a misfire (this engine reads 0)
     run(700);
@@ -2904,17 +2926,7 @@ SCENARIO(layout_daily) {
     car.set(METRIC_ID_ROAD_GRADE, 2);
     run(5800);
     CHECK((int)UI._active == 0, "daily: level again, on %zu", UI._active);
-    car.set(METRIC_ID_SSM_FINE_KNOCK, -6.75f);
-    run(250);
-    car.set(METRIC_ID_SSM_FINE_KNOCK, 0);
-    run(2000);
-    CHECK((int)UI._active == 0 && !lampOn("knock"), "daily: one knock reading moved it (%zu)", UI._active);
-    car.set(METRIC_ID_SSM_FINE_KNOCK, -3.5f);
-    run(800);
-    CHECK((int)UI._active == engine && lampOn("knock"), "daily: knock held, on %zu, want the engine %d",
-          UI._active, engine);
-    car.set(METRIC_ID_SSM_FINE_KNOCK, 0);
-    run(6600);
+    knockAlert(engine);
     car.set(METRIC_ID_SSM_ROUGH_C1, 22);
     run(700);
     CHECK((int)UI._active == rough, "daily: misfire, on %zu, want the roughness %d", UI._active, rough);
@@ -3071,7 +3083,10 @@ SCENARIO(layout_race) {
     car.set(METRIC_ID_LAT_ACCEL, 0.6f);
     car.set(METRIC_ID_ROAD_GRADE, 14);
     car.set(METRIC_ID_SSM_ROUGH_C1, 18);
-    car.set(METRIC_ID_SSM_FINE_KNOCK, -3.5f);
+    car.set(METRIC_ID_SSM_FINE_KNOCK, -3.0f);              // what the lights on Dec 2 read
+    run(4000);
+    CHECK(!lampOn("knock"), "race: -3 deg lit KNOCK");
+    car.set(METRIC_ID_SSM_FINE_KNOCK, -4.5f);
     run(4000);
     stays("a corner, a steep road, a misfire and knock");
     CHECK(lampOn("knock"), "race: knock not on the strip");

@@ -54,7 +54,7 @@ Everything here is grouped by whether it has been run on the 2010 Subaru Legacy 
 ### On-car
 
 - **Listen-first decoding (`DIAG_MODE_AUTO`):** Uses passive broadcast CAN frames at 50-100 Hz first. Polls OBD-II only for values not broadcast passively, and Subaru SSM2 only for manufacturer values OBD-II does not expose.
-- **Subaru SSM2 over ISO-TP CAN (`0x7E0`/`0x7E8`):** Sends `0xAA` once to read SYS ID, ROM ID (matches RomRaider definitions), and the capability bitmap. Adaptive `0xA8` batch size backs off if an ECU rejects large multi-frame reads.
+- **Subaru SSM2 over ISO-TP CAN (`0x7E0`/`0x7E8`):** Sends `0xAA` once to read SYS ID, ROM ID (matches RomRaider definitions), and the capability bitmap. Adaptive `0xA8` batch size backs off if an ECU rejects large multi-frame reads. On an ECU that takes one address a read, like the reference car's, each value's period says how often it comes round: fine knock, cylinder roughness and the A/F correction about every 1.2 s, the rest every 2-5 s (`ssm_alert_pace`).
 - **OBD-II poller and bus arbiter:** `obdPickNext` schedules the PID most overdue for its period. One shared lock (`diagBusLock`) serializes OBD-II, SSM2, DTC reads, and computer scans, waiting for every responder on `0x7DF` and honoring `P2CAN` and NRC `0x78`.
 - **Signal learner and ECU recheck:** Checks 8-bit and 16-bit LE/BE fields against ECU values, rejects coarse or dithering matches, and re-verifies active learned signals against the ECU every `learn_recheck_s` (30 s default).
 - **Teach-by-Doing wizard:** Portal flow using latency-compensated time slots to find switches, flashing left/right/hazard bits (ignoring rolling counters and load-affected bytes), multi-bit gear lever truth tables (`P R N D`), and G/yaw frames.

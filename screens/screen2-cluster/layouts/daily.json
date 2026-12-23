@@ -499,14 +499,19 @@
      }
     }
    ],
-   "hold_ms": 500,
+   "hold_ms": 3200,
    "max_s": 12,
    "back_after_s": 6,
    "show_when": [
     {
      "metric_id": "0x2002",
      "op": "<=",
-     "value": -3.0
+     "value": -4.0
+    },
+    {
+     "metric_id": "0x010C",
+     "op": ">=",
+     "value": 1000
     }
    ]
   },
@@ -806,9 +811,10 @@
    },
    "knock": {
     "metric_id": "0x2002",
-    "threshold": -3.0,
+    "threshold": -4.0,
     "hysteresis": 0.5,
-    "debounce_ms": 500,
+    "engine": true,
+    "debounce_ms": 3200,
     "hold_ms": 5000,
     "popup": "off"
    },

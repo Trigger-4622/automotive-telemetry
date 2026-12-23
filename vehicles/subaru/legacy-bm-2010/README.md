@@ -29,9 +29,12 @@ behave exactly as it always has (`scripts/owner_car_unchanged.py`,
   (each board's `layouts/README.md`).
 - **Master settings:**
   [`master/configs/subaru_2009_legacy_b4_ej204.json`](../../../master/configs/subaru_2009_legacy_b4_ej204.json),
-  a cleaned preset for this generation, and the car's own settings files as
-  read off its master (`master/test_host/fixtures/`, the VIN's serial masked),
-  which the `device_config` scenario replays.
+  a cleaned preset for this generation, and the car's own settings files
+  (`master/test_host/fixtures/`, the VIN's serial masked), which the
+  `device_config` scenario replays. The newest, `car_config_2026-12-23.json`,
+  asks for the values the alerts rest on - fine knock, the cylinders' roughness,
+  the A/F correction - about every 1.2 s, and is what the screens' knock rule is
+  set for (this ECU takes one SSM2 address a request: `ssm_alert_pace`).
 - **Its bus:** the map of its broadcast frames, its computers and what they
   answered - the root `CLAUDE.md`, "The car".
 
