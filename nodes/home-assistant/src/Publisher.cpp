@@ -41,9 +41,9 @@ bool Publisher::announce(MqttSink &out, const Row &r, const Names &n, State &s) 
     return true;
 }
 
-bool Publisher::state(MqttSink &out, const Row &r, const Names &n, const char *text, bool retain, State &s, uint32_t now) {
+bool Publisher::state(MqttSink &out, const Row &r, const Names &n, const char *text, State &s, uint32_t now) {
     snprintf(_topic, sizeof _topic, "cartelem/%s/%s", n.node, r.object);
-    if (!out.publish(_topic, text, retain)) return false;
+    if (!out.publish(_topic, text, true)) return false;
     s.hash = textHash(text);
     s.atMs = now;
     _count++;
@@ -131,7 +131,7 @@ int Publisher::step(MqttSink &out, const TelemetryListener &car, LogBook &book, 
         if (s.hash && r.kind == Kind::Number && strcmp(value, "None") && s.hash != textHash("None") &&
             fabsf(number - s.value) < r.step * 0.999f) continue;
         if (done >= budget) { more = true; break; }
-        if (!state(out, r, n, value, true, s, now)) return done;
+        if (!state(out, r, n, value, s, now)) return done;
         s.value = number;
         done++;
     }
@@ -198,7 +198,7 @@ int Publisher::step(MqttSink &out, const TelemetryListener &car, LogBook &book, 
             // Not heard any more with the car on: unknown. A kept one stays as it was.
             if (!kept && s.hash && s.hash != textHash("None")) {
                 if (done >= budget) { more = true; return done; }
-                if (!state(out, r, n, "None", false, s, now)) return done;
+                if (!state(out, r, n, "None", s, now)) return done;
                 done++;
             }
             continue;
@@ -211,7 +211,7 @@ int Publisher::step(MqttSink &out, const TelemetryListener &car, LogBook &book, 
         if (!valueText(r, v, value, sizeof value)) snprintf(value, sizeof value, "None");
         if (textHash(value) == s.hash) continue;
         if (done >= budget) { more = true; return done; }
-        if (!state(out, r, n, value, kept, s, now)) return done;
+        if (!state(out, r, n, value, s, now)) return done;
         s.value = v;
         done++;
     }

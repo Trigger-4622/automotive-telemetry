@@ -8,7 +8,10 @@
  * so the caller keeps its loop going while it is on the home network, and
  * knows when a visit there is over. Every value is announced before its
  * first state. A number goes out when it moved by its row's step, no more
- * often than its pace; a switch, a text or a time when it changes.
+ * often than its pace; a switch, a text or a time when it changes. Every state
+ * stays with the broker (retained): Home Assistant only starts to listen to a
+ * new value a moment after its announcement, and one that then stands still -
+ * the lever in P - would be unknown until it moved. Events do not.
  */
 #include "Entities.h"
 #include "TelemetryListener.h"
@@ -47,7 +50,7 @@ private:
         bool     announced = false;
     };
     bool announce(MqttSink &out, const Row &r, const Names &n, State &s);
-    bool state(MqttSink &out, const Row &r, const Names &n, const char *text, bool retain, State &s, uint32_t now);
+    bool state(MqttSink &out, const Row &r, const Names &n, const char *text, State &s, uint32_t now);
     bool drives(MqttSink &out, const BookState &b, const Names &n);
     bool picture(MqttSink &out, const LogBook &book, const Names &n);
     static uint32_t paceMs(const Row &r, const NodeFigures &f);

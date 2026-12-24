@@ -11297,6 +11297,20 @@ static void scPortalServe() {
         over = true;
     }).detach();
     runUntil(12);                                  // the car is on already
+    if (std::getenv("PORTAL_NODE")) {              // portal_live.py --node: one at home asks every few seconds
+        sim::toStation = [](const uint8_t *, const uint8_t *, size_t) {};
+        xTaskCreatePinnedToCore([](void *) {
+            static const uint8_t MAC[6] = {0x24, 0x6F, 0x28, 0x0A, 0x1B, 0x2C};
+            for (uint16_t tag = 1;; tag++) {
+                AirAsk a = {};
+                airHead(a.head, AIR_ASK, tag);
+                a.pieces = AIR_BURST;
+                std::strcpy(a.path, "/api/logs");
+                sim::toMaster(MAC, (const uint8_t *)&a, AIR_ASK_HEAD + std::strlen(a.path) + 1);
+                vTaskDelay(pdMS_TO_TICKS(4000));
+            }
+        }, "a_node", 4096, nullptr, 1, nullptr, 1);
+    }
     const auto wall0 = std::chrono::steady_clock::now();
     const double sim0 = tNow();
     for (;;) {

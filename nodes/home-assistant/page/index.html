@@ -58,8 +58,8 @@ progress{width:100%;accent-color:var(--acc)}
  <div class="two">
  <label>Home Assistant's address<small>the MQTT broker: mostly the same machine</small><input name="broker" maxlength="63"></label>
  <label>Port<small>1883 unless you changed it</small><input name="port" type="number" min="1" max="65535"></label>
- <label>MQTT user<input name="user" maxlength="32" autocomplete="off"></label>
- <label>MQTT password<input name="pass" type="password" maxlength="64" autocomplete="new-password"></label>
+ <label>MQTT user<small>with the Mosquitto add-on: a user of Home Assistant</small><input name="user" maxlength="32" autocomplete="off"></label>
+ <label>MQTT password<small>that user's</small><input name="pass" type="password" maxlength="64" autocomplete="new-password"></label>
  </div>
  <div class="two">
  <label>The car's name<small>as Home Assistant shows it</small><input name="device" maxlength="32"></label>

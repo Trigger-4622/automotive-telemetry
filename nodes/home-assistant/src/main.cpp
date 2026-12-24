@@ -30,6 +30,7 @@
 namespace {
 constexpr uint8_t  CAR_CHANNEL = TELEMETRY_WIFI_CHANNEL;   ///< Until the car has been heard on another.
 constexpr uint32_t JOIN_MS = 15000, SCAN_MS = 8000, HOP_MS = 450, SEARCH_EVERY_MS = 3600000;
+constexpr uint32_t LISTEN_MS = 5000;     ///< To the car first, if it is there: something to tell on the first visit.
 constexpr uint32_t PAGE_MS = 180000;     ///< On the home network this long after the start, whatever its channel: for the page.
 constexpr uint32_t OWN_WIFI_MS = 600000; ///< The BOOT button held 3 s: the node's own Wi-Fi for so long.
 constexpr const char *NAME = "car-home-node";   ///< On the home network: http://car-home-node.local
@@ -53,9 +54,17 @@ uint8_t  s_bssid[6], s_apChannel = 0;    ///< The access point chosen, 0 = none 
 uint8_t  s_channel = CAR_CHANNEL;        ///< The car's.
 bool     s_ownWifi = false;
 uint32_t s_ownWifiMs = 0;
-uint32_t s_restartMs = 0;
+/** A moment and whether there has been one: a clock of 0 is a time like any other. */
+struct When {
+    bool     set = false;
+    uint32_t ms = 0;
+    void now() { set = true; ms = millis(); }
+    /** So long ago, or more. */
+    bool past(uint32_t long_) const { return set && millis() - ms >= long_; }
+};
+When     s_restart;                      ///< Asked to start anew.
+When     s_all;                          ///< The broker was last told everything.
 uint32_t s_lastSearchMs = 0;
-uint32_t s_allMs = 0;                    ///< When the broker was last told everything, 0 = not since the start.
 
 int64_t epoch() {
     const time_t t = time(nullptr);
@@ -149,7 +158,7 @@ void onCommand(char *topic, uint8_t *data, unsigned int n) {
         if (!strcmp(text, "online")) s_node.connected(true);
         return;
     }
-    if (s_node.command(topic, text, millis()) == OWN_DO_RESTART) s_restartMs = millis() | 1;
+    if (s_node.command(topic, text, millis()) == OWN_DO_RESTART) s_restart.now();
 }
 
 bool toBroker() {
@@ -166,8 +175,8 @@ bool toBroker() {
     snprintf(topic, sizeof topic, "cartelem/%s/set/#", c.node);
     s_mqtt.subscribe(topic, 1);
     s_mqtt.subscribe("homeassistant/status");
-    const bool all = !s_allMs || millis() - s_allMs >= ALL_AGAIN_MS;
-    if (all) s_allMs = millis() | 1;
+    const bool all = !s_all.set || s_all.past(ALL_AGAIN_MS);
+    if (all) s_all.now();
     s_node.connected(all);
     return true;
 }
@@ -185,7 +194,9 @@ void homeIsOn() {
 }
 
 void network(uint32_t now) {
+    s_node.book.deaf(away());                               // looking for the network and joining it, too
     if (s_ownWifi || !s_node.cfg.ready()) return;
+    if (now < LISTEN_MS && s_node.car.heard()) return;
     switch (s_home) {
         case Home::Scanning:
             if (WiFi.scanComplete() == WIFI_SCAN_RUNNING && now - s_homeMs < SCAN_MS) return;
@@ -250,11 +261,11 @@ void ownWifi(bool on) {
     NodePage::ownWifi(on);
 }
 
-void button(uint32_t now) {
-    static uint32_t since = 0;
-    if (digitalRead(BUTTON)) { since = 0; return; }
-    if (!since) since = now | 1;
-    if (now - since >= 3000 && !s_ownWifi) ownWifi(true);
+void button() {
+    static When down;
+    if (digitalRead(BUTTON)) { down.set = false; return; }
+    if (!down.set) down.now();
+    if (down.past(3000) && !s_ownWifi) ownWifi(true);
 }
 
 struct Sink : MqttSink {
@@ -298,7 +309,7 @@ void pageDo(NodePage::Do what) {
             Store::save(s_node.cfg);
             s_node.fetch.again();
             break;
-        case NodePage::Do::Restart: s_restartMs = millis() | 1; break;
+        case NodePage::Do::Restart: s_restart.now(); break;
         case NodePage::Do::Fetch:   s_node.plan.fetchAgain(); break;
         case NodePage::Do::Trip:    s_node.book.resetTrip(millis()); s_node.fetch.again(); break;
     }
@@ -342,7 +353,7 @@ void loop() {
     const uint32_t now = millis();                          // after them: no message is younger than now
     s_node.step(s_radio, now, epoch());
     s_node.figures.heapKb = (int)(ESP.getFreeHeap() / 1024);
-    button(now);
+    button();
     network(now);
     if (s_mqtt.connected()) {
         s_mqtt.loop();
@@ -361,7 +372,7 @@ void loop() {
 
     static bool proven = false;
     if (!proven && now >= PROVEN_MS) { proven = true; esp_ota_mark_app_valid_cancel_rollback(); }
-    if (s_restartMs && now - s_restartMs >= 800) {          // the page has its answer by now
+    if (s_restart.past(800)) {                              // the page has its answer by now
         Store::save(s_node.book.state(), s_node.book.track());
         leaveHome();
         ESP.restart();

@@ -2,7 +2,8 @@
 #
 # Settings > Dashboards > Add dashboard > New dashboard from scratch. Open it,
 # the pencil, the three dots, "Raw configuration editor", and paste all of this.
-# The entity ids are the node's with its id left at "car".
+# The entity ids are the node's with its id left at "car" (the node's page gives
+# you this file with yours). What a car does not say is left out by itself.
 title: Car
 views:
   - title: Car
@@ -23,6 +24,7 @@ views:
           - type: tile
             entity: device_tracker.car_location
             name: Where
+            visibility: [{condition: state, entity: device_tracker.car_location, state_not: [unavailable, unknown]}]
             state_content: [state, last_changed]
           - type: gauge
             entity: sensor.car_fuel
@@ -46,18 +48,23 @@ views:
           - type: tile
             entity: binary_sensor.car_mil
             name: Check engine light
+            visibility: [{condition: state, entity: binary_sensor.car_mil, state_not: [unavailable, unknown]}]
           - type: tile
             entity: sensor.car_battery
             name: Battery
+            visibility: [{condition: state, entity: sensor.car_battery, state_not: [unavailable, unknown]}]
           - type: tile
             entity: sensor.car_coolant
             name: Coolant
+            visibility: [{condition: state, entity: sensor.car_coolant, state_not: [unavailable, unknown]}]
           - type: tile
             entity: sensor.car_odometer
             name: Odometer
+            visibility: [{condition: state, entity: sensor.car_odometer, state_not: [unavailable, unknown]}]
           - type: tile
             entity: sensor.car_oil_due
             name: Oil change in
+            visibility: [{condition: state, entity: sensor.car_oil_due, state_not: [unavailable, unknown]}]
           - type: tile
             entity: sensor.car_parked_since
             name: Parked since
@@ -127,12 +134,15 @@ views:
           - type: tile
             entity: sensor.car_lever
             name: Lever
+            visibility: [{condition: state, entity: sensor.car_lever, state_not: [unavailable, unknown]}]
           - type: tile
             entity: sensor.car_power
             name: Power
+            visibility: [{condition: state, entity: sensor.car_power, state_not: [unavailable, unknown]}]
           - type: tile
             entity: sensor.car_fuel_rate
             name: Burning
+            visibility: [{condition: state, entity: sensor.car_fuel_rate, state_not: [unavailable, unknown]}]
           - type: tile
             entity: sensor.car_engine_minutes
             name: Engine running for
@@ -148,22 +158,34 @@ views:
           - type: heading
             heading: Doors and lights
             icon: mdi:car-door
-          - type: glance
-            show_state: true
-            columns: 5
-            grid_options: {columns: full}
-            entities:
-              - {entity: binary_sensor.car_door_fl, name: Front L}
-              - {entity: binary_sensor.car_door_fr, name: Front R}
-              - {entity: binary_sensor.car_door_rl, name: Rear L}
-              - {entity: binary_sensor.car_door_rr, name: Rear R}
-              - {entity: binary_sensor.car_boot, name: Boot}
+          - type: tile
+            entity: binary_sensor.car_door_fl
+            name: Front left door
+            visibility: [{condition: state, entity: binary_sensor.car_door_fl, state_not: [unavailable, unknown]}]
+          - type: tile
+            entity: binary_sensor.car_door_fr
+            name: Front right door
+            visibility: [{condition: state, entity: binary_sensor.car_door_fr, state_not: [unavailable, unknown]}]
+          - type: tile
+            entity: binary_sensor.car_door_rl
+            name: Rear left door
+            visibility: [{condition: state, entity: binary_sensor.car_door_rl, state_not: [unavailable, unknown]}]
+          - type: tile
+            entity: binary_sensor.car_door_rr
+            name: Rear right door
+            visibility: [{condition: state, entity: binary_sensor.car_door_rr, state_not: [unavailable, unknown]}]
+          - type: tile
+            entity: binary_sensor.car_boot
+            name: Boot
+            visibility: [{condition: state, entity: binary_sensor.car_boot, state_not: [unavailable, unknown]}]
           - type: tile
             entity: binary_sensor.car_lights
             name: Lights
+            visibility: [{condition: state, entity: binary_sensor.car_lights, state_not: [unavailable, unknown]}]
           - type: tile
             entity: binary_sensor.car_handbrake
             name: Handbrake
+            visibility: [{condition: state, entity: binary_sensor.car_handbrake, state_not: [unavailable, unknown]}]
 
   - title: Drives
     path: drives

@@ -12,18 +12,21 @@ PlatformIO projects:
 - `screens/screen1-round/` - ESP32-C3, 1.28" round GC9A01 + CST816S touch, LovyanGFX
 - `screens/screen2-cluster/` - Guition JC4827W543 (ESP32-S3, 4 MB flash, 8 MB PSRAM), 4.3" 480x272 NV3041A QSPI + GT911, Arduino_GFX
 
-and two reference listener boards (`nodes/README.md`, any ESP32; not in the
-owner's car): `nodes/home-station/` (the car to Home Assistant over MQTT)
-and `nodes/relay-controller/` (relays and PWM outputs from the car's
-values), sharing `nodes/lib/TelemetryListener/`.
+and two listener boards (`nodes/README.md`, any ESP32; neither in the owner's
+car): `nodes/home-assistant/` (at his home, by a window: the car, its drives
+and trips to Home Assistant over MQTT) and `nodes/relay-controller/` (relays
+and PWM outputs from the car's values), sharing `nodes/lib/TelemetryListener/`.
 
 ## Commands
 
 ```bash
 python scripts/test_all.py                    # everything: sync checks + the harnesses
 python scripts/test_all.py sync master        # or any of: sync master master-psram master-asan screen1 screen2 nodes
-python nodes/test_host/run.py                 # the listener nodes' logic (listener, relay rules, Home Assistant)
-python3 -m platformio run -d nodes/home-station   # a listener node's firmware (also nodes/relay-controller)
+python nodes/test_host/run.py                 # the listener nodes: their logic, and the Home Assistant node's firmware whole on a stand-in board
+python nodes/test_host/run.py visits          # one of the board's tests, with its log
+HASS=.../hass python nodes/test_ha/run.py [--screens out/]   # the Home Assistant node against a real Home Assistant and broker (its docstring says how to get them; not in test_all)
+python3 -m platformio run -d nodes/home-assistant [-e esp32c3|esp32s3]   # a listener node's firmware (also nodes/relay-controller)
+python nodes/tools/ha_catalogue.py            # after adding metric IDs: how each value appears in Home Assistant
 python scripts/check_sync.py                  # just the copies-and-generated-files rules below
 python master/test_host/run.py [scenario] [-v]                 # master in a simulated car (device_config: every fixture)
 python master/test_host/run.py --psram                         # ...every scenario on a module with 8 MB of PSRAM
@@ -142,9 +145,10 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
 - `include/MasterPacket.h` and `include/DtcText.h` (trouble-code names)
   byte-identical in master and both screens - and in the listener nodes
   (`nodes/lib/TelemetryListener/MasterPacket.h`,
-  `nodes/home-station/include/DtcText.h`). Metric store sizes move together
+  `nodes/home-assistant/include/DtcText.h`); `include/AirPacket.h` in master
+  and `nodes/lib/TelemetryListener/`. Metric store sizes move together
   on all three nodes. DtcText.h's table is `static`: one source file per
-  project includes it (DiagCodes.cpp, Telltales.cpp, HomePublish.cpp).
+  project includes it (DiagCodes.cpp, Telltales.cpp, Entities.cpp).
 - Shared by the two screens, change both: `include/Palette.h`,
   `include/TelltaleIcons.h`, `src/ui/Telltales.*`, `src/ui/PerfTimer.*`,
   `src/ui/DriveViews.*`, `src/ui/AutoScreen.*`, `src/ui/FastDraw.*`, `src/ui/NumText.h`,
@@ -153,8 +157,11 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
 - Generated, never edit by hand: `master/src/WebPortal.cpp` (from
   `master/tools/portal_page.html` + `WebPortal.cpp.in` via build_portal.py),
   the studio metric catalogue in `screens/*/data/www/index.html` (from
-  MasterPacket.h via known_catalogue.py), and `screens/*/src/config/StudioPage.h`
-  (from `data/www/index.html`; every firmware build regenerates it).
+  MasterPacket.h via known_catalogue.py), `screens/*/src/config/StudioPage.h`
+  (from `data/www/index.html`; every firmware build regenerates it) and
+  `nodes/home-assistant/src/Catalogue.cpp` (nodes/tools/ha_catalogue.py; it fails
+  on a metric ID without a row there). The node's `src/Page.h` is made by every
+  build from `page/index.html` and `for-home-assistant/`, and not in git.
 - Copied into the studio page by hand: the lamp symbols (`ICONS` in
   `data/www/index.html` = `tools/telltale_icons.json`), and its preview's
   colours (`PV`, `TONES`) must all be `Palette.h` colours.
@@ -1537,6 +1544,48 @@ when it does not (`lamp_hazard_switch`).
   firmware.elf 0x...`); the whole dump: `esptool.py read_flash 0x7F0000
   0x10000 core.bin`, then `esp-coredump info_corefile -c core.bin -t raw
   firmware.elf`.
+- **The portal's API by radio** (master, `master/src/AirApi.*`, `include/AirPacket.h`;
+  portal Settings, "The node at home"; `air_node`, `/api/live` `air`; `air_api`,
+  `air_api_lossy`, `air_home`): the owner's Wi-Fi does not reach the car, so his
+  node at home asks the page's own questions over ESP-NOW ("I want everything
+  done via api no special requests remember the law, master just parses ... add
+  an api just like the web interface using espnow", 2026-12-24). The very
+  handlers the page asks answer it (`WebPortal::answer()`; every GET that is a
+  JSON document is registered with `readable()`, and `sendJson()` hands what it
+  would send to the radio instead), plus the recorded drives (`/api/log`, as
+  bytes or, `&rows=1`, as rows packed against the one before: `AirRows`, bit for
+  bit the same, 24 values at 10 Hz in some 30 bytes a row). Reading only: nothing
+  that is POSTed exists for it, nothing is worked out for it. Only the one address
+  in `air_node` gets an answer, nobody out of the box; who else asks is shown on
+  the Home tab with an Allow button. Left out, since ESP-NOW is not encrypted:
+  `ap_pass` and the VIN. Recordings only while the car stands (503 above
+  2 km/h). It runs in `loop()` beside the web server and never at the same time;
+  four messages with the radio at once; three running that the node did not take
+  and it stops until asked again; its heap goes 10 s after the last question,
+  and until then the master does not sleep. A new GET route for the page: use
+  `readable()`. Not tried on the board: the range, the pace.
+- **The Home Assistant node** (`nodes/home-assistant/`, its README; 2026-12-24):
+  at the owner's home by a window, not in the car (he has no good Wi-Fi where he
+  parks). All it works out is in plain C++ (`HomeNode` and below), so three tests
+  run the same code: `nodes/test_host` (the logic; and main.cpp, page and flash on
+  a stand-in board, `board/`), `nodes/test_ha` (a real Home Assistant) and
+  `master/test_host` (the master's own code). What the master must not work out
+  (drives, counts, events: the law above) is worked out here.
+  Drives come from the master's recordings, fetched 15 s after the car was
+  switched off, the oldest first, each run through a log book of its own
+  (`LogBook::replay()`, `adopt()`); live, only what is seen at home. With
+  recordings the odometer's gaps are not counted as well (they would be there
+  twice). The master knows no time of day: when a drive was follows from its
+  uptime, which every message carries (`MasterClock.h`). One radio: the home
+  network on the car's channel is a live link, on another it visits (every 30 s,
+  parked every 5 minutes); while it is away or joining, silence says nothing
+  about the car (`LogBook::deaf()`). Every state is retained: Home Assistant
+  listens to a new value only a moment after its announcement, and one that then
+  stands still stayed unknown. `now | 1` as "a time, never 0" was wrong again
+  (the button and the restart fired at once): use a flag (`When` in main.cpp).
+  The master's `log_ids` decide what a drive can tell: it wants yaw, both G,
+  gearbox temperature, battery and fuel level beside engine speed, speed, fuel
+  rate, coolant, knock and the misfire counters.
 - **Timers** (screens, `PerfTimer`): 0-100, 80-120, quarter mile on the
   display from the master's speed, on the master's clock (`TelemetryStore::
   stamped()`). Layout version 3 adds the `gmeter` and `perf` screens once,
