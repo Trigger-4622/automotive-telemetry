@@ -313,6 +313,7 @@ void MasterConfig::begin() {
     JsonDocument doc(jsonAlloc ? jsonAlloc : memJson());   // PSRAM when there is some (Mem.h)
     const char *from = nullptr;
     bool stored = false;
+    _keepStored = false;
     for (const char *path : {CFG_PATH, CFG_TMP, CFG_BAK}) {
         if (!LittleFS.exists(path)) continue;
         File f = LittleFS.open(path, "r");
@@ -418,7 +419,7 @@ void MasterConfig::begin() {
         dirty = true;
     }
     if (mergeNewDefaults()) dirty = true;
-    if (dirty) save();
+    if (dirty && !_keepStored) save();       // one there was no memory to read stays: the next boot may have it
 
     log_i("config: loaded (%u signals, %u PIDs, %u SSM, mode %u)",
           (unsigned)signals.size(), (unsigned)pids.size(),

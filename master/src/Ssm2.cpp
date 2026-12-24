@@ -204,9 +204,10 @@ struct IsoLink {
     uint32_t timeoutMs;
     char    *err;
     size_t   errCap;
+    bool     begun;                 /**< A long request's first frame has gone out. */
 };
 static IsoLink s_ssmLink = { SSM_REQUEST_ID, SSM_RESPONSE_ID, SSM_REQUEST_ID, 1000,
-                             s_lastErr, sizeof(s_lastErr) };
+                             s_lastErr, sizeof(s_lastErr), false };
 static IsoLink *volatile s_link = &s_ssmLink;
 /** The reply ID ssm2FeedFrame() takes during an exchange (the RX task reads it). */
 static volatile uint32_t s_rxId = SSM_RESPONSE_ID;
@@ -395,6 +396,7 @@ static bool isoSend(const uint8_t *p, size_t len) {
     f[1] = (uint8_t)(len & 0xFF);
     memcpy(&f[2], p, 6);
     if (!tx8(f)) return false;
+    s_link->begun = true;
 
     uint8_t bs, stmin;
     if (!waitFlowControl(bs, stmin)) return false;
@@ -635,7 +637,7 @@ IsoResult isoExchange(uint32_t txId, uint32_t rxId, uint32_t fcId,
     got = 0;
     char none[4];
     IsoLink L = { txId, rxId, fcId, timeoutMs, why && whyCap ? why : none,
-                  why && whyCap ? whyCap : sizeof(none) };
+                  why && whyCap ? whyCap : sizeof(none), false };
     L.err[0] = '\0';
     if (!s_rxQ || !len) { snprintf(L.err, L.errCap, "not started"); return ISO_BUSY; }
     // A request to every computer at once must fit one frame: their flow
@@ -658,7 +660,10 @@ IsoResult isoExchange(uint32_t txId, uint32_t rxId, uint32_t fcId,
     s_rxId = SSM_RESPONSE_ID;
     s_link = &s_ssmLink;
     diagBusUnlock();
-    if (!sent) return ISO_BUSY;
+    // Begun and nobody gave the go-ahead for the rest: that is no answer, not a
+    // busy bus. Taken for one, the portal's console asked again for ever, with
+    // most of the channel (`long_request_nobody`).
+    if (!sent) return L.begun ? ISO_NO_REPLY : ISO_BUSY;
     if (got >= 3 && rsp[0] == SSM_NEGATIVE) {
         snprintf(L.err, L.errCap, "refused 0x%02X (code 0x%02X)", rsp[1], rsp[2]);
         return ISO_NRC;
@@ -670,7 +675,7 @@ IsoResult isoProbe(uint32_t txId, const uint8_t *req, size_t len, uint32_t waitM
                    IsoHit *hits, size_t maxHits, size_t &nHits, char *why, size_t whyCap) {
     nHits = 0;
     char none[4];
-    IsoLink L = { txId, 0, txId, waitMs, why && whyCap ? why : none, why && whyCap ? whyCap : sizeof(none) };
+    IsoLink L = { txId, 0, txId, waitMs, why && whyCap ? why : none, why && whyCap ? whyCap : sizeof(none), false };
     L.err[0] = '\0';
     if (!s_rxQ || !len || len > 7) { snprintf(L.err, L.errCap, "not started"); return ISO_BUSY; }
     if (!diagGuardOk()) { snprintf(L.err, L.errCap, "%s", guardWhy()); return ISO_BUSY; }
@@ -747,17 +752,21 @@ static ExResult ssm2Init() {
     char sys[8], rom[12], fl[sizeof(Cfg.ecuFlags)];
     hexStr(s_sysId, 3, sys, sizeof(sys));
     hexStr(s_romId, 5, rom, sizeof(rom));
-    // The computer it was, with a shorter list of what it has: the answer is
-    // short, not the list (`ssm_short_init`).
+    // The computer it was: what it had it has, and a list with less in it is
+    // the answer's fault. Taken at its word it switched values off, and that
+    // was saved with the settings (`ssm_short_init`).
     Cfg.lock();
     const size_t before = strlen(Cfg.ecuFlags) / 2;
-    if (!strcmp(Cfg.ecuId, rom) && s_flagCount < before && before <= sizeof(s_flags)) {
-        for (size_t i = 0; i < before; i++) {
+    if (!strcmp(Cfg.ecuId, rom) && before <= sizeof(s_flags)) {
+        bool less = false;
+        for (size_t i = 0; i < before; i++) {          // past its end the answer's are 0
             const char two[3] = { Cfg.ecuFlags[2 * i], Cfg.ecuFlags[2 * i + 1], 0 };
-            s_flags[i] = (uint8_t)strtoul(two, nullptr, 16);
+            const uint8_t had = (uint8_t)strtoul(two, nullptr, 16);
+            if (had & ~s_flags[i]) less = true;
+            s_flags[i] |= had;
         }
-        log_w("SSM2: %u capability bytes where this ECU gave %u before - those stand", s_flagCount, (unsigned)before);
-        s_flagCount = (uint8_t)before;
+        if (less) log_w("SSM2: less in its %u capability bytes than this ECU had - what it had stands", s_flagCount);
+        if (s_flagCount < before) s_flagCount = (uint8_t)before;
     }
     Cfg.unlock();
     hexStr(s_flags, s_flagCount, fl, sizeof(fl));

@@ -1093,6 +1093,7 @@ static void ssmHandle(const std::vector<uint8_t> &req) {
             for (int i = 0; i < 96; i++) r.push_back(0xFF);   // every parameter supported
         }
         if (ecu.ssmShortInit) r.resize(9 + ecu.ssmShortInit);
+        if (ecu.ssmDamagedInit) for (size_t i = 9; i < r.size(); i += 2) r[i] = 0;
         nodeSend(s_ecmNode, r, at);
         return;
     }

@@ -1610,9 +1610,32 @@ static void scConfigUnreadable() {
     Cfg.serviceSave();
     check(simfs::files["/config.json"] == third, "no memory to read it: nothing is saved over it",
           fmt("%zu signals in use", Cfg.signals.size()));
+    // Too little for the settings, but not for the ones before them: those do
+    // for this boot, and the settings stay where they are for the next.
+    struct Once : ArduinoJson::Allocator {
+        size_t left = 12000;
+        void *allocate(size_t n) override { return take(n) ? std::malloc(n) : nullptr; }
+        void deallocate(void *p) override { std::free(p); }
+        void *reallocate(void *p, size_t n) override { return take(n) ? std::realloc(p, n) : nullptr; }
+        bool take(size_t n) {
+            if (n > left) { left = SIZE_MAX; return false; }
+            if (left != SIZE_MAX) left -= n;
+            return true;
+        }
+    } once;
+    simfs::files["/config.json"] = second;
+    simfs::files["/config.bak"]  = good;
+    Cfg.jsonAlloc = &once;
+    Cfg.begin();
+    Cfg.jsonAlloc = nullptr;
+    check(Cfg.signals.size() == 83 && Cfg.apSsid[0] != 'X', "too little memory for it alone: the ones before stand in",
+          fmt("%zu signals, \"%s\"", Cfg.signals.size(), Cfg.apSsid));
+    check(simfs::files["/config.json"] == second && !simfs::files.count("/config.tmp"),
+          "...for this boot only: the settings stay in their place");
     boot();
     runUntil(10);
-    check(Cfg.signals.size() == 83, "and the next boot has it", fmt("%zu signals", Cfg.signals.size()));
+    check(Cfg.signals.size() == 83 && Cfg.apSsid[0] == 'X', "and the next boot has them",
+          fmt("%zu signals, \"%s\"", Cfg.signals.size(), Cfg.apSsid));
 }
 
 /** A mount that fails once at power-up (the supply sagging while the car
@@ -10538,6 +10561,21 @@ static void scSsmShortInit() {
     check(b.initOk && b.initAtMs > a.initAtMs, "connected again, with 13 bytes of it");
     check(b.flagCount == 96 && b.supported == a.supported && kept == Cfg.ecuFlags, "the list known stands",
           fmt("%u bytes, %u of %u values", b.flagCount, b.supported, b.total));
+    // As long as ever, but half of it empty: the values it lacks were switched
+    // off, for good (a random day, 2026-12-24: FUZZ_SEED 71053).
+    auto on = [] { size_t n = 0; for (const auto &e : Cfg.ssm) n += e.enabled; return n; };
+    const size_t had = on();
+    ecu.ssmShortInit = 0;
+    ecu.ssmDamagedInit = true;
+    ecu.ssmEnabled = false;
+    runUntil(105);
+    ecu.ssmEnabled = true;
+    runUntil(140);
+    Ssm2Status c;
+    ssm2GetStatus(c);
+    check(c.initOk && c.initAtMs > b.initAtMs, "connected again, half of the list empty");
+    check(c.supported == a.supported && kept == Cfg.ecuFlags && on() == had, "it stands again, and no value is switched off",
+          fmt("%u of %u values, %zu of %zu asked for", c.supported, c.total, on(), had));
     commonChecks();
 }
 
@@ -10568,6 +10606,55 @@ static void scElmFairShare() {
     check(asked >= 10, "the app keeps asking", fmt("%d questions in 30 s, none answered", asked));
     check(share >= 0.4, "the master's own questions keep their half", fmt("%.0f %% of their usual pace", share * 100));
     commonChecks();
+}
+
+/**
+ * A request longer than a frame to a computer that is not there: its first
+ * frame waits half a second for a go-ahead nobody gives. To whoever had asked
+ * that was "the bus is busy, not sent": the portal's console asked again for
+ * ever, with most of the diagnostic channel, and an app's questions had no
+ * wait between them. (A random day found it, 2026-12-24: FUZZ_SEED 70012.)
+ */
+static void scLongRequestNobody() {
+    storedConfig(R"({"elm_on":true,"start_delay_s":0,"dtc_poll_s":0})");
+    sim::speedOverride = [](double) { return 0.0; };
+    boot();
+    runUntil(15);
+    const double usual = txCount(isObdReq, 10, 15) / 5.0;
+    auto toNobody = [](const twai_message_t &m) { return m.identifier == 0x74A; };
+    char why[96] = "";
+    const uint8_t fourIds[9] = {0x22, 0xF1, 0x00, 0xF1, 0x01, 0xF1, 0x02, 0xF1, 0x03};
+    check(biuRequestSend(0x74A, 0x752, fourIds, sizeof fourIds, why, sizeof why), "the console sends nine bytes", why);
+    runUntil(18);
+    BiuStatus bs;
+    biuGetStatus(bs);
+    check(!bs.busy && bs.cmd.done && !bs.cmd.ok && std::strstr(bs.cmd.note, "No reply"), "and says that nobody answers", bs.cmd.note);
+    check(txCount(toNobody, 0, 18) == 1, "asked once", fmt("%llu frames", (unsigned long long)txCount(toNobody, 0, 18)));
+    runUntil(23);
+    const double after = txCount(isObdReq, 18, 23) / 5.0;
+    check(after > usual * 0.9, "the master's own questions as before", fmt("%.0f a second, %.0f before", after, usual));
+
+    elmSimConnect(true);
+    elmCmd("ATZ\r"); elmCmd("ATE0\r"); elmCmd("ATSH74A\r");
+    const double t0 = tNow();
+    int asked = 0;
+    while (tNow() < t0 + 30) {
+        char q[24];
+        std::snprintf(q, sizeof q, "22F100F101F102F1%02X\r", (unsigned)(asked++ & 0xFF));
+        elmFeedBytes(q, std::strlen(q));
+        const double by = tNow() + 5;
+        for (std::string a; tNow() < by && a.find('>') == std::string::npos;) {
+            char c[128];
+            stepFor(0.02);
+            if (elmSimReadTx(c, sizeof c) > 0) a += c;
+        }
+    }
+    const double share = txCount(isObdReq, t0, t0 + 30) / 30.0 / usual;
+    check(asked >= 10 && txCount(toNobody, t0, t0 + 30) >= 10, "an app asks for the like, over and over",
+          fmt("%d questions in 30 s, none answered", asked));
+    check(share >= 0.4, "and leaves the master its half", fmt("%.0f %% of its usual pace", share * 100));
+    commonChecks();
+    sim::speedOverride = nullptr;
 }
 
 /** A phone app typing nonsense: AT commands and hex, whole and broken, long
@@ -11132,14 +11219,17 @@ static void scFuzzDay() {
         if (st.guardSilent || st.rxGuardSilent || st.busOffStorm) { note("Resume,"); ask("POST", "/api/guard/reset"); }
         stepFor(45);
         // (A scan or a search that was asked for has its share of the bus until it is through.)
-        auto working = [] {
+        std::string what;
+        auto working = [&what] {
             CompStatus co; compGetStatus(co);
             static CodesStatus cs; codesGetStatus(cs);
             static BiuStatus bs; biuGetStatus(bs);
+            what = fmt("computers' phase %d at %X (%u %%), codes %d, one computer %d", (int)co.phase, (unsigned)co.at,
+                       (unsigned)co.pct, (int)cs.busy, (int)bs.busy);
             return co.phase || cs.busy || bs.busy;
         };
         for (int k = 0; k < 400 && working(); k++) stepFor(1);
-        if (working()) fail("a scan that does not end");
+        if (working()) fail("a scan that does not end: " + what);
         stepFor(10);
         days++;
         const double from = tNow() - 10;
@@ -11404,7 +11494,7 @@ static const Scenario SCENARIOS[] = {
     {"derived_power_slip", scDerivedPowerSlip, 0}, {"derived_slow_radio", scDerivedSlowRadio, 0},
     {"frame_bits", scFrameBits, 0}, {"last_second", scLastSecond, 0}, {"signal_moved", scSignalMoved, 0},
     {"fuzz_bus", scFuzzBus, 0}, {"fuzz_settings", scFuzzSettings, 0}, {"fuzz_stored", scFuzzStored, 0},
-    {"fuzz_elm", scFuzzElm, 0}, {"elm_fair_share", scElmFairShare, 0},
+    {"fuzz_elm", scFuzzElm, 0}, {"elm_fair_share", scElmFairShare, 0}, {"long_request_nobody", scLongRequestNobody, 0},
     {"ssm_short_init", scSsmShortInit, 0},
     {"portal_answers", scPortalAnswers, 0}, {"portal_phone_gone", scPortalPhoneGone, 0},
     {"portal_restarts", scPortalRestarts, 0}, {"fuzz_portal", scFuzzPortal, 0}, {"fuzz_day", scFuzzDay, 0},

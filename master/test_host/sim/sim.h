@@ -43,6 +43,7 @@ struct EcuConfig {
     int      ssmCutEveryN    = 0;      ///< Stop every Nth multi-frame SSM reply half-way.
     int      ssmLoseEveryN   = 0;      ///< Every Nth answer to an SSM2 read never comes (a bus error).
     int      ssmShortInit    = 0;      ///< The init answer with so many capability bytes only (0: all).
+    bool     ssmDamagedInit  = false;  ///< ...with every other of its capability bytes empty.
     uint32_t ssmIgnore       = 0;      ///< A read with this address in it is passed over in silence (0: none).
     /** SSM2's block read (A0 00 <address> <n - 1>): not there (7F A0 11), there,
      *  not answered at all, or answered with other bytes than were asked for. */

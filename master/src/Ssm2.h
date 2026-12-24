@@ -118,7 +118,8 @@ uint32_t ssm2Errors();
 enum IsoResult : uint8_t {
     ISO_OK,         /**< A reply to the request.                              */
     ISO_NRC,        /**< A negative reply: rsp = 7F <service> <code>.         */
-    ISO_NO_REPLY,   /**< Sent, and nothing (or a broken reply) came back.     */
+    ISO_NO_REPLY,   /**< Sent - or begun, a long one, and no go-ahead for the
+                         rest - and nothing (or a broken reply) came back.    */
     ISO_BUSY        /**< Never sent: guard up, bus quiet, lock not free.      */
 };
 
