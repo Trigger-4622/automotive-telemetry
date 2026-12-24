@@ -7,7 +7,9 @@
  * Two execution contexts touch this store:
  *   - The Wi-Fi task (ESP-NOW receive callback) calls ingestRaw().
  *   - The LVGL/UI context (Arduino loop) calls sample()/stats()/resetPeaks().
- * A spinlock critical section guards the slot array; every hold is a few µs.
+ * A spinlock critical section guards the slot array, taken for one metric at a
+ * time: every hold is a few µs (a whole packet under it had the interrupts of
+ * the round board's only core off for 120, fifty times a second).
  *
  * Smoothing pipeline (per metric):
  *   raw  ──EMA(alpha, at packet rate)──► ema ──Lerp(factor, at UI rate)──► display
@@ -112,8 +114,10 @@ public:
      * @param id         Metric to fetch — see @ref MetricIDs.
      * @param lerpFactor 0..1 fraction moved toward the EMA target this call.
      * @param[out] out   Filled only when the metric exists.
+     * @param tick       The UI tick asking, or 0: asked again in the same one -
+     *                   a metric on two gauges - it moves no further.
      */
-    bool sample(uint16_t id, float lerpFactor, MetricSample &out);
+    bool sample(uint16_t id, float lerpFactor, MetricSample &out, uint8_t tick = 0);
 
     /**
      * Read a metric WITHOUT advancing its interpolation state.
@@ -176,6 +180,7 @@ private:
         float    peak;          /**< Highest raw value since reset.         */
         float    counted;       /**< What it has gone up by this drive.     */
         uint8_t  flags;         /**< METRIC_FLAG_* from the last packet.    */
+        uint8_t  tick;          /**< The UI tick that last moved @ref display. */
         uint32_t lastUpdateMs;  /**< millis() of the last update.           */
         uint32_t srcMs;         /**< The master's clock when it sent it.    */
     };
@@ -196,7 +201,14 @@ private:
      */
     Slot *findOrAlloc(uint16_t id);
 
+    /** Places to look a metric up in: twice the slots, so that most are found
+     *  in the first. A byte each - slot 0 is looked at before, and 0 is "none". */
+    static constexpr size_t PLACES = 512;
+    static size_t placeOf(uint16_t id) { return (uint16_t)(id * 40503u) >> 7; }
+
     Slot          _slots[MAX_SLOTS] = {};    /**< The cache itself.         */
+    uint8_t       _where[PLACES]    = {};    /**< Each metric's slot, by its ID's hash. */
+    uint16_t      _used             = 0;     /**< Slots claimed, from the first on.     */
     float         _alpha            = 0.35f; /**< EMA coefficient.          */
     uint32_t      _staleMs          = 1500;  /**< Staleness threshold [ms]. */
     volatile bool _night            = false; /**< Latest night-mode flag.   */

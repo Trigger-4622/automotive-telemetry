@@ -194,7 +194,8 @@ def build():
     compile_all(jobs, env)
     # Static: no runtime DLLs, so another MinGW on the PATH (Git has one)
     # cannot slip in an older libstdc++ or winpthread.
-    r = subprocess.run([gxx, *CXXFLAGS, *objs, *lv_objs, "-o", EXE, "-static"],
+    r = subprocess.run([gxx, *CXXFLAGS, *objs, *lv_objs, "-o", EXE, "-static",
+                        "-Wl,--wrap=_lv_draw_mask_cleanup"],     # as platformio.ini: FastDraw.cpp
                        capture_output=True, text=True, env=env)
     if r.returncode:
         print(r.stdout + r.stderr)

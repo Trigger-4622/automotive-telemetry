@@ -26,6 +26,9 @@ void     delay(uint32_t ms);
 /** Not in the Windows C runtime. */
 size_t strlcpy(char *dst, const char *src, size_t size);
 
+/** The harness's word in before a lock is taken (host::beforeLock). */
+void host_before_lock(void);
+
 void host_log(char level, const char *fmt, ...)
     __attribute__((format(gnu_printf, 2, 3)));
 
@@ -50,7 +53,7 @@ void host_log(char level, const char *fmt, ...)
 
 typedef int portMUX_TYPE;
 #define portMUX_INITIALIZER_UNLOCKED 0
-#define portENTER_CRITICAL(m) ((void)(m))
+#define portENTER_CRITICAL(m) ((void)(m), host_before_lock())
 #define portEXIT_CRITICAL(m)  ((void)(m))
 
 #ifdef __cplusplus

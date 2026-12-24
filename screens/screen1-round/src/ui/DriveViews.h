@@ -70,13 +70,27 @@ void perfUpdate(PerfView &v, const PerfTimer &p, uint32_t masterNow, bool speedK
 
 /* ═══════════════════════ the attitude indicator ═══════════════════════ */
 
-/** @brief What the attitude indicator draws: on the LVGL heap, for its draw
- *         callback (the views themselves live in vectors that may move). */
+/** @brief What the attitude indicator draws, for its draw callback (the views
+ *         themselves live in vectors that may move): the attitude, and where
+ *         that puts everything, in pixels from the dial's corner. Worked out
+ *         once a change and not in every strip of every frame: its hundred
+ *         sines and products cost 2 ms a frame on the board without an FPU. */
 struct HorizonDraw {
     int16_t r = 0;               /**< The dial's radius; its centre is the object's. */
     float   ppd = 5;             /**< Pixels a degree of pitch.                      */
     float   pitch = 0, roll = 0; /**< Degrees: nose up +, right side low +.         */
     bool    ok = false;          /**< Known; else drawn level and dimmed.           */
+
+    struct Rung {                /**< A step of the pitch ladder...                  */
+        lv_point_t a, b;
+        lv_area_t  num[2];       /**< ...and a ten's number at either end.           */
+        int8_t     deg;
+    };
+    lv_point_t line[2] = {};     /**< The horizon, well past the dial on both sides. */
+    Rung       rung[12] = {};
+    uint8_t    rungs = 0;
+    lv_point_t pointer[3] = {};  /**< The bank pointer.                              */
+    lv_point_t bank[10][2] = {}, zero[3] = {};  /**< The bank scale: fixed.          */
 };
 
 /**
@@ -86,11 +100,11 @@ struct HorizonDraw {
  *        degrees, the bank scale (10 20 30 45 60) with the pointer that turns
  *        with the horizon, and the car as the fixed aircraft symbol in the
  *        middle. The slope in % and the bank in degrees are read out beside it.
- *        One custom-drawn object: a few hundred bytes of LVGL heap.
+ *        One custom-drawn object, its state on the C++ heap.
  */
 struct HorizonView {
     lv_obj_t    *face = nullptr;      /**< The dial (custom drawn).            */
-    HorizonDraw *draw = nullptr;      /**< Its state, on the LVGL heap.        */
+    HorizonDraw *draw = nullptr;      /**< Its state, for good.                */
     lv_obj_t    *grade = nullptr, *bank = nullptr;  /**< The two readouts.     */
     lv_obj_t    *gradeSub = nullptr, *bankSub = nullptr;  /**< Under them.     */
     int16_t      lastP = INT16_MIN, lastR = INT16_MIN;

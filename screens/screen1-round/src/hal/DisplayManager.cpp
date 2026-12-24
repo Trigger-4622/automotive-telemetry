@@ -6,6 +6,7 @@
 #include "DisplayManager.h"
 
 #include "ConfigManager.h"
+#include "FastDraw.h"
 
 #include <LittleFS.h>
 
@@ -50,6 +51,7 @@ void DisplayManager::begin() {
     _dispDrv.flush_cb  = flushCb;
     _dispDrv.draw_buf  = &_drawBuf;
     _dispDrv.user_data = this;
+    fastDrawInstall(&_dispDrv);
     _disp = lv_disp_drv_register(&_dispDrv);
 
     registerLvglFilesystem();

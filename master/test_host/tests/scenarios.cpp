@@ -10973,6 +10973,16 @@ static void scFuzzDay() {
         masterGetStats(st);
         if (st.guardSilent || st.rxGuardSilent || st.busOffStorm) { note("Resume,"); ask("POST", "/api/guard/reset"); }
         stepFor(45);
+        // (A scan or a search that was asked for has its share of the bus until it is through.)
+        auto working = [] {
+            CompStatus co; compGetStatus(co);
+            static CodesStatus cs; codesGetStatus(cs);
+            static BiuStatus bs; biuGetStatus(bs);
+            return co.phase || cs.busy || bs.busy;
+        };
+        for (int k = 0; k < 400 && working(); k++) stepFor(1);
+        if (working()) fail("a scan that does not end");
+        stepFor(10);
         days++;
         const double from = tNow() - 10;
         const double rate = txCount(isObdReq, from, tNow()) / 10.0;

@@ -9,6 +9,7 @@
 #include <ArduinoJson.h>
 #include <lvgl.h>
 
+#include <algorithm>
 #include <functional>
 #include <map>
 #include <string>
@@ -32,8 +33,12 @@
 #undef private
 #undef protected
 
+#include <src/draw/sw/lv_draw_sw.h>
+
+#include "FastDraw.h"
 #include "HardwareConfig.h"
 #include "MasterPacket.h"
+#include "NumText.h"
 #include "Palette.h"
 
 using host::car;
@@ -1168,18 +1173,55 @@ SCENARIO(gear_manual_gate) {
 #endif
 }
 
-/* One sample per metric per tick, however many screens bind it. */
+/* One sample per metric per tick, however many screens bind it: a value's glide
+ * takes one step a tick, not one for each gauge that shows it. */
 SCENARIO(sample_once_per_tick) {
     engineOn();
     boot();
     run(100);
-    std::map<uint16_t, int> seen;
-    for (auto &c : UI._tickCache) seen[c.id]++;
-    for (auto &kv : seen) CHECK(kv.second == 1, "metric 0x%04X sampled %d times", kv.first, kv.second);
     int bound = 0;
     for (auto &sd : UI._screens)
         for (auto &b : sd.bindings) bound += b.metricId == METRIC_ID_RPM;
     printf("    RPM is bound %d times, sampled once per tick\n", bound);
+    CHECK(bound > 1, "the layout binds RPM %d times: nothing to tell", bound);
+
+    car.set(METRIC_ID_RPM, 5000);
+    car.send();
+    const auto *sl = Telemetry.find(METRIC_ID_RPM);
+    for (int i = 0; i < 5; i++) {
+        const float from = sl->display, to = sl->ema, want = from + (to - from) * Config.lerpSpeed();
+        UI.tick();
+        CHECK(fabsf(sl->display - want) < 0.5f, "tick %d: the glide went from %.1f to %.1f of %.1f, one step is to %.1f",
+              i, from, sl->display, to, want);
+    }
+    MetricSample x{}, y{}, z{};
+    CHECK(Telemetry.sample(METRIC_ID_RPM, 0.25f, x, 200) && Telemetry.sample(METRIC_ID_RPM, 0.25f, y, 200) &&
+          x.value == y.value, "twice in a tick: %.2f and %.2f", x.value, y.value);
+    CHECK(Telemetry.sample(METRIC_ID_RPM, 0.25f, z, 201) && z.value > y.value, "the next tick's stayed at %.2f", z.value);
+}
+
+/* A packet that comes in between the display's look at the clock and its look at
+ * the value is not 49 days old: the gauge read "--" for that one tick. */
+SCENARIO(packet_between_clock_and_value) {
+    engineOn();
+    boot();
+    run(300);
+    int got = 0;
+    host::beforeLock = [&] {                   // another task, just before the store's lock is taken
+        host::setMillis(millis() + 1);
+        car.send();
+        got++;
+    };
+    MetricSample s{};
+    CHECK(Telemetry.peek(METRIC_ID_RPM, s) && !s.stale, "peek: a value just in reads as stale");
+    CHECK(Telemetry.sample(METRIC_ID_RPM, 0.2f, s) && !s.stale, "sample: a value just in reads as stale");
+    CHECK(Telemetry.linkUp(), "the link reads as down as a packet comes in");
+    for (int i = 0; i < 20; i++) UI.tick();
+    host::beforeLock = nullptr;
+    CHECK(got > 20, "nothing came in between (%d)", got);
+    for (auto &b : UI._screens[UI._active].bindings)
+        if (b.metricId == METRIC_ID_RPM && b.valueLabel)
+            CHECK(std::string(lv_label_get_text(b.valueLabel)) != "--", "the rev counter reads \"--\"");
 }
 
 /**
@@ -3436,6 +3478,490 @@ SCENARIO(cluster_canvas_and_touch) {
 }
 #endif
 
+
+/* ───────────────────────── the drawing's shortcuts ─────────────────────── */
+
+/* FastDraw, NumText and the pages leave out what cannot be seen in a frame: here
+ * that nothing which can be seen is left out with it. */
+
+/** A sloping line's smoothed edge comes out a shade apart in a part of a page and
+ *  in the whole: LVGL works it out from where the part begins. */
+static constexpr int A_SHADE = 64;
+
+static uint32_t s_seed = 1;
+static int rnd(int lo, int hi) {              // the same on every machine
+    s_seed = s_seed * 1664525u + 1013904223u;
+    return lo + (int)((s_seed >> 8) % (uint32_t)(hi - lo + 1));
+}
+static lv_color_t rndColor() { return lv_color_hex((uint32_t)rnd(0, 0xFFFFFF)); }
+static lv_opa_t rndOpa() { return (lv_opa_t)(rnd(0, 2) ? 255 : rnd(20, 254)); }
+
+/** Pictures as Textures.h has them: a tile and one the display's size. */
+static const lv_img_dsc_t *rndPicture(bool tile) {
+    static std::vector<uint16_t> px[2];
+    static lv_img_dsc_t img[2];
+    const int k = tile ? 0 : 1, w = tile ? 37 : LCD_WIDTH, h = tile ? 29 : LCD_HEIGHT;
+    if (px[k].empty()) {
+        const uint32_t at = s_seed;           // the page goes on as if it had been there
+        for (int i = 0; i < w * h; i++) px[k].push_back((uint16_t)rnd(0, 0xFFFF));
+        s_seed = at;
+        img[k].header.always_zero = 0;
+        img[k].header.w = (uint32_t)w;
+        img[k].header.h = (uint32_t)h;
+        img[k].header.cf = LV_IMG_CF_TRUE_COLOR;
+        img[k].data_size = (uint32_t)(w * h * 2);
+        img[k].data = (const uint8_t *)px[k].data();
+    }
+    return &img[k];
+}
+
+/** A page of random arcs, rings, cards, pictures and lines. @param dials Some
+ *  dials with them. @param fast With what FastDraw adds to those. */
+static lv_obj_t *rndPage(uint32_t seed, bool dials, bool fast) {
+    s_seed = seed;
+    lv_obj_t *scr = lv_obj_create(nullptr);
+    lv_obj_set_style_bg_color(scr, rndColor(), 0);
+    lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+    auto box = [&](lv_obj_t *in, int least, bool square) {
+        lv_obj_t *o = lv_obj_create(in);
+        lv_obj_remove_style_all(o);
+        const int w = rnd(least, LCD_WIDTH), h = square ? w : rnd(least, LCD_HEIGHT);
+        lv_obj_set_size(o, (lv_coord_t)w, (lv_coord_t)h);
+        lv_obj_set_pos(o, (lv_coord_t)rnd(-w / 3, LCD_WIDTH - w / 2), (lv_coord_t)rnd(-h / 3, LCD_HEIGHT - h / 2));
+        lv_obj_clear_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+        return o;
+    };
+    if (rnd(0, 1)) {                          // a page's background
+        lv_obj_t *o = box(scr, 8, false);
+        const bool tile = rnd(0, 1);
+        lv_obj_set_pos(o, 0, 0);
+        lv_obj_set_size(o, LCD_WIDTH, LCD_HEIGHT);
+        lv_obj_set_style_bg_color(o, rndColor(), 0);
+        lv_obj_set_style_bg_opa(o, 255, 0);
+        lv_obj_set_style_bg_img_src(o, rndPicture(tile), 0);
+        lv_obj_set_style_bg_img_tiled(o, tile, 0);
+        if (!rnd(0, 4)) lv_obj_set_style_bg_img_opa(o, (lv_opa_t)rnd(60, 250), 0);
+        if (!rnd(0, 4)) lv_obj_set_style_border_width(o, 3, 0);
+    }
+    for (int n = rnd(3, 7); n > 0; n--) {
+        const int kind = rnd(0, dials ? 9 : 7);
+        lv_obj_t *in = scr;
+        if (!rnd(0, 7)) {                     // under a mask of LVGL's own
+            in = box(scr, 80, rnd(0, 1));
+            lv_obj_set_style_radius(in, (lv_coord_t)rnd(10, 200), 0);
+            lv_obj_set_style_clip_corner(in, true, 0);
+            lv_obj_set_style_bg_color(in, rndColor(), 0);
+            lv_obj_set_style_bg_opa(in, rndOpa(), 0);
+        }
+        if (kind < 4) {                       // an arc gauge
+            lv_obj_t *o = lv_arc_create(in);
+            const int w = rnd(24, LCD_HEIGHT);
+            lv_obj_set_size(o, (lv_coord_t)w, (lv_coord_t)w);
+            lv_obj_set_pos(o, (lv_coord_t)rnd(-20, LCD_WIDTH - w / 2), (lv_coord_t)rnd(-20, LCD_HEIGHT - w / 2));
+            lv_arc_set_bg_angles(o, (uint16_t)rnd(0, 360), (uint16_t)rnd(0, 360));
+            lv_arc_set_range(o, 0, 1000);
+            lv_arc_set_value(o, (int16_t)rnd(1, 1000));
+            if (rnd(0, 3)) lv_obj_remove_style(o, nullptr, LV_PART_KNOB);
+            for (lv_part_t part : {(lv_part_t)LV_PART_MAIN, (lv_part_t)LV_PART_INDICATOR}) {
+                lv_obj_set_style_arc_width(o, (lv_coord_t)rnd(1, 24), part);
+                lv_obj_set_style_arc_color(o, rndColor(), part);
+                lv_obj_set_style_arc_opa(o, rndOpa(), part);
+                lv_obj_set_style_arc_rounded(o, !rnd(0, 3), part);
+            }
+        } else if (kind < 7) {                // a bezel, a card
+            lv_obj_t *o = box(in, 6, rnd(0, 1));
+            lv_obj_set_style_radius(o, rnd(0, 1) ? LV_RADIUS_CIRCLE : (lv_coord_t)rnd(0, 30), 0);
+            lv_obj_set_style_border_width(o, (lv_coord_t)rnd(0, 6), 0);
+            lv_obj_set_style_border_color(o, rndColor(), 0);
+            lv_obj_set_style_border_opa(o, rndOpa(), 0);
+            if (!rnd(0, 5)) lv_obj_set_style_border_side(o, LV_BORDER_SIDE_BOTTOM, 0);
+            lv_obj_set_style_bg_color(o, rndColor(), 0);
+            lv_obj_set_style_bg_opa(o, rnd(0, 1) ? 0 : rndOpa(), 0);
+            if (!rnd(0, 6)) lv_obj_set_style_border_post(o, true, 0);
+            if (!rnd(0, 8)) { lv_obj_set_style_outline_width(o, 2, 0); lv_obj_set_style_outline_color(o, rndColor(), 0); }
+        } else if (kind < 8) {                // a line
+            static std::vector<std::vector<lv_point_t>> pts;
+            pts.push_back({{(lv_coord_t)rnd(0, 100), (lv_coord_t)rnd(0, 100)}, {(lv_coord_t)rnd(0, 200), (lv_coord_t)rnd(0, 200)}});
+            lv_obj_t *o = lv_line_create(in);
+            lv_line_set_points(o, pts.back().data(), 2);
+            lv_obj_set_style_line_width(o, (lv_coord_t)rnd(1, 6), 0);
+            lv_obj_set_style_line_color(o, rndColor(), 0);
+        } else {                              // a dial
+            lv_obj_t *o = lv_meter_create(in);
+            const int w = rnd(90, LCD_HEIGHT);
+            lv_obj_set_size(o, (lv_coord_t)w, (lv_coord_t)w);
+            lv_obj_set_pos(o, (lv_coord_t)rnd(-20, LCD_WIDTH - w / 2), (lv_coord_t)rnd(-20, LCD_HEIGHT - w / 2));
+            lv_obj_set_style_bg_opa(o, rnd(0, 1) ? 0 : 255, 0);
+            lv_obj_set_style_border_width(o, 0, 0);
+            lv_obj_set_style_pad_all(o, (lv_coord_t)(rnd(0, 1) ? 0 : rnd(1, 12)), 0);
+            if (fast) fastDrawMeter(o);
+            lv_meter_scale_t *sc = lv_meter_add_scale(o);
+            lv_meter_set_scale_ticks(o, sc, (uint16_t)rnd(2, 41), (uint16_t)rnd(1, 3), (uint16_t)rnd(3, 12), rndColor());
+            lv_meter_set_scale_major_ticks(o, sc, (uint16_t)rnd(1, 5), (uint16_t)rnd(2, 5), (uint16_t)rnd(6, 20), rndColor(),
+                                           (int16_t)rnd(4, 16));
+            lv_meter_set_scale_range(o, sc, 0, rnd(6, 9000), (uint32_t)rnd(90, 360), (uint32_t)rnd(0, 359));
+            lv_meter_indicator_t *z = lv_meter_add_arc(o, sc, (uint16_t)rnd(2, 10), rndColor(), 0);
+            lv_meter_set_indicator_start_value(o, z, rnd(0, 3));
+            lv_meter_set_indicator_end_value(o, z, rnd(3, 6));
+            lv_meter_indicator_t *nd = lv_meter_add_needle_line(o, sc, (uint16_t)rnd(2, 5), rndColor(), -10);
+            lv_meter_set_indicator_value(o, nd, rnd(0, 6));
+        }
+    }
+    return scr;
+}
+
+/* Random pages drawn by LVGL alone and with FastDraw, whole and in random parts:
+ * the same picture, to the last bit - but for a dial's ticks, drawn where they lie
+ * and not from its centre outwards: a shade at their edges. */
+SCENARIO(fast_draw_same_picture) {
+    host::lvglInit();
+    lv_disp_t *disp = lv_disp_get_default();
+    lv_draw_ctx_t *ctx = disp->driver->draw_ctx;
+    lv_draw_sw_ctx_t own;                     // LVGL's own drawing
+    lv_draw_sw_init_ctx(disp->driver, (lv_draw_ctx_t *)&own);
+    const auto arc = ctx->draw_arc; const auto rect = ctx->draw_rect; const auto line = ctx->draw_line;
+    CHECK(arc != own.base_draw.draw_arc && rect != own.base_draw.draw_rect && line != own.base_draw.draw_line,
+          "the display draws without FastDraw");
+    int areas = 0, bad = 0, shades = 0;
+    for (uint32_t seed = 1; seed <= 180; seed++) {
+        const bool dials = seed > 100;
+        std::vector<std::vector<uint16_t>> pic[2];
+        for (int fast = 0; fast < 2; fast++) {
+            ctx->draw_arc = fast ? arc : own.base_draw.draw_arc;
+            ctx->draw_rect = fast ? rect : own.base_draw.draw_rect;
+            ctx->draw_line = fast ? line : own.base_draw.draw_line;
+            lv_obj_t *scr = rndPage(seed, dials, fast != 0);
+            lv_scr_load(scr);
+            _lv_disp_refr_timer(nullptr);
+            for (int k = 0; k < 14; k++) {
+                pic[fast].push_back({host::frame(), host::frame() + LCD_WIDTH * LCD_HEIGHT});
+                const int w = k % 3 ? rnd(1, 60) : rnd(1, LCD_WIDTH), h = k % 3 ? rnd(1, 40) : rnd(1, LCD_HEIGHT);
+                const int x = rnd(0, LCD_WIDTH - w), y = rnd(0, LCD_HEIGHT - h);
+                const lv_area_t a = {(lv_coord_t)x, (lv_coord_t)y, (lv_coord_t)(x + w - 1), (lv_coord_t)(y + h - 1)};
+                _lv_inv_area(disp, &a);
+                _lv_disp_refr_timer(nullptr);
+            }
+            pic[fast].push_back({host::frame(), host::frame() + LCD_WIDTH * LCD_HEIGHT});
+            lv_obj_t *none = lv_obj_create(nullptr);
+            lv_scr_load(none);
+            _lv_disp_refr_timer(nullptr);
+            lv_obj_del(scr);
+        }
+        for (size_t k = 0; k < pic[0].size(); k++, areas++) {
+            const host::Leftover l = host::compare(pic[0][k].data(), pic[1][k].data());
+            if (dials && l.px && l.px < 200 && l.worst <= A_SHADE) shades++;
+            else if (l.px && bad++ < 5)
+                CHECK(false, "page %u, part %zu: %d pixels differ, by up to %d, in x %d-%d y %d-%d", (unsigned)seed, k,
+                      l.px, l.worst, l.x1, l.x2, l.y1, l.y2);
+        }
+    }
+    CHECK(!bad, "%d of %d pictures differ from LVGL's own", bad, areas);
+    printf("    %d pictures the same as LVGL's own, %d with a tick a shade off\n", areas - bad - shades, shades);
+}
+
+/* A figure whose last digit changes has that one drawn: whatever its font, its
+ * place in the label or the text before, what is left on the display is the page
+ * as it would be drawn anew. */
+SCENARIO(text_only_what_changes) {
+    host::lvglInit();
+    lv_disp_t *disp = lv_disp_get_default();
+    s_seed = 11;
+    static const lv_font_t *const FONTS[] = {&lv_font_montserrat_12, &lv_font_montserrat_14, &lv_font_montserrat_20,
+                                             &lv_font_montserrat_28, &lv_font_montserrat_48};
+    static const char *const WORDS[] = {"", "--", "N", "LEFT", "STRAIGHT", LV_SYMBOL_UP " 118", LV_SYMBOL_WIFI,
+                                        "two\nlines", "A long line that has no room", "0 %", "-0.5", "1111", "8888"};
+    auto text = [&]() -> std::string {
+        char t[64];
+        switch (rnd(0, 5)) {
+            case 0:  return WORDS[rnd(0, 12)];
+            case 1:  snprintf(t, sizeof t, "%d\xC2\xB0", rnd(-540, 540)); return t;
+            case 2:  snprintf(t, sizeof t, "%.1f km/h", rnd(0, 2600) / 10.0); return t;
+            default: snprintf(t, sizeof t, "%.*f", rnd(0, 2), rnd(-900, 9000) / 10.0); return t;
+        }
+    };
+    uint32_t drawn = 0, whole = 0;
+    for (int page = 0; page < 60; page++) {
+        lv_obj_t *scr = lv_obj_create(nullptr);
+        lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_style_bg_color(scr, rndColor(), 0);
+        std::vector<lv_obj_t *> l;
+        for (int k = 0; k < 5; k++) {
+            lv_obj_t *o = lv_label_create(scr);
+            lv_obj_set_style_text_font(o, FONTS[rnd(0, 4)], 0);
+            lv_obj_set_style_text_color(o, rndColor(), 0);
+            if (!rnd(0, 3)) lv_obj_set_style_text_letter_space(o, (lv_coord_t)rnd(1, 3), 0);
+            if (!rnd(0, 3)) lv_obj_set_style_pad_all(o, (lv_coord_t)rnd(1, 9), 0);
+            // A clipped text hangs over its label's edge by a quarter of a line, and
+            // LVGL draws that much of it or not as the area takes the label in: give
+            // those the display's width, and nothing of theirs hangs over anything.
+            const int mode = rnd(0, 4);
+            if (rnd(0, 2)) lv_obj_set_width(o, (lv_coord_t)(mode == LV_LABEL_LONG_CLIP ? 2 * LCD_WIDTH : rnd(30, LCD_WIDTH)));
+            lv_label_set_long_mode(o, (lv_label_long_mode_t)mode);
+            lv_obj_set_style_text_align(o, (lv_text_align_t)rnd(0, 3), 0);
+            lv_obj_align(o, (lv_align_t)rnd(LV_ALIGN_TOP_LEFT, LV_ALIGN_CENTER), (lv_coord_t)rnd(-20, 20), (lv_coord_t)rnd(-20, 20));
+            lv_label_set_text(o, text().c_str());
+            l.push_back(o);
+        }
+        lv_scr_load(scr);
+        _lv_disp_refr_timer(nullptr);
+        for (int k = 0; k < 120; k++) {
+            for (int n = rnd(1, 3); n > 0; n--) {      // the same label twice before a frame, too
+                const std::string t = text();
+                lv_obj_t *o = l[(size_t)rnd(0, 4)];
+                fastDrawText(o, t.c_str());
+                CHECK(lv_label_get_long_mode(o) == LV_LABEL_LONG_DOT || t == lv_label_get_text(o), "'%s' reads '%s'",
+                      t.c_str(), lv_label_get_text(o));
+            }
+            _lv_disp_refr_timer(nullptr);
+            const host::Leftover left = host::leftover();
+            // (A letter's last column can lie outside its label, as a 4's: LVGL leaves
+            // that out where nothing else of the label is in the area.)
+            CHECK(left.px <= 2, "page %d, change %d: %d pixels left from before, in x %d-%d y %d-%d", page, k, left.px,
+                  left.x1, left.x2, left.y1, left.y2);
+            if (g_fail.size() > 5) return;
+        }
+        lv_obj_t *none = lv_obj_create(nullptr);
+        lv_scr_load(none);
+        lv_obj_del(scr);
+    }
+    // And that it is worth it: a speed going up by one at a time.
+    lv_obj_t *o = lv_label_create(lv_scr_act());
+    lv_obj_set_style_text_font(o, &lv_font_montserrat_48, 0);
+    lv_obj_set_width(o, 160);
+    for (int way = 0; way < 2; way++) {
+        lv_label_set_text(o, "100");
+        _lv_disp_refr_timer(nullptr);
+        const uint32_t n = host::drawn;
+        for (int v = 101; v < 200; v++) {
+            char t[8];
+            snprintf(t, sizeof t, "%d", v);
+            if (way) fastDrawText(o, t); else lv_label_set_text(o, t);
+            _lv_disp_refr_timer(nullptr);
+        }
+        (way ? drawn : whole) = host::drawn - n;
+    }
+    (void)disp;
+    printf("    a speed from 100 to 199: %u pixels drawn, %u with the whole figure\n", (unsigned)drawn, (unsigned)whole);
+    CHECK(drawn * 4 < whole, "a changed digit still has %u of %u pixels drawn", (unsigned)drawn, (unsigned)whole);
+}
+
+/* What says "this value moves nothing on the display" - an arc's end, a bar's, a
+ * needle - against what LVGL then draws. */
+SCENARIO(gauge_steps) {
+    host::lvglInit();
+    lv_obj_t *scr = lv_scr_act();
+    int still = 0, moved = 0;
+    for (uint32_t seed = 1; seed <= 60; seed++) {
+        s_seed = seed;
+        lv_obj_t *arc = lv_arc_create(scr);
+        const int a0 = rnd(0, 360);
+        lv_arc_set_bg_angles(arc, (uint16_t)a0, (uint16_t)((a0 + rnd(60, 350)) % 361));
+        lv_arc_set_range(arc, 0, 1000);
+        lv_arc_set_value(arc, 0);
+        lv_obj_t *bar = lv_bar_create(scr);
+        lv_obj_remove_style(bar, nullptr, LV_PART_MAIN | LV_STATE_ANY);
+        lv_obj_set_style_bg_color(bar, lv_color_white(), LV_PART_INDICATOR);
+        lv_obj_set_style_bg_opa(bar, 255, LV_PART_INDICATOR);
+        if (rnd(0, 1)) lv_obj_set_size(bar, (lv_coord_t)rnd(20, LCD_WIDTH), 7);
+        else           lv_obj_set_size(bar, 7, (lv_coord_t)rnd(20, LCD_HEIGHT));
+        lv_bar_set_range(bar, 0, 1000);
+        CHECK(fastDrawBarMoves(bar, 0), "a bar not laid out yet has no pixels to tell by");
+        lv_bar_set_value(bar, 0, LV_ANIM_OFF);
+        lv_obj_t *m = lv_meter_create(scr);
+        lv_meter_scale_t *sc = lv_meter_add_scale(m);
+        lv_meter_set_scale_range(m, sc, -rnd(0, 500), rnd(100, 9000), (uint32_t)rnd(90, 360), (uint32_t)rnd(0, 359));
+        lv_meter_indicator_t *nd = lv_meter_add_needle_line(m, sc, 4, lv_color_white(), -10);
+        lv_meter_set_indicator_value(m, nd, 0);
+        _lv_disp_refr_timer(nullptr);
+        for (int k = 0; k < 60; k++) {
+            const int16_t end = ((lv_arc_t *)arc)->indic_angle_end;
+            const int v = k % 2 ? rnd(0, 1000) : std::max(0, std::min(1000, (int)lv_arc_get_value(arc) + rnd(-3, 3)));
+            const bool a = fastDrawArcMoves(arc, v);
+            lv_arc_set_value(arc, (int16_t)v);
+            CHECK(a == (((lv_arc_t *)arc)->indic_angle_end != end), "arc to %d: said it %s", v, a ? "moves" : "stays");
+
+            const lv_area_t was = ((lv_bar_t *)bar)->indic_area;
+            const int u = k % 2 ? rnd(0, 1000) : std::max(0, std::min(1000, (int)lv_bar_get_value(bar) + rnd(-9, 9)));
+            const bool b = fastDrawBarMoves(bar, u);
+            lv_bar_set_value(bar, u, LV_ANIM_OFF);
+            lv_obj_invalidate(bar);
+            _lv_disp_refr_timer(nullptr);
+            const lv_area_t now = ((lv_bar_t *)bar)->indic_area;
+            CHECK(b == !_lv_area_is_equal(&was, &now), "bar of %d x %d to %d: said it %s", lv_obj_get_width(bar),
+                  lv_obj_get_height(bar), u, b ? "moves" : "stays");
+
+            const int w = std::max((int)sc->min, std::min((int)sc->max, (int)nd->end_value + rnd(-40, 40)));
+            const bool n = fastDrawNeedleDeg(nd, w) != fastDrawNeedleDeg(nd, nd->end_value);
+            std::vector<uint16_t> pic(host::frame(), host::frame() + LCD_WIDTH * LCD_HEIGHT);
+            lv_meter_set_indicator_value(m, nd, w);
+            _lv_disp_refr_timer(nullptr);
+            const int by = n ? 0 : host::compare(pic.data(), host::frame()).worst;
+            CHECK(by <= A_SHADE, "needle to %d: said it stays, and it moved (by %d)", w, by);
+            (n ? moved : still)++;
+        }
+        lv_obj_del(arc);
+        lv_obj_del(bar);
+        lv_obj_del(m);
+    }
+    CHECK(still > 300 && moved > 300, "needles: %d stayed and %d moved", still, moved);
+}
+
+/* numText writes what printf would, but for "-0"; numReadsSame says so only where
+ * the text would not change. */
+SCENARIO(num_text) {
+    s_seed = 7;
+    auto noMinusZero = [](std::string t, bool plus) {
+        if (t[0] == '-' && t.find_first_not_of("-0.") == std::string::npos) t = (plus ? "+" : "") + t.substr(1);
+        return t;
+    };
+    int n = 0;
+    for (int i = 0; i < 400000; i++) {
+        const unsigned dec = (unsigned)rnd(0, 6);
+        const bool plus = !rnd(0, 3);
+        float v = (float)rnd(-1000000, 1000000) * powf(10.0f, (float)rnd(-7, 1));
+        if (!rnd(0, 9)) v = roundf(v) + 0.5f;         // the middle between two
+        if (!rnd(0, 999)) v = rnd(0, 1) ? NAN : rnd(0, 1) ? INFINITY : -INFINITY;
+        char a[64], b[64];
+        snprintf(b, sizeof b, plus ? "%+.*f" : "%.*f", (int)dec, (double)v);
+        const int len = numText(a, sizeof a, v, dec, plus);
+        const std::string want = noMinusZero(b, plus);
+        if (want == a && len == (int)want.size()) { n++; continue; }
+        CHECK(false, "%.9g with %u decimals%s: '%s' (%d), printf '%s'", v, dec, plus ? " and +" : "", a, len, want.c_str());
+        if (g_fail.size() > 5) return;
+    }
+    for (unsigned dec = 0; dec <= 3; dec++) {
+        float step = NAN, v = 3;
+        char shown[64] = "", now[64];
+        int kept = 0;
+        for (int i = 0; i < 20000; i++) {
+            v += (float)rnd(-50, 50) / 100.0f / numTen(dec);
+            numText(now, sizeof now, v, dec);
+            if (numReadsSame(v, dec, step)) {
+                kept++;
+                CHECK(!strcmp(now, shown), "%.9g still reads '%s', it said: it is '%s'", v, shown, now);
+            } else {
+                strcpy(shown, now);
+            }
+        }
+        CHECK(kept > 5000, "with %u decimals only %d of 20000 steps read the same", dec, kept);
+        CHECK(!numReadsSame(NAN, dec, step) && !numReadsSame(5, dec, step) && numReadsSame(5, dec, step),
+              "a value gone and back does not read anew");
+    }
+    char small[8];
+    NumLine(small, sizeof small) << "abc" << "defgh" << "i";
+    CHECK(!strcmp(small, "abcdefg"), "a line too long for its place: '%s'", small);
+    printf("    %d figures as printf writes them\n", n);
+}
+
+/** Everything that moves on a drive, moving. */
+static void driveOn(uint32_t ms) {
+    static const struct { uint16_t id; float mid, swing, period; } k[] = {
+        {METRIC_ID_RPM, 3400, 2500, 5.1f}, {METRIC_ID_SPEED, 70, 60, 11}, {METRIC_ID_THROTTLE, 40, 38, 3.3f},
+        {METRIC_ID_REL_PEDAL, 30, 28, 3.3f}, {METRIC_ID_STEERING_ANGLE, 0, 380, 6.3f}, {METRIC_ID_YAW_RATE, 0, 20, 4},
+        {METRIC_ID_LAT_ACCEL, 0, 0.4f, 4.7f}, {METRIC_ID_LON_ACCEL, 0, 0.3f, 3.9f}, {METRIC_ID_ROAD_PITCH, 0, 5, 9},
+        {METRIC_ID_ROAD_ROLL, 0, 6, 7}, {METRIC_ID_ROAD_GRADE, 0, 9, 9}, {METRIC_ID_ENGINE_LOAD, 50, 45, 3.6f},
+        {METRIC_ID_MAF, 40, 36, 4.2f}, {METRIC_ID_MAP, 60, 38, 4.1f}, {METRIC_ID_TIMING_ADV, 20, 22, 2.9f},
+        {METRIC_ID_TURBINE_RPM, 3300, 2500, 5.1f}, {METRIC_ID_TC_SLIP, 90, 90, 2.7f}, {METRIC_ID_CVT_RATIO, 1.6f, 1, 8},
+        {METRIC_ID_POWER_KW, 40, 45, 4.3f}, {METRIC_ID_TORQUE_NM, 90, 80, 3.1f}, {METRIC_ID_FUEL_FLOW, 9, 8, 3.7f},
+        {METRIC_ID_FUEL_ECON, 9, 6, 6.1f}, {METRIC_ID_COOLANT_TEMP, 90, 4, 21}, {METRIC_ID_BATT_VOLTAGE, 14.1f, 0.2f, 13},
+        {METRIC_ID_WHEEL_FL, 70, 60, 11}, {METRIC_ID_WHEEL_RR, 70, 60, 11}, {METRIC_ID_BOOST, -0.2f, 0.4f, 4.4f},
+        {METRIC_ID_SSM_AF_CORR, 0, 9, 2.3f}, {METRIC_ID_SSM_IVVT_R, 20, 18, 4.9f}, {METRIC_ID_SSM_IVVT_L, 20, 18, 4.8f},
+    };
+    const float t = (float)ms / 1000.0f;
+    for (const auto &x : k) car.set(x.id, x.mid + x.swing * sinf(6.2831853f * t / x.period));
+}
+/** Run @p ms, the car on its drive, and after every frame compare what is on the
+ *  display with all of it drawn anew. @return The farthest it was from it. */
+static host::Leftover runWatched(uint32_t ms, bool drive = true) {
+    host::Leftover worst;
+    for (uint32_t t = 0; t < ms; t += 5) {
+        if (drive) driveOn(millis());
+        const uint32_t n = host::drawn;
+        run(5);
+        if (host::drawn == n) continue;
+        const host::Leftover l = host::leftover();
+        if (l.worst > worst.worst) worst = l;
+    }
+    return worst;
+}
+#define CHECK_CLEAN(l, ...)                                                                   \
+    do {                                                                                      \
+        char _w[160];                                                                         \
+        snprintf(_w, sizeof _w, __VA_ARGS__);                                                 \
+        const host::Leftover _l = (l);                                                        \
+        CHECK(_l.worst <= A_SHADE, "%s: %d pixels left from before, by up to %d, in x %d-%d y %d-%d", \
+              _w, _l.px, _l.worst, _l.x1, _l.x2, _l.y1, _l.y2);                                \
+    } while (0)
+
+/* Every page of a layout, slid in, driven and then still. What is on the display
+ * is always the whole page as it would be drawn anew: LVGL is told of everything
+ * that changes and where. And with nothing changing nothing is drawn: a page that
+ * draws all the same costs the chip as much as one that moves (the car's page did,
+ * all of it, some thirty times a second). */
+static void watchLayout(const char *name, JsonDocument &d) {
+    for (JsonObject sc : d["screens"].as<JsonArray>()) {       // each page as long as it takes
+        sc.remove("show_when");
+        sc["swipe"] = true;
+    }
+    cruise();
+    boot(d);
+    JsonArray s = d["screens"].as<JsonArray>();
+    CHECK(UI._screens.size() == s.size(), "%s: %zu pages of %zu", name, UI._screens.size(), s.size());
+    for (size_t i = 0; i < UI._screens.size(); i++) {
+        const std::string type = s[i]["type"] | "arc_gauge", id = s[i]["id"] | type.c_str();
+        UI.loadScreen(i, i % 2 == 0);
+        CHECK_CLEAN(runWatched(Config.swipeAnimMs() + 100), "%s: %s sliding in", name, id.c_str());
+        CHECK_CLEAN(runWatched(1500), "%s: %s on a drive", name, id.c_str());
+        cruise();
+        car.drop(METRIC_ID_BOOST);
+        CHECK_CLEAN(runWatched(400, false), "%s: %s settling", name, id.c_str());
+        run(4000);
+        const uint32_t n = host::drawn;
+        run(2000);
+        // The diagnostics count packets, a trend takes a point a second.
+        if (type != "diag" && type != "chart")
+            CHECK(host::drawn == n, "%s: %s drew %u pixels in 2 s with nothing changing", name, id.c_str(),
+                  (unsigned)(host::drawn - n));
+    }
+}
+SCENARIO(frames_shipped) { JsonDocument d = shippedLayout(); watchLayout("shipped", d); }
+SCENARIO(frames_daily) {
+    JsonDocument d;
+    CHECK(layoutFile("daily.json", d), "layouts/daily.json does not read");
+    watchLayout("daily", d);
+}
+SCENARIO(frames_race) {
+    JsonDocument d;
+    CHECK(layoutFile("race.json", d), "layouts/race.json does not read");
+    watchLayout("race", d);
+}
+
+/* A change of page cut short by the next - a swipe on a swipe, a rule's page on a
+ * swipe's - leaves nothing of either behind, in any of the styles. */
+SCENARIO(slide_cut_short) {
+    JsonDocument d;
+    CHECK(layoutFile("daily.json", d), "layouts/daily.json does not read");
+    for (JsonObject sc : d["screens"].as<JsonArray>()) sc.remove("show_when");
+    cruise();
+    boot(d);
+    const size_t n = UI._screens.size();
+    s_seed = 3;
+    for (const char *style : {"over", "move", "fade", "none"}) {
+        Config._layout["global"]["swipe_anim"] = style;
+        for (int k = 0; k < 40; k++) {
+            auto other = [&](size_t x) { return (x + (size_t)rnd(1, (int)n - 1)) % n; };    // never the page there
+            const size_t a = other(UI._active), b = other(a), c = other(b);
+            UI.loadScreen(a, rnd(0, 1));
+            CHECK_CLEAN(runWatched((uint32_t)rnd(1, 60) * 5), "%s: page %zu coming", style, a);
+            UI.loadScreen(b, rnd(0, 1));
+            CHECK_CLEAN(runWatched((uint32_t)rnd(1, 60) * 5), "%s: page %zu over %zu", style, b, a);
+            UI.loadScreen(c, rnd(0, 1));
+            CHECK_CLEAN(runWatched(Config.swipeAnimMs() + 150), "%s: page %zu over %zu over %zu", style, c, b, a);
+            CHECK(lv_scr_act() == UI._screens[c].scr && !lv_disp_get_default()->prev_scr && !UI._shutter,
+                  "%s: page %zu is not simply the one on show", style, c);
+        }
+    }
+}
 
 /* ─────────────────────────────── main ──────────────────────────────────── */
 

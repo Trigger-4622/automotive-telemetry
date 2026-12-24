@@ -25,6 +25,15 @@ extern "C" void delay(uint32_t ms) { s_ms += ms; }
 
 void host::setMillis(uint32_t ms) { s_ms = ms; }
 
+std::function<void()> host::beforeLock;
+extern "C" void host_before_lock(void) {
+    static bool inside = false;               // what gets in takes the lock itself
+    if (inside || !host::beforeLock) return;
+    inside = true;
+    host::beforeLock();
+    inside = false;
+}
+
 extern "C" size_t strlcpy(char *dst, const char *src, size_t size) {
     const size_t n = strlen(src);
     if (size) {

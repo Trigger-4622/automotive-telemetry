@@ -7,9 +7,11 @@
 
 #include <lvgl.h>
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
+#include "FastDraw.h"
 #include "HardwareConfig.h"
 #include "MasterPacket.h"
 #include "TelemetryStore.h"
@@ -22,8 +24,11 @@ static lv_color_t          s_draw[LCD_WIDTH * 40];
 static lv_disp_draw_buf_t  s_dbuf;
 static lv_disp_drv_t       s_drv;
 
+uint32_t host::drawn = 0;
+
 static void flushCb(lv_disp_drv_t *d, const lv_area_t *a, lv_color_t *px) {
     const int w = a->x2 - a->x1 + 1;
+    host::drawn += (uint32_t)w * (uint32_t)(a->y2 - a->y1 + 1);
     for (int y = a->y1; y <= a->y2; y++)
         memcpy(&s_fb[y * LCD_WIDTH + a->x1], px + (y - a->y1) * w, w * sizeof(lv_color_t));
     lv_disp_flush_ready(d);
@@ -43,6 +48,7 @@ void host::lvglInit() {
     s_drv.ver_res  = LCD_HEIGHT;
     s_drv.flush_cb = flushCb;
     s_drv.draw_buf = &s_dbuf;
+    fastDrawInstall(&s_drv);
     lv_disp_drv_register(&s_drv);
     // The theme the UI will apply, so the baseline includes its styles.
     lv_theme_default_init(lv_disp_get_default(), lv_palette_main(LV_PALETTE_CYAN),
@@ -51,6 +57,46 @@ void host::lvglInit() {
     // The UI's layout guard asks how much LVGL heap is left: the device's, as
     // this harness estimates it, not this PC's own 4 MB.
     uiLvglFreeFn = deviceLvglFree;
+}
+
+const uint16_t *host::frame() { return (const uint16_t *)s_fb; }
+
+/** Outside the round board's glass nothing is ever seen. */
+static bool onGlass(int x, int y) {
+    if (LCD_WIDTH != LCD_HEIGHT) return true;
+    const float r = LCD_WIDTH / 2.0f, dx = x + 0.5f - r, dy = y + 0.5f - r;
+    return dx * dx + dy * dy < (r - 1) * (r - 1);
+}
+
+host::Leftover host::compare(const uint16_t *a, const uint16_t *b) {
+    Leftover l;
+    for (int y = 0; y < LCD_HEIGHT; y++)
+        for (int x = 0; x < LCD_WIDTH; x++) {
+            lv_color_t p, q;
+            p.full = a[y * LCD_WIDTH + x];
+            q.full = b[y * LCD_WIDTH + x];
+            if (p.full == q.full || !onGlass(x, y)) continue;
+            const uint32_t c = lv_color_to32(p), d = lv_color_to32(q);
+            for (int k = 0; k < 24; k += 8)
+                l.worst = std::max(l.worst, abs((int)((c >> k) & 255) - (int)((d >> k) & 255)));
+            l.px++;
+            l.x1 = std::min(l.x1, x); l.x2 = std::max(l.x2, x);
+            l.y1 = std::min(l.y1, y); l.y2 = std::max(l.y2, y);
+        }
+    return l;
+}
+
+host::Leftover host::leftover() {
+    lv_disp_t *d = lv_disp_get_default();
+    if (d->inv_p) return {};
+    static lv_color_t was[LCD_WIDTH * LCD_HEIGHT];
+    memcpy(was, s_fb, sizeof was);
+    const uint32_t n = drawn;
+    const lv_area_t all = {0, 0, LCD_WIDTH - 1, LCD_HEIGHT - 1};
+    _lv_inv_area(d, &all);
+    _lv_disp_refr_timer(nullptr);
+    drawn = n;
+    return compare((const uint16_t *)was, frame());
 }
 
 host::Mem host::lvglMem() {

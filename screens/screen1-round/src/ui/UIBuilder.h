@@ -162,6 +162,7 @@ struct GaugeBinding {
     int32_t lastArcVal    = INT32_MIN;  /**< Last arc position written.     */
     int32_t lastNeedleVal = INT32_MIN;  /**< Last needle value written.     */
     char    lastText[24]  = {0};        /**< Last readout string written.   */
+    float   readsAs       = NAN;        /**< ...as a whole number of its last digit. */
     char    lastPeakText[24] = {0};     /**< Last peak string written.      */
 };
 
@@ -690,13 +691,7 @@ private:
     uint32_t  _perfStamp   = 0;         /**< Master time of the last sample fed. */
     uint32_t  _perfLocalMs = 0;         /**< ...and millis() when it came.   */
 
-    /** @brief One metric's sample, shared by every binding this tick. */
-    struct TickSample {
-        uint16_t     id;   /**< Metric.                         */
-        bool         ok;   /**< The store had it.               */
-        MetricSample s;    /**< The sample.                     */
-    };
-    std::vector<TickSample> _tickCache;  /**< Cleared at the start of a tick. */
+    uint8_t _tickNo = 0;                 /**< This tick, for sampleOnce(); never 0 in one. */
     int8_t _tickManual = 0;              /**< manualGear() in the M gate, this tick. */
     int8_t _tickArrows = -1;             /**< shiftArrows() in the M gate, this tick. */
     bool       _watchEnabled = true;    /**< Watchdog armed.                 */
@@ -723,6 +718,10 @@ private:
      *  an end time: comparing against an end time breaks when millis()
      *  wraps (49.7 days), and a signed difference breaks after 24.8 days. */
     uint32_t   _busyMs       = 0;
+    /** What tells LVGL that the page sliding out is covered (coverOutgoing). */
+    lv_obj_t  *_shutter      = nullptr;
+    void coverOutgoing(lv_obj_t *root);
+    void uncoverOutgoing();
 
     /** @name Toast
      *  @{ */
@@ -756,6 +755,7 @@ private:
     char       _alertLastValue[40]  = {0};  /**< Change guard for the value. */
     char       _alertLastDetail[56] = {0};  /**< Change guard for the detail.*/
     bool       _alertDetailScroll = false;  /**< Its long mode now.          */
+    uint8_t    _alertOthers = 0;             /**< "+N more" as it is written. */
     /** @} */
 
     /** @name Acknowledgement
@@ -789,6 +789,7 @@ private:
     static constexpr int DIAG_ROWS = 6;
     lv_obj_t *_diagVals[DIAG_ROWS]     = {};  /**< Value labels.             */
     char      _diagLast[DIAG_ROWS][24] = {};  /**< Change guards.            */
+    int8_t    _diagUp = -1;                   /**< ...and the link row's colour. */
     /** @} */
 };
 

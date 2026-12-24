@@ -8,8 +8,10 @@
 #include "ButtonManager.h"
 #include "ConfigManager.h"
 #include "DisplayManager.h"
+#include "FastDraw.h"
 #include "HardwareConfig.h"
 #include "MasterPacket.h"
+#include "NumText.h"
 #include "Palette.h"
 #include "PsramSupport.h"
 #include "RaceFonts.h"
@@ -74,8 +76,8 @@ static const lv_font_t *fontForSize(int px, bool numericOnly = false) {
 }
 
 static void formatValue(char *out, size_t n, float v, uint8_t decimals) {
-    if (isnan(v) || !isfinite(v)) { strlcpy(out, "--", n); return; }
-    snprintf(out, n, "%.*f", decimals, v);
+    if (!isfinite(v)) { strlcpy(out, "--", n); return; }
+    numText(out, n, v, decimals);
 }
 
 static float intUnitFor(float minV, float maxV, float limit) {
@@ -98,6 +100,21 @@ static lv_obj_t *makeLabel(lv_obj_t *parent, const char *txt,
     lv_obj_set_style_text_color(l, color, 0);
     lv_obj_align(l, align, x, y);
     return l;
+}
+
+/**
+ * @brief A plain box: no style of the theme's, which every property of it LVGL
+ *        looked up went through (a page's root is asked some thirty of them for
+ *        each area drawn), no scrolling, no clicks. Opaque, square, borderless
+ *        until told otherwise.
+ */
+static lv_obj_t *makeBox(lv_obj_t *parent, int w, int h) {
+    lv_obj_t *o = lv_obj_create(parent);
+    lv_obj_remove_style_all(o);
+    lv_obj_set_size(o, w, h);
+    lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
+    lv_obj_clear_flag(o, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    return o;
 }
 
 /**
@@ -137,7 +154,7 @@ static void meterTickLabelCb(lv_event_t *e) {
     auto *dsc = lv_event_get_draw_part_dsc(e);
     if (dsc->class_p != &lv_meter_class || dsc->type != LV_METER_DRAW_PART_TICK)
         return;
-    if (!dsc->text) return;
+    if (!dsc->text || !dsc->text[0]) return;       // (left out: fastDrawMeter)
     const auto *b = static_cast<const GaugeBinding *>(lv_event_get_user_data(e));
     const float div = b->unit * (b->tickLabelDiv > 1.0f ? b->tickLabelDiv : 1.0f);
     if (div <= 1.0f) return;
@@ -171,6 +188,22 @@ static void setLamp(lv_obj_t *img, uint32_t &cache, uint32_t rgb) {
         lv_obj_set_style_img_recolor(img, lv_color_hex(rgb), 0);
     }
     cache = rgb;
+}
+
+/** @brief Hide or show an object - only when it is not so already: LVGL draws
+ *         an object told to show whatever it was. */
+static void setHidden(lv_obj_t *o, bool hidden) {
+    if (lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN) == hidden) return;
+    if (hidden) lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+    else        lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN);
+}
+
+/** @brief Write a label only where its text changed (@p cache holds the last). */
+static void setLabelText(lv_obj_t *label, char *cache, size_t cacheLen,
+                         const char *txt) {
+    if (!label || strncmp(cache, txt, cacheLen) == 0) return;
+    strlcpy(cache, txt, cacheLen);
+    fastDrawText(label, txt);
 }
 
 static bool partOff(JsonVariant v) { return v.is<bool>() && !v.as<bool>(); }
@@ -291,26 +324,42 @@ static void addHeaderStyled(lv_obj_t *root, lv_style_t *stHdr, const char *title
 
 /* ───────────── Custom-drawn Motorsport Shift Bar & RPM Strip ────────────── */
 
+/** A segment of a shift bar that is not lit. */
+static constexpr uint32_t SHIFT_DARK = 0xFFFFFFFFu;
+
+/** @brief Segment @p i's colour, or SHIFT_DARK. */
+static uint32_t shiftLight(const ShiftBarState &st, int i) {
+    const ThemeDef &th = Themes.active();
+    if (st.over) return st.flash ? th.shiftHi : SHIFT_DARK;
+    const int n = st.segments;
+    if (st.style == 2) {
+        // GT3 / F1 mirror mode: outer edges light first, meeting in the middle!
+        const int edge = i < n - 1 - i ? i : (n - 1 - i);
+        if (edge >= st.lit) return SHIFT_DARK;
+        const float band = (float)edge / fmaxf((float)((n + 1) / 2 - 1), 1.0f);
+        return band < 0.5f ? th.shiftLo : (band < 0.8f ? th.shiftMid : th.shiftHi);
+    }
+    if (i >= st.lit) return SHIFT_DARK;
+    const float band = (float)i / fmaxf((float)(n - 1), 1.0f);
+    return band < 0.48f ? th.shiftLo : (band < 0.80f ? th.shiftMid : th.shiftHi);
+}
+
+/** @brief Where segments @p from to @p to lie. */
+static lv_area_t shiftSegments(const ShiftBarState &st, int from, int to) {
+    const lv_area_t &box = st.obj->coords;
+    const int n = st.segments, gap = st.style == 1 ? 2 : 4;
+    const int totalW = lv_area_get_width(&box), segW = (totalW - (n - 1) * gap) / n;
+    const int x0 = box.x1 + (totalW - (n * segW + (n - 1) * gap)) / 2;
+    return {(lv_coord_t)(x0 + from * (segW + gap)), box.y1,
+            (lv_coord_t)(x0 + to * (segW + gap) + segW - 1), box.y2};
+}
+
 static void shiftBarDrawCb(lv_event_t *e) {
-    lv_obj_t *obj = lv_event_get_target(e);
     lv_draw_ctx_t *ctx = lv_event_get_draw_ctx(e);
     const auto *st = static_cast<const ShiftBarState *>(lv_event_get_user_data(e));
-    if (!st) return;
-
-    lv_area_t box;
-    lv_obj_get_coords(obj, &box);
-    const int totalW = box.x2 - box.x1 + 1;
-    const int n      = st->segments >= 5 ? st->segments : 15;
-    const int gap    = st->style == 1 ? 2 : 4;
-    const int segW   = (totalW - (n - 1) * gap) / n;
-    const int usedW  = n * segW + (n - 1) * gap;
-    const int x0     = box.x1 + (totalW - usedW) / 2;
+    if (!st || !st->obj) return;
 
     const ThemeDef &th = Themes.active();
-    const float span   = fmaxf(st->shiftRpm - st->startRpm, 1.0f);
-    const float frac   = constrain((st->curVal - st->startRpm) / span, 0.0f, 1.0f);
-    const bool  over   = st->curVal >= st->shiftRpm && st->flashHz > 0;
-
     lv_draw_rect_dsc_t d;
     lv_draw_rect_dsc_init(&d);
     d.radius       = st->style == 1 ? 1 : 3;
@@ -318,55 +367,39 @@ static void shiftBarDrawCb(lv_event_t *e) {
     d.border_width = 1;
     d.border_opa   = LV_OPA_60;
 
-    const int half = (n + 1) / 2;
-    const int litN = (int)lroundf(frac * n);
-    const int litHalf = (int)lroundf(frac * half);
-
-    for (int i = 0; i < n; i++) {
-        bool lit = false;
-        uint32_t col = th.shiftLo;
-        if (st->style == 2) {
-            // GT3 / F1 mirror mode: outer edges light first, meeting in the middle!
-            const int distEdge = i < n - 1 - i ? i : (n - 1 - i);
-            lit = distEdge < litHalf;
-            const float band = (float)distEdge / fmaxf((float)(half - 1), 1.0f);
-            col = band < 0.5f ? th.shiftLo : (band < 0.8f ? th.shiftMid : th.shiftHi);
-        } else {
-            lit = i < litN;
-            const float band = (float)i / fmaxf((float)(n - 1), 1.0f);
-            col = band < 0.48f ? th.shiftLo : (band < 0.80f ? th.shiftMid : th.shiftHi);
-        }
-
-        if (over) {
-            lit = st->flashOn;
-            col = th.shiftHi;
-        }
-
-        d.bg_color     = lv_color_hex(lit ? col : th.shiftOff);
-        d.border_color = lv_color_hex(lit ? col : th.borderSoft);
-        lv_area_t a = {
-            (lv_coord_t)(x0 + i * (segW + gap)),
-            box.y1,
-            (lv_coord_t)(x0 + i * (segW + gap) + segW - 1),
-            box.y2
-        };
+    for (int i = 0; i < st->segments; i++) {
+        const lv_area_t a = shiftSegments(*st, i, i);
+        if (!_lv_area_is_on(&a, ctx->clip_area)) continue;
+        const uint32_t col = shiftLight(*st, i);
+        d.bg_color     = lv_color_hex(col != SHIFT_DARK ? col : th.shiftOff);
+        d.border_color = lv_color_hex(col != SHIFT_DARK ? col : th.borderSoft);
         lv_draw_rect(ctx, &d, &a);
     }
+}
+
+/** The rev strip's bar: its height, and how far from the object's ends. */
+static constexpr int STRIP_BAR_H = 7, STRIP_BAR_IN = 4;
+
+/** @brief How much of the bar @p v fills, in pixels, from inside its border. */
+static int stripFill(const RpmStripState &st, float v) {
+    const int room = lv_area_get_width(&st.obj->coords) - 2 * STRIP_BAR_IN - 2;
+    const float span = fmaxf(st.maxV - st.minV, 1.0f);
+    return room > 0 ? (int)lroundf(constrain((v - st.minV) / span, 0.0f, 1.0f) * room) : -1;
 }
 
 static void rpmStripDrawCb(lv_event_t *e) {
     lv_obj_t *obj = lv_event_get_target(e);
     lv_draw_ctx_t *ctx = lv_event_get_draw_ctx(e);
     const auto *st = static_cast<const RpmStripState *>(lv_event_get_user_data(e));
-    if (!st) return;
+    if (!st || !st->obj) return;
 
     lv_area_t box;
     lv_obj_get_coords(obj, &box);
     const ThemeDef &th = Themes.active();
-    const int barX1 = box.x1 + 4;
-    const int barX2 = box.x2 - 4;
+    const int barX1 = box.x1 + STRIP_BAR_IN;
+    const int barX2 = box.x2 - STRIP_BAR_IN;
     const int barW  = barX2 - barX1 + 1;
-    const int barH  = 7;
+    const int barH  = STRIP_BAR_H;
 
     // 1. Track background
     lv_draw_rect_dsc_t tr;
@@ -396,12 +429,11 @@ static void rpmStripDrawCb(lv_event_t *e) {
     }
 
     // 3. Live RPM fill bar
-    const float valF = constrain((st->curVal - st->minV) / span, 0.0f, 1.0f);
-    const int   fillW = (int)lroundf(valF * (barW - 2));
+    const int fillW = stripFill(*st, st->shown);
     if (fillW > 0) {
         lv_draw_rect_dsc_t fl;
         lv_draw_rect_dsc_init(&fl);
-        const bool inRed = st->curVal >= st->redline;
+        const bool inRed = st->shown >= st->redline;
         const uint32_t baseCol = st->hasCustomRgb ? st->customRgb : th.accent;
         fl.bg_color = lv_color_hex(inRed ? th.crit : baseCol);
         fl.bg_opa   = LV_OPA_COVER;
@@ -409,6 +441,7 @@ static void rpmStripDrawCb(lv_event_t *e) {
                          (lv_coord_t)(barX1 + fillW), (lv_coord_t)(box.y1 + barH - 2) };
         lv_draw_rect(ctx, &fl, &fa);
     }
+    if (ctx->clip_area->y2 <= box.y1 + barH) return;       // the fill moved: nothing under the bar
 
     // 4. Precision ruler ticks + numerals under the bar
     const float div   = st->tickDiv > 0.0f ? st->tickDiv : 1000.0f;
@@ -485,6 +518,7 @@ static void makeFace(lv_obj_t *parent, int cx, int cy, bool carbonTexture) {
 static lv_obj_t *makeDial(lv_obj_t *parent, int cx, int cy, bool face) {
     if (face) makeFace(parent, cx, cy, face);
     lv_obj_t *m = lv_meter_create(parent);
+    fastDrawMeter(m);
     lv_obj_set_size(m, ds::METER_D, ds::METER_D);
     lv_obj_set_pos(m, cx - ds::METER_D / 2, cy - ds::METER_D / 2);
     lv_obj_set_style_bg_opa(m, LV_OPA_TRANSP, 0);
@@ -571,7 +605,6 @@ void UIBuilder::begin() {
 
     _lamps.configure(Config.layout()["warnings"].as<JsonVariantConst>(),
                      Config.alertAckMs());
-    _tickCache.reserve(64);
 
     JsonArray screens = Config.layout()["screens"].as<JsonArray>();
     const size_t nScr = max((size_t)screens.size(), (size_t)1);
@@ -606,6 +639,8 @@ void UIBuilder::begin() {
     parseWatchdog();
     buildTelltaleStrip();
     buildAlertCard();
+    for (auto &sd : _screens) fastDrawStill(sd.scr);
+    fastDrawStill(lv_layer_top());
     _gaugeAlarms = Config.gaugeAlarmColors();
     applyNight(false);
     if (!_screens[0].inSwipe) _active = swipeStep(0, 1);
@@ -675,31 +710,12 @@ void UIBuilder::buildScreen(JsonObject cfg) {
     }
 }
 
-static constexpr int DIAL_D = (LCD_HEIGHT < LCD_WIDTH ? LCD_HEIGHT : LCD_WIDTH);
-
 static constexpr uint32_t kSeriesColors[4] = {
     UI_ACCENT,
     UI_ZONE,
     UI_OK,
     UI_ACCENT_ALT
 };
-
-void UIBuilder::addDialFace(lv_obj_t *root) {
-    auto ring = [&](int size, int width, uint32_t color, lv_opa_t opa) {
-        lv_obj_t *r = lv_obj_create(root);
-        lv_obj_set_size(r, size, size);
-        lv_obj_center(r);
-        lv_obj_set_style_radius(r, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_opa(r, LV_OPA_TRANSP, 0);
-        lv_obj_set_style_border_width(r, width, 0);
-        lv_obj_set_style_border_color(r, lv_color_hex(color), 0);
-        lv_obj_set_style_border_opa(r, opa, 0);
-        lv_obj_clear_flag(r, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-        return r;
-    };
-    ring(DIAL_D - 4,  2, uiLine(), LV_OPA_COVER);
-    ring(DIAL_D - 44, 1, uiLineSoft(), LV_OPA_70);
-}
 
 static void pageDotsDrawCb(lv_event_t *e) {
     lv_obj_t *obj = lv_event_get_target(e);
@@ -747,14 +763,8 @@ void UIBuilder::addPageDots() {
 }
 
 lv_obj_t *UIBuilder::makeRoot(ScreenDef &sd, JsonObject cfg) {
-    lv_obj_t *root = lv_obj_create(sd.scr);
-    lv_obj_set_size(root, LCD_WIDTH, LCD_HEIGHT);
+    lv_obj_t *root = makeBox(sd.scr, LCD_WIDTH, LCD_HEIGHT);
     lv_obj_center(root);
-    lv_obj_set_style_radius(root, 0, 0);
-    lv_obj_set_style_clip_corner(root, false, 0);
-    lv_obj_set_style_border_width(root, 0, 0);
-    lv_obj_set_style_pad_all(root, 0, 0);
-    lv_obj_clear_flag(root, LV_OBJ_FLAG_SCROLLABLE);
     sd.root = root;
     applyBackground(sd, root, cfg);
     return root;
@@ -2448,11 +2458,12 @@ void UIBuilder::tick() {
     if (_busyMs) {
         if (millis() - _busySinceMs < _busyMs) return;
         _busyMs = 0;
+        uncoverOutgoing();
     }
 
     const float lerp = Config.lerpSpeed();
     const uint32_t now = millis();
-    _tickCache.clear();
+    if (!++_tickNo) _tickNo = 1;               // 0 is "no tick"
     const bool reverse = reverseEngaged();
     const int  lever   = gearLever();
     _tickManual = lever == 'M' && !reverse ? (int8_t)manualGear() : 0;
@@ -2486,7 +2497,7 @@ void UIBuilder::tick() {
                 if (s.raw > b.maxSeen) b.maxSeen = s.raw;
             }
 
-            evalAlarm(b, ok ? s.raw : 0, ok ? s.flags : 0, usable);
+            evalAlarm(b, s.raw, s.flags, usable);           // (all zero where !ok)
             if (usable) b.lastValue = shown;
 
             if (b.chart && b.series && usable &&
@@ -2512,12 +2523,9 @@ void UIBuilder::tick() {
                         // neutral idle control, never a step.
                         snprintf(subTxt, sizeof(subTxt), "%d", cvtSubGear);
                     }
-                    if (strncmp(b.lastSubText, subTxt, sizeof(b.lastSubText)) != 0) {
-                        strlcpy(b.lastSubText, subTxt, sizeof(b.lastSubText));
-                        lv_label_set_text(b.subBadge, subTxt);
-                    }
+                    setLabelText(b.subBadge, b.lastSubText, sizeof(b.lastSubText), subTxt);
                 }
-                renderBinding(b, shown, usable, ok ? s.peak : 0);
+                renderBinding(b, shown, usable, s.peak);
             }
         }
     }
@@ -2533,11 +2541,7 @@ void UIBuilder::tick() {
     updateTelltaleStrip();
     manageAlert();
 
-    lv_obj_t *icon = _screens[_active].linkIcon;
-    if (icon) {
-        if (Telemetry.linkUp()) lv_obj_add_flag(icon, LV_OBJ_FLAG_HIDDEN);
-        else                    lv_obj_clear_flag(icon, LV_OBJ_FLAG_HIDDEN);
-    }
+    if (lv_obj_t *icon = _screens[_active].linkIcon) setHidden(icon, Telemetry.linkUp());
 
     if (!_configActive && !_calActive) {
         const int to = _auto.tick(_active, now, [this](const ScreenCond &c) { return condHolds(c); });
@@ -2546,13 +2550,7 @@ void UIBuilder::tick() {
 }
 
 bool UIBuilder::sampleOnce(uint16_t id, float lerp, MetricSample &s) {
-    for (const TickSample &c : _tickCache)
-        if (c.id == id) { s = c.s; return c.ok; }
-    TickSample c{id, false, {}};
-    c.ok = Telemetry.sample(id, lerp, c.s);
-    _tickCache.push_back(c);
-    s = c.s;
-    return c.ok;
+    return Telemetry.sample(id, lerp, s, _tickNo);
 }
 
 bool UIBuilder::reverseEngaged() {
@@ -2602,17 +2600,11 @@ void UIBuilder::formatBinding(const GaugeBinding &b, float v, char *out,
     formatValue(out, n, v, b.decimals);
 }
 
-static void setLabelText(lv_obj_t *label, char *cache, size_t cacheLen,
-                         const char *txt) {
-    if (!label || strncmp(cache, txt, cacheLen) == 0) return;
-    strlcpy(cache, txt, cacheLen);
-    lv_label_set_text(label, txt);
-}
-
 void UIBuilder::renderBinding(GaugeBinding &b, float value, bool usable,
                               float peak) {
     char buf[28];
     if (!usable) {
+        b.readsAs = NAN;
         setLabelText(b.valueLabel, b.lastText, sizeof(b.lastText), "--");
         setGaugeValue(b, b.minV);
         return;
@@ -2626,11 +2618,12 @@ void UIBuilder::renderBinding(GaugeBinding &b, float value, bool usable,
     const float dispVal = (b.fmt == ValueFmt::Gear) ? chosenRaw : b.xf.apply(chosenRaw);
 
     setGaugeValue(b, dispVal);
-    if (b.valueLabel) {
+    // Written only when its last digit moves: most of a glide's ticks do not.
+    if (b.valueLabel && (b.fmt == ValueFmt::Gear || !numReadsSame(dispVal, b.decimals, b.readsAs))) {
         formatBinding(b, dispVal, buf, sizeof(buf));
         if ((b.kind == WidgetKind::TextRow || b.inlineUnits) && b.units.length()) {
             char withUnits[36];
-            snprintf(withUnits, sizeof(withUnits), "%s %s", buf, b.units.c_str());
+            NumLine(withUnits, sizeof withUnits) << buf << " " << b.units.c_str();
             setLabelText(b.valueLabel, b.lastText, sizeof(b.lastText), withUnits);
         } else {
             setLabelText(b.valueLabel, b.lastText, sizeof(b.lastText), buf);
@@ -2639,7 +2632,7 @@ void UIBuilder::renderBinding(GaugeBinding &b, float value, bool usable,
     if (b.peakLabel && _peaksShown && peak > -INFINITY) {
         char peakTxt[36];
         formatValue(buf, sizeof(buf), b.xf.apply(peak), b.decimals);
-        snprintf(peakTxt, sizeof(peakTxt), LV_SYMBOL_UP " %s", buf);
+        NumLine(peakTxt, sizeof peakTxt) << LV_SYMBOL_UP " " << buf;
         setLabelText(b.peakLabel, b.lastPeakText, sizeof(b.lastPeakText), peakTxt);
     }
 }
@@ -2651,14 +2644,17 @@ void UIBuilder::setGaugeValue(GaugeBinding &b, float v) {
             (int32_t)lroundf((v - b.minV) / (b.maxV - b.minV) * 1000.0f);
         if (pos != b.lastArcVal) {
             b.lastArcVal = pos;
-            lv_arc_set_value(b.arc, pos);
+            if (fastDrawArcMoves(b.arc, pos)) lv_arc_set_value(b.arc, pos);
         }
     }
     if (b.needle) {
+        // The needle stands on whole degrees (30 rpm each on an 8000 rpm dial):
+        // set again between two of them, the same picture was drawn anew.
         const int32_t iv = inUnits(v, b.unit);
         if (iv != b.lastNeedleVal) {
             b.lastNeedleVal = iv;
-            lv_meter_set_indicator_value(b.meter, b.needle, iv);
+            if (fastDrawNeedleDeg(b.needle, iv) != fastDrawNeedleDeg(b.needle, b.needle->end_value))
+                lv_meter_set_indicator_value(b.meter, b.needle, iv);
         }
     }
     if (b.bar) {
@@ -2666,7 +2662,7 @@ void UIBuilder::setGaugeValue(GaugeBinding &b, float v) {
             (int32_t)lroundf((v - b.minV) / (b.maxV - b.minV) * 1000.0f);
         if (pos != b.lastBarVal) {
             b.lastBarVal = pos;
-            lv_bar_set_value(b.bar, pos, LV_ANIM_OFF);
+            if (fastDrawBarMoves(b.bar, pos)) lv_bar_set_value(b.bar, pos, LV_ANIM_OFF);
         }
     }
 }
@@ -3026,8 +3022,11 @@ void UIBuilder::showAlert(const AlertView &v, uint8_t othersActive) {
         }
     }
 
-    if (othersActive) lv_label_set_text_fmt(_alertMore, "+%u more", othersActive);
-    else              lv_label_set_text(_alertMore, "");
+    if (othersActive != _alertOthers) {        // a text set is a label drawn
+        _alertOthers = othersActive;
+        if (othersActive) lv_label_set_text_fmt(_alertMore, "+%u more", othersActive);
+        else              lv_label_set_text(_alertMore, "");
+    }
 }
 
 void UIBuilder::evalWatchdog() {
@@ -3258,20 +3257,49 @@ void UIBuilder::updateTelltaleStrip() {
 
 /* ═══════════════════ dash & race_dash / canvas runtime ═══════════════════ */
 
+/** @brief Light a shift bar for @p rawVal, and have only the segments that
+ *         change drawn (neighbours together: LVGL keeps 32 areas a frame). */
 static void updateShiftState(ShiftBarState &sb, float rawVal, uint32_t now) {
-    sb.curVal = rawVal;
     const float span = fmaxf(sb.shiftRpm - sb.startRpm, 1.0f);
-    const int16_t lit = (int16_t)lroundf(constrain((rawVal - sb.startRpm) / span, 0.0f, 1.0f) * sb.segments);
+    const float frac = constrain((rawVal - sb.startRpm) / span, 0.0f, 1.0f);
+    const int   of   = sb.style == 2 ? (sb.segments + 1) / 2 : sb.segments;
+    const int16_t lit = (int16_t)lroundf(frac * of);
     const bool over   = (rawVal >= sb.shiftRpm) && (sb.flashHz > 0);
     const uint32_t halfPeriod = sb.flashHz ? max(25u, 500u / sb.flashHz) : 100u;
     const bool fl     = over ? (((now / halfPeriod) & 1u) == 0u) : true;
-    sb.flashOn = fl;
-    if (sb.obj && (lit != sb.lastLit || over != sb.lastOver || fl != sb.lastFlash)) {
-        sb.lastLit   = lit;
-        sb.lastOver  = over;
-        sb.lastFlash = fl;
-        lv_obj_invalidate(sb.obj);
+    if (!sb.obj || (lit == sb.lit && over == sb.over && fl == sb.flash)) return;
+
+    const ShiftBarState was = sb;
+    sb.lit   = lit;
+    sb.over  = over;
+    sb.flash = fl;
+    for (int i = 0, from = -1; i <= sb.segments; i++) {
+        const bool changed = i < sb.segments && shiftLight(was, i) != shiftLight(sb, i);
+        if (changed && from < 0) from = i;
+        if (!changed && from >= 0) {
+            const lv_area_t a = shiftSegments(sb, from, i - 1);
+            lv_obj_invalidate_area(sb.obj, &a);
+            from = -1;
+        }
     }
+}
+
+/** @brief Fill the rev strip to @p v, and have only the stretch between the
+ *         old end and the new one drawn - all of the bar where its colour
+ *         changes. What is drawn is what was asked to be: the value used to
+ *         move on without it, and a part drawn for another reason showed the
+ *         newer one, a sliver of it. */
+static void setStrip(RpmStripState &st, float v) {
+    const int was = stripFill(st, st.shown), now = stripFill(st, v);
+    const bool recolour = (v >= st.redline) != (st.shown >= st.redline);
+    if (now == was && !recolour && now >= 0) return;       // (-1: not laid out yet)
+    st.shown = v;
+    const lv_area_t &box = st.obj->coords;
+    const lv_area_t a = {(lv_coord_t)(box.x1 + STRIP_BAR_IN + 1 + (recolour ? 0 : min(was, now))),
+                         (lv_coord_t)(box.y1 + 1),
+                         (lv_coord_t)(box.x1 + STRIP_BAR_IN + max(was, now)),
+                         (lv_coord_t)(box.y1 + STRIP_BAR_H - 2)};
+    lv_obj_invalidate_area(st.obj, &a);
 }
 
 void UIBuilder::updateRace(RaceView &rv, float lerp, uint32_t now) {
@@ -3284,7 +3312,7 @@ void UIBuilder::updateRace(RaceView &rv, float lerp, uint32_t now) {
 
         if (rv.gearVal) {
             const bool over = (v >= rv.shift.shiftRpm) && (rv.shift.flashHz > 0);
-            const uint32_t want = (over && rv.shift.flashOn) ? Themes.active().shiftHi : 0;
+            const uint32_t want = (over && rv.shift.flash) ? Themes.active().shiftHi : 0;
             if (want != rv.gearFlashRgb) {
                 rv.gearFlashRgb = want;
                 if (want) {
@@ -3311,13 +3339,7 @@ void UIBuilder::updateRace(RaceView &rv, float lerp, uint32_t now) {
         float v = rv.strip.minV;
         if (sampleOnce(rv.strip.metricId, lerp, s) && (s.flags & METRIC_FLAG_VALID) && !s.stale)
             v = s.value;
-        rv.strip.curVal = v;
-        const float span = fmaxf(rv.strip.maxV - rv.strip.minV, 1.0f);
-        const int16_t px = (int16_t)lroundf(constrain((v - rv.strip.minV) / span, 0.0f, 1.0f) * 240.0f);
-        if (px != rv.strip.lastFillPx) {
-            rv.strip.lastFillPx = px;
-            lv_obj_invalidate(rv.strip.obj);
-        }
+        setStrip(rv.strip, v);
     }
 
     uint32_t rgb;
@@ -3435,8 +3457,11 @@ void UIBuilder::updateDiag() {
     char buf[28];
 
     setLabelText(_diagVals[0], _diagLast[0], sizeof(_diagLast[0]), up ? "UP" : "DOWN");
-    lv_obj_set_style_text_color(_diagVals[0],
-        lv_color_hex(up ? uiOk() : uiCrit()), 0);
+    const uint32_t rgb = up ? uiOk() : uiCrit();
+    if (rgb != _diagUpRgb) {                       // a colour set is a label drawn
+        _diagUpRgb = rgb;
+        lv_obj_set_style_text_color(_diagVals[0], lv_color_hex(rgb), 0);
+    }
 
     snprintf(buf, sizeof(buf), "%d pkt/s", (int)st.packetsPerSecond);
     setLabelText(_diagVals[1], _diagLast[1], sizeof(_diagLast[1]), buf);
@@ -3472,7 +3497,52 @@ void UIBuilder::updateDiag() {
 
 /* ---- navigation / gestures / touch -------------------------------------- */
 
+/** The path the slide's easing takes, on even pixels only: see coverOutgoing. */
+static lv_anim_path_cb_t s_slidePath = lv_anim_path_ease_out;
+static int32_t evenPath(const lv_anim_t *a) { return s_slidePath(a) & ~1; }
+
+/**
+ * @brief While a page slides over another, LVGL draws both wherever either
+ *        moves - and the one underneath is hidden there: all that changes from
+ *        a frame to the next lies under the incoming page. An empty box on top
+ *        of the outgoing one says so when LVGL asks what covers an area, and
+ *        it starts drawing that page there: with nothing. (Even pixels: the
+ *        areas are widened to them, and one column of the outgoing page beside
+ *        the edge would have all of it drawn.)
+ */
+void UIBuilder::coverOutgoing(lv_obj_t *root) {
+    // Making it is no reason to draw the page once more (but what else on the
+    // page waits to be laid out is).
+    lv_disp_t *d = lv_disp_get_default();
+    lv_obj_update_layout(root);
+    lv_disp_enable_invalidation(d, false);
+    _shutter = makeBox(root, LCD_WIDTH, LCD_HEIGHT);
+    lv_obj_set_style_bg_opa(_shutter, LV_OPA_TRANSP, 0);
+    lv_obj_add_event_cb(_shutter, [](lv_event_t *e) {
+        lv_cover_check_info_t *info = (lv_cover_check_info_t *)lv_event_get_param(e);
+        const lv_disp_t *dp = lv_disp_get_default();
+        // Only for the page that is going (a slide may be cut short by the
+        // next, and this page be the one on show for a frame).
+        const bool going = dp->prev_scr && dp->prev_scr != dp->act_scr &&
+                           lv_obj_get_screen(lv_event_get_target(e)) == dp->prev_scr;
+        info->res = going && _lv_area_is_in(info->area, &dp->act_scr->coords, 0) ? LV_COVER_RES_COVER
+                                                                                 : LV_COVER_RES_NOT_COVER;
+    }, LV_EVENT_COVER_CHECK, nullptr);
+    lv_obj_update_layout(root);
+    lv_disp_enable_invalidation(d, true);
+}
+
+void UIBuilder::uncoverOutgoing() {
+    if (_shutter) lv_obj_del(_shutter);
+    _shutter = nullptr;
+}
+
 void UIBuilder::loadScreen(size_t idx, bool forward) {
+    // A change of page takes hold at its animation's first step, the next
+    // frame's. Asked for the page before while it waits, LVGL takes it for one
+    // that is up already and does nothing: the other came up all the same, with
+    // nothing here writing to it. So let it begin.
+    if (lv_disp_get_default()->scr_to_load) lv_anim_refr_now();
     const uint32_t ms = Config.swipeAnimMs();
     const char *style = Config.swipeAnimStyle();
     lv_scr_load_anim_t anim;
@@ -3488,10 +3558,11 @@ void UIBuilder::loadScreen(size_t idx, bool forward) {
         const bool ok = Telemetry.sample(b.metricId, 1.0f, s);
         if (b.counts) s.asCount();
         const bool usable = ok && (s.flags & METRIC_FLAG_VALID) && !s.stale;
-        renderBinding(b, ok ? s.value : 0.0f, usable, ok ? s.peak : 0.0f);
+        renderBinding(b, s.value, usable, s.peak);
     }
 
-    lv_obj_t *outgoing = _screens[_active].scr;
+    uncoverOutgoing();                       // a slide cut short by this one
+    lv_obj_t *outgoing = _screens[_active].scr, *under = _screens[_active].root;
     _active      = idx;
     if (_screens[idx].dash >= 0)
         updateDash(_dash[_screens[idx].dash], Config.lerpSpeed(), millis());
@@ -3505,9 +3576,12 @@ void UIBuilder::loadScreen(size_t idx, bool forward) {
     lv_scr_load_anim(_screens[idx].scr, anim,
                      anim == LV_SCR_LOAD_ANIM_NONE ? 0 : ms, 0, false);
 
-    const lv_anim_path_cb_t path = easingFromName(Config.swipeEasing());
-    if (lv_anim_t *a = lv_anim_get(_screens[idx].scr, nullptr)) a->path_cb = path;
-    if (lv_anim_t *a = lv_anim_get(outgoing, nullptr))          a->path_cb = path;
+    s_slidePath = easingFromName(Config.swipeEasing());
+    const bool fades = anim == LV_SCR_LOAD_ANIM_FADE_ON;
+    if (lv_anim_t *a = lv_anim_get(_screens[idx].scr, nullptr)) a->path_cb = fades ? s_slidePath : evenPath;
+    if (lv_anim_t *a = lv_anim_get(outgoing, nullptr))          a->path_cb = fades ? s_slidePath : evenPath;
+    if (outgoing != _screens[idx].scr &&
+        (anim == LV_SCR_LOAD_ANIM_OVER_LEFT || anim == LV_SCR_LOAD_ANIM_OVER_RIGHT)) coverOutgoing(under);
 }
 
 size_t UIBuilder::swipeStep(size_t from, int dir) const {
@@ -3591,12 +3665,11 @@ void UIBuilder::onTap(int16_t x, int16_t y) {
                     lv_obj_clear_flag(b.modeLabel, LV_OBJ_FLAG_HIDDEN);
                 }
             }
-            b.lastText[0] = '\0';
+            b.readsAs = NAN;
             MetricSample s{};
             const bool ok = Telemetry.peek(b.metricId, s);
             if (b.counts) s.asCount();
-            renderBinding(b, ok ? s.value : 0, ok && (s.flags & METRIC_FLAG_VALID) && !s.stale,
-                          ok ? s.peak : 0);
+            renderBinding(b, s.value, ok && (s.flags & METRIC_FLAG_VALID) && !s.stale, s.peak);
             return;
         }
     }
@@ -3655,7 +3728,7 @@ void UIBuilder::resetPeaksWithToast() {
             b.viewMode = TileMode::Live;
             if (b.modeLabel) lv_obj_add_flag(b.modeLabel, LV_OBJ_FLAG_HIDDEN);
             b.lastPeakText[0] = '\0';
-            b.lastText[0]     = '\0';
+            b.readsAs         = NAN;
         }
     }
     showToast("PEAKS RESET");
@@ -3710,12 +3783,12 @@ void UIBuilder::sweepExecCb(void *var, int32_t v) {
             formatBinding(b, fake, buf, sizeof(buf));
             if ((b.kind == WidgetKind::TextRow || b.inlineUnits) && b.units.length()) {
                 char wu[36];
-                snprintf(wu, sizeof(wu), "%s %s", buf, b.units.c_str());
-                lv_label_set_text(b.valueLabel, wu);
+                NumLine(wu, sizeof wu) << buf << " " << b.units.c_str();
+                setLabelText(b.valueLabel, b.lastText, sizeof(b.lastText), wu);
             } else {
-                lv_label_set_text(b.valueLabel, buf);
+                setLabelText(b.valueLabel, b.lastText, sizeof(b.lastText), buf);
             }
-            b.lastText[0] = '\0';
+            b.readsAs = NAN;
         }
     }
     if (sd.race >= 0) {
@@ -3725,11 +3798,8 @@ void UIBuilder::sweepExecCb(void *var, int32_t v) {
                               (rv.shift.redline - rv.shift.startRpm) * frac;
             updateShiftState(rv.shift, rpm, millis());
         }
-        if (rv.hasStrip && rv.strip.obj) {
-            rv.strip.curVal = rv.strip.minV + (rv.strip.maxV - rv.strip.minV) * frac;
-            rv.strip.lastFillPx = -1;
-            lv_obj_invalidate(rv.strip.obj);
-        }
+        if (rv.hasStrip && rv.strip.obj)
+            setStrip(rv.strip, rv.strip.minV + (rv.strip.maxV - rv.strip.minV) * frac);
     }
     if (sd.dash >= 0) {
         DashView &dv = self->_dash[sd.dash];
@@ -3739,6 +3809,7 @@ void UIBuilder::sweepExecCb(void *var, int32_t v) {
             const int lit = (int)lroundf(frac * 5.0f);
             for (int k = 0; k < 5; k++) {
                 const uint32_t want = k < lit ? kLed[k] : th.shiftOff;
+                if (want == dv.ledRgb[k]) continue;
                 dv.ledRgb[k] = want;
                 lv_obj_set_style_bg_color(dv.led[k], lv_color_hex(want), 0);
             }
@@ -3815,10 +3886,6 @@ void UIBuilder::applyActiveTheme() {
     if (_diagThemeLbl) {
         lv_label_set_text(_diagThemeLbl, th.name.c_str());
         lv_obj_set_style_text_color(_diagThemeLbl, lv_color_hex(th.accent), 0);
-    }
-    for (auto &rv : _races) {
-        rv.shift.lastLit = -1;
-        rv.strip.lastFillPx = -1;
     }
     if (lv_obj_t *act = lv_scr_act()) lv_obj_invalidate(act);
 }

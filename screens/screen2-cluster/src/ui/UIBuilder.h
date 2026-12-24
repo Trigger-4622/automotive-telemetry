@@ -170,6 +170,7 @@ struct GaugeBinding {
     int32_t lastNeedleVal = INT32_MIN;
     int32_t lastBarVal    = INT32_MIN;
     char    lastText[28]  = {0};
+    float   readsAs       = NAN;  /**< ...as a whole number of its last digit. */
     char    lastPeakText[24] = {0};
     char    lastSubText[12]  = {0};
 };
@@ -184,11 +185,12 @@ struct ShiftBarState {
     float     startRpm  = 3500.0f;
     float     shiftRpm  = 6000.0f;
     float     redline   = 6500.0f;
-    float     curVal    = 0.0f;
-    bool      flashOn   = true;
-    int16_t   lastLit   = -1;
-    bool      lastOver  = false;
-    bool      lastFlash = false;
+    /** @name As it is drawn (updateShiftState)
+     *  @{ */
+    int16_t   lit       = 0;        /**< Segments lit; mirrored, from either end. */
+    bool      over      = false;    /**< Past the shift point: all flash...  */
+    bool      flash     = true;     /**< ...and are on.                      */
+    /** @} */
 };
 
 /** @brief Custom-drawn MoTeC horizontal RPM strip + scale ruler (1 LVGL obj). */
@@ -202,8 +204,7 @@ struct RpmStripState {
     String    units;
     uint32_t  customRgb    = 0;
     bool      hasCustomRgb = false;
-    float     curVal       = 0.0f;
-    int16_t   lastFillPx   = -1;
+    float     shown        = 0.0f;     /**< The value as it is drawn (setStrip). */
 };
 
 /** @brief Entrance animation spec for a custom canvas widget. */
@@ -381,7 +382,6 @@ private:
     void applyActiveTheme();
 
     void buildScreen(JsonObject cfg);
-    void addDialFace(lv_obj_t *root);
     void addPageDots();
     lv_obj_t *makeRoot(ScreenDef &sd, JsonObject cfg);
     void applyBackground(ScreenDef &sd, lv_obj_t *root, JsonObject cfg);
@@ -487,12 +487,7 @@ private:
     uint32_t  _perfStamp   = 0;
     uint32_t  _perfLocalMs = 0;
 
-    struct TickSample {
-        uint16_t     id;
-        bool         ok;
-        MetricSample s;
-    };
-    std::vector<TickSample> _tickCache;
+    uint8_t _tickNo = 0;       /**< This tick, for sampleOnce(); never 0 in one. */
     int8_t _tickManual = 0;    /**< manualGear() in the M gate, this tick.  */
     int8_t _tickArrows = -1;   /**< shiftArrows() in the M gate, this tick. */
     bool       _watchEnabled = true;
@@ -513,6 +508,10 @@ private:
      *  animations get the whole frame budget (see loadScreen). */
     uint32_t   _busySinceMs  = 0;
     uint32_t   _busyMs       = 0;
+    /** What tells LVGL that the page sliding out is covered (coverOutgoing). */
+    lv_obj_t  *_shutter      = nullptr;
+    void coverOutgoing(lv_obj_t *root);
+    void uncoverOutgoing();
 
     lv_obj_t   *_toast      = nullptr;
     lv_timer_t *_toastTimer = nullptr;
@@ -535,6 +534,7 @@ private:
     char       _alertLastValue[40]  = {0};
     char       _alertLastDetail[56] = {0};
     bool       _alertDetailScroll = false;
+    uint8_t    _alertOthers = 0;        /**< "+N more" as it is written.     */
 
     bool       _ackActive   = false;
     uint32_t   _ackUntilMs  = 0;
@@ -571,6 +571,7 @@ private:
     static constexpr int DIAG_ROWS = 8;
     lv_obj_t *_diagVals[DIAG_ROWS]     = {};
     char      _diagLast[DIAG_ROWS][28] = {};
+    uint32_t  _diagUpRgb      = 0xFFFFFFFFu;   /**< The link row's colour as drawn. */
     lv_obj_t *_diagTouch      = nullptr;
     char      _diagTouchLast[36] = {};
     lv_obj_t *_diagThemeBtn   = nullptr;

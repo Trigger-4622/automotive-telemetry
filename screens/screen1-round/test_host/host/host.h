@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -19,6 +20,20 @@ void setMillis(uint32_t ms);
 void lvglInit();
 /** Render everything now and write the frame as a PNG. */
 void screenshot(const std::string &path);
+/** What the display shows, LCD_WIDTH x LCD_HEIGHT pixels as LVGL wrote them,
+ *  and how many have been drawn since boot. */
+const uint16_t *frame();
+extern uint32_t drawn;
+/** Two pictures, or two of one: how many of the pixels that can be seen
+ *  differ, by how much of 255 at most, and where. */
+struct Leftover { int px = 0, worst = 0, x1 = 9999, y1 = 9999, x2 = -1, y2 = -1; };
+Leftover compare(const uint16_t *a, const uint16_t *b);
+/** Draw all of the display anew: how far was what the parts redrawn so far had
+ *  come to? (Nothing where more is waiting to be drawn.) */
+Leftover leftover();
+/** Called where the firmware takes a lock, just before it has it: where
+ *  another task, or the other core, gets in between. */
+extern std::function<void()> beforeLock;
 /** LVGL heap: bytes used, bytes free, biggest free block, fragmentation %. */
 struct Mem { uint32_t used, free, biggest; uint8_t frag; };
 Mem lvglMem();
