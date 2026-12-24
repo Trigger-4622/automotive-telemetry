@@ -60,6 +60,7 @@
 #include "Learner.h"
 #include "Ssm2.h"
 #include "Computers.h"
+#include "AirApi.h"
 #include "DiagCodes.h"
 #include "ObdChip.h"
 #include "FwUpdate.h"
@@ -4099,7 +4100,8 @@ static void radioTxAbort() {
     portEXIT_CRITICAL(&s_radioMux);
 }
 /** @brief The radio has sent a packet (ESP-NOW send callback, Wi-Fi task). */
-static void onEspNowSent(const uint8_t *, esp_now_send_status_t) {
+static void onEspNowSent(const uint8_t *mac, esp_now_send_status_t how) {
+    if (mac && !(mac[0] & 1)) airApiSent(how == ESP_NOW_SEND_SUCCESS);   // not a broadcast: the node at home's
     const uint32_t now = micros();
     const bool alive = diagBusAlive();
     portENTER_CRITICAL(&s_radioMux);
@@ -4112,6 +4114,22 @@ static void onEspNowSent(const uint8_t *, esp_now_send_status_t) {
         s_radioHotUntilUs = until;
     }
     portEXIT_CRITICAL(&s_radioMux);
+}
+/** @brief A message for the master (ESP-NOW receive callback, Wi-Fi task): only
+ *         the node at home sends any, asking its API to be read out. */
+static void onEspNowHeard(const uint8_t *mac, const uint8_t *data, int len) { airApiHeard(mac, data, len); }
+bool masterAirSend(const uint8_t mac[6], const uint8_t *data, size_t len) {
+    if (!esp_now_is_peer_exist(mac)) {
+        esp_now_peer_info_t peer = {};
+        memcpy(peer.peer_addr, mac, 6);
+        peer.channel = Cfg.wifiChannel;
+        peer.ifidx   = Portal.running() ? WIFI_IF_AP : WIFI_IF_STA;
+        if (esp_now_add_peer(&peer) != ESP_OK) return false;
+    }
+    radioTxBegin();
+    const bool sent = esp_now_send(mac, data, len) == ESP_OK;
+    if (!sent) radioTxAbort();
+    return sent;
 }
 /** @brief Book @p n bus errors against the radio (busGuardTask, as they arrive). */
 static void radioNoteErrors(uint32_t n) {
@@ -4794,7 +4812,8 @@ static void sleepCheck() {
     if (quietFor < idleMs) return;
 
     const uint32_t holdMax = max((uint32_t)(idleMs * 3), (uint32_t)300000);
-    if (((Portal.running() && WiFi.softAPgetStationNum() > 0) || elmClientConnected()) && quietFor < holdMax) {
+    if (((Portal.running() && WiFi.softAPgetStationNum() > 0) || elmClientConnected() || airApiBusy()) &&
+        quietFor < holdMax) {
         static uint32_t nagged = 0;
         if (millis() - nagged > 30000) {
             nagged = millis();
@@ -5330,6 +5349,7 @@ static void setupEspNow() {
     peer.encrypt = false;        // broadcast frames cannot be encrypted
     esp_now_add_peer(&peer);
     esp_now_register_send_cb(onEspNowSent);   // when each packet has gone (radio timing)
+    esp_now_register_recv_cb(onEspNowHeard);  // the node at home, asking (AirApi.h)
     /*
      * Print our own MAC. The slaves can filter on it (network.master_mac in
      * their layout) so a second CAN node, or someone else's project on the
@@ -5650,11 +5670,12 @@ void loop() {
         evService();
     }
     portalRescueCheck();
+    const bool toAir = airApiLoop();             // the node at home, reading (nobody unless allowed)
     if (Portal.running() && WiFi.softAPgetStationNum() > 0) {
         for (int k = 0; k < 3; k++) Portal.loop();
         delay(1);
     } else {
-        delay(20);
+        delay(toAir ? 2 : 20);
     }
 }
 

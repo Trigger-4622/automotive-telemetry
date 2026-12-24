@@ -475,6 +475,9 @@ public:
     char     apSsid[33]  = "Telemetry-Master-Config";   /**< 1-32 bytes.  */
     char     apPass[64]  = "";   /**< 8-63 bytes; fewer = open AP.          */
     bool     portalOn    = true;                 /**< Raise the AP at boot. */
+    char     airNode[18] = "";   /**< The node at home that may read the portal's API over
+                                      ESP-NOW ("AA:BB:CC:DD:EE:FF", AirApi.h); "" = none.
+                                      Not a boot-time one: allowed at once.                */
     /** @} */
 
     /** @name Remembered from the last ECU contact, for the portal

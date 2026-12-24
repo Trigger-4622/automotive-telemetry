@@ -21,16 +21,22 @@
 
 class TelemetryListener {
 public:
-    static constexpr size_t   MAX_METRICS = 160;   ///< Distinct metric ids kept.
+    static constexpr size_t   MAX_METRICS = 192;   ///< Distinct metric ids kept: as many as the master has.
     static constexpr uint32_t STALE_MS    = 1500;  ///< Older than this: not known.
 
     /** One received frame. @return false when it is not a well-formed one. */
     bool ingest(const uint8_t *data, int len, uint32_t nowMs);
 
+    /** One value that came another way than by radio: a recording's. */
+    void set(uint16_t id, float value, uint32_t nowMs);
+
     /** The latest valid value of @p id, heard within @p maxAgeMs. */
     bool get(uint16_t id, float &value, uint32_t nowMs, uint32_t maxAgeMs = STALE_MS) const;
     /** The last valid value of @p id however old (and when it came). */
     bool last(uint16_t id, float &value, uint32_t *atMs = nullptr) const;
+    /** Every value there is, by slot (0 .. size() - 1), in the order they were
+     *  first heard. @return false when its last reading was not a valid one. */
+    bool slot(size_t i, uint16_t &id, float &value, uint32_t &atMs) const;
 
     /** A frame came within @p ms of @p nowMs. */
     bool heardWithin(uint32_t nowMs, uint32_t ms) const {
@@ -46,6 +52,7 @@ public:
 private:
     struct Slot { uint16_t id; uint8_t flags; float value; uint32_t atMs; };
     const Slot *find(uint16_t id) const;
+    void put(uint16_t id, float value, uint8_t flags, uint32_t nowMs);
     Slot     _slot[MAX_METRICS] = {};
     size_t   _n = 0;
     uint32_t _lastFrameMs = 0, _frames = 0, _bad = 0, _gaps = 0, _lastSeq = 0;

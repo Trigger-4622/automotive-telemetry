@@ -687,6 +687,11 @@ size_t File::readBytes(char *buf, size_t len) {
     while (n < len) { const int c = read(); if (c < 0) break; buf[n++] = (char)c; }
     return n;
 }
+bool File::seek(uint32_t pos) {
+    if (!_st || pos > _st->data.size()) return false;
+    _st->pos = pos;
+    return true;
+}
 int File::available() { return _st ? (int)(_st->data.size() - _st->pos) : 0; }
 size_t File::write(uint8_t b) { return write(&b, 1); }
 size_t File::write(const uint8_t *buf, size_t len) {
@@ -738,17 +743,29 @@ static uint32_t s_lastSeq = 0;
 static bool s_haveSeq = false;
 
 esp_err_t esp_now_init() { s_espInit = true; return ESP_OK; }
-esp_err_t esp_now_deinit() { s_espInit = false; return ESP_OK; }
-esp_err_t esp_now_add_peer(const esp_now_peer_info_t *) { return ESP_OK; }
+static std::map<uint64_t, bool> s_peers;           ///< ESP-NOW sends to nobody else.
+static uint64_t peerKey(const uint8_t *mac) { uint64_t k = 0; for (int i = 0; i < 6; i++) k = k << 8 | mac[i]; return k; }
+esp_err_t esp_now_deinit() { s_espInit = false; s_peers.clear(); return ESP_OK; }
+esp_err_t esp_now_add_peer(const esp_now_peer_info_t *p) { s_peers[peerKey(p->peer_addr)] = true; return ESP_OK; }
+bool esp_now_is_peer_exist(const uint8_t *mac) { return s_peers.count(peerKey(mac)) > 0; }
 static esp_now_send_cb_t s_sendCb = nullptr;
 esp_err_t esp_now_register_send_cb(esp_now_send_cb_t cb) { s_sendCb = cb; return ESP_OK; }
 
+static esp_now_recv_cb_t s_recvCb = nullptr;
+esp_err_t esp_now_register_recv_cb(esp_now_recv_cb_t cb) { s_recvCb = cb; return ESP_OK; }
+esp_now_recv_cb_t simRecvCb() { return s_espInit ? s_recvCb : nullptr; }
+
 /* A display's view: validate the packet exactly as the slaves do, then merge. */
-esp_err_t esp_now_send(const uint8_t *, const uint8_t *data, size_t len) {
+esp_err_t esp_now_send(const uint8_t *to, const uint8_t *data, size_t len) {
     if (!s_espInit) return ESP_FAIL;
     { extern void simTraceRadio(const uint8_t *, size_t); simTraceRadio(data, len); }
     if (len > 250) { sim::espBadPackets++; return ESP_FAIL; }
+    if (to && !(to[0] & 1)) {                   // to one station: the node at home, not the displays
+        if (!esp_now_is_peer_exist(to)) return ESP_FAIL;
+        return sim::unicastQueue(to, data, len, s_sendCb) ? ESP_OK : ESP_FAIL;
+    }
     sim::radioQueue(len, s_sendCb);             // on air, whatever it carries
+    if (sim::toStation) sim::toStation(to, data, len);      // the node at home hears the displays' too
     const MasterTelemetryPacket *p = (const MasterTelemetryPacket *)data;
     if (!telemetry_packet_valid(p, (int)len) || len != TELEMETRY_PACKET_SIZE(p->metric_count)) {
         sim::espBadPackets++;

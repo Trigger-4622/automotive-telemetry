@@ -38,6 +38,9 @@
 #include "MasterConfig.h"
 #include "MasterPacket.h"
 #include "MasterTelemetry.h"
+#include "../../../nodes/home-assistant/src/AirClient.h"
+#include "AirApi.h"
+#include "air_home.h"
 #include "MsClock.h"
 #include "Ssm2.h"
 #include "hal/twai_ll.h"
@@ -11319,6 +11322,242 @@ static void scPortalServe() {
     }
 }
 
+/* ───────────── the portal's API by radio: the node at home (AirApi.h) ───────────── */
+
+/** The node's side of it, with the node's own client; its messages go over the
+ *  simulated radio. */
+struct AirNode : AirClient::Radio, AirClient::Taker {
+    uint8_t mac[6] = {0x24, 0x6F, 0x28, 0x0A, 0x1B, 0x2C};
+    AirClient client;
+    std::string got;                               ///< The answer: bytes, or rows as in the file.
+    uint8_t cols = 0, hz = 10;                     ///< Set for rows=1.
+    bool bad = false;
+    size_t pieces = 0;
+    double s = 0;                                  ///< How long the last question took.
+    AirNode() {
+        sim::toStation = [this](const uint8_t *to, const uint8_t *d, size_t n) {
+            if (!std::memcmp(to, mac, 6)) { pieces++; client.heard(d, (int)n, millis()); }
+        };
+    }
+    ~AirNode() { sim::toStation = nullptr; }
+    void send(const uint8_t *d, size_t n) override { sim::toMaster(mac, d, n); }
+    bool take(const AirPiece &p, size_t len) override {
+        if (!cols) { got.append((const char *)p.data, len); return true; }
+        bad |= !AirRows::unpack(p.data, len, p.count, cols, hz, [&](uint32_t ms, const uint8_t *v) {
+            const char t[4] = {(char)ms, (char)(ms >> 8), (char)(ms >> 16), (char)(ms >> 24)};
+            got.append(t, 4).append((const char *)v, 4u * cols);
+        });
+        return !bad;
+    }
+    /** @return as HTTP has it; 0: no answer at all. */
+    int ask(const char *path, uint8_t columns = 0) {
+        got.clear();
+        cols = columns;
+        const double t0 = tNow();
+        client.get(path, this, millis());
+        while (client.busy()) { client.step(*this, millis()); loop(); }
+        s = tNow() - t0;
+        return client.state() == AirClient::State::Done ? 200 : client.state() == AirClient::State::Refused ? client.status() : 0;
+    }
+};
+
+/** The same answer as over Wi-Fi, less what opens the owner's Wi-Fi or names the
+ *  car; what moves between the two askings (counters, ages) is not compared. */
+static bool sameAnswer(const std::string &air, const std::string &wifi, std::string &why, std::initializer_list<const char *> without = {}) {
+    JsonDocument a, w;
+    if (deserializeJson(a, air)) { why = "not JSON: " + air.substr(0, 60); return false; }
+    deserializeJson(w, wifi);
+    for (const char *k : without) w.remove(k);
+    if (w["ident"].is<JsonObject>()) w["ident"].remove("vin");
+    std::string keysA, keysW;
+    for (JsonPairConst kv : a.as<JsonObjectConst>()) keysA += std::string(kv.key().c_str()) + " ";
+    for (JsonPairConst kv : w.as<JsonObjectConst>()) keysW += std::string(kv.key().c_str()) + " ";
+    why = keysA == keysW ? fmt("%zu bytes", air.size()) : keysA + "/ " + keysW;
+    return keysA == keysW;
+}
+
+/** The node at home reads the portal's API over ESP-NOW: only the one the owner
+ *  has allowed, only reading, the same answers, drives only with the car
+ *  standing - and nothing goes out for anybody else. */
+static void scAirApi() {
+    const std::string cfg = readFixture("car_config_2026-12-23.json");
+    simfs::files["/config.json"] = cfg;
+    portalPostBeforeBoot(R"({"log_on":true,"log_hz":10,"log_ids":[268,269,272,273,4097,4110]})");
+    wireAs(cfg);
+    ecu.ssmMaxAddrs = 1; ecu.ssmSizeNrc = 0x12;
+    WiFi.stations = 0;
+    sim::speedOverride = [](double t) { return t < 40 ? 0.0 : 50.0; };
+    AirNode node;
+    boot();
+    runUntil(20);
+    std::string why;
+    check(node.ask("/api/live") == 0 && !sim::unicasts, "not allowed: no answer, nothing sent", fmt("%.1f s, %llu messages", node.s, (unsigned long long)sim::unicasts));
+    AirApiStatus st;
+    airApiStatus(st);
+    check(!std::strcmp(st.asking, "24:6F:28:0A:1B:2C") && !st.allowed && st.agoS < 3, "...but the portal says who asks", st.asking);
+    check(!airApiBusy(), "...and it keeps nothing awake");
+
+    check(portalPost(R"({"air_node":"24:6f:28:0a:1b"})") && !Cfg.airNode[0], "half an address is none");
+    check(portalPost(R"({"air_node":"24:6f:28:0a:1b:2c"})") && Cfg.airNode[0], "allowed, in the settings", Cfg.airNode);
+    int code = node.ask("/api/config");
+    const Answer cfgWifi = ask("GET", "/api/config");
+    check(code == 200 && sameAnswer(node.got, cfgWifi.body, why, {"ap_pass", "vin"}), "the settings, as the page gets them",
+          why + fmt(" in %.2f s, %zu messages", node.s, node.pieces));
+    check(node.got.find("ap_pass") == std::string::npos && node.got.find("JF1BM5LC2") == std::string::npos &&
+              cfgWifi.body.find("ap_pass") != std::string::npos, "...without the Wi-Fi password and the car's number");
+    for (const char *p : {"/api/live", "/api/bus", "/api/bus?e=1&m=258,269", "/api/evlog", "/api/codes", "/api/logs", "/api/computers",
+                          "/api/biu", "/api/rawrec", "/api/update"}) {
+        code = node.ask(p);
+        check(code == 200 && sameAnswer(node.got, ask("GET", p).body, why) && node.got.find("JF1BM5LC2") == std::string::npos, p,
+              why + fmt(", %.2f s", node.s));
+    }
+    const uint64_t requests = sim::transmitted.size();
+    const uint32_t reboots = (uint32_t)simBugs();
+    for (const char *p : {"/api/reboot", "/api/reset", "/api/logs/delete", "/", "/api/rawrec/file", "/api/nothing", "/config.json"})
+        check(node.ask(p) == 404, "nothing but the reading pages", p);
+    check(simBugs() == (int)reboots && sim::transmitted.size() >= requests, "...and none of it did anything");
+
+    /* The drive it is recording, standing. */
+    simfs::logsBlank = false;
+    runUntil(30);
+    code = node.ask("/api/log?f=00001.tlg");
+    const std::string path = simfs::logKey("/log/00001.tlg");
+    check(code == 200 && node.got.size() > 5000 && simfs::files[path].compare(0, node.got.size(), node.got) == 0, "a recording, byte for byte",
+          fmt("%zu bytes in %.2f s", node.got.size(), node.s));
+    const std::string bytes = node.got;
+    node.pieces = 0;
+    code = node.ask("/api/log?f=00001.tlg&rows=1", 6);
+    const size_t head = 16 + 2 * 6;
+    check(code == 200 && !node.bad && node.got.size() >= bytes.size() - head && node.got.compare(0, bytes.size() - head, bytes, head) == 0,
+          "...and its rows packed: bit for bit the same", fmt("%zu rows in %zu messages, %.1f bytes a row of 28", node.got.size() / 28, node.pieces,
+                                                             node.pieces * 232.0 / (node.got.size() / 28.0)));
+    check(node.ask("/api/log?f=00077.tlg") == 404 && node.ask("/api/log?f=../config.json") == 404 && node.ask("/api/log") == 404, "no such recording: 404");
+
+    /* On the road. */
+    runUntil(50);
+    check(node.ask("/api/log?f=00001.tlg&rows=1", 6) == 503, "the car moving: no recordings, 503");
+    check(node.ask("/api/live") == 200, "...but the values, like any phone");
+
+    /* It drives away in the middle of an answer. */
+    sim::speedOverride = [](double) { return 0.0; };
+    runUntil(56);
+    node.client.get("/api/log?f=00001.tlg", &node, millis());
+    node.client.step(node, millis());
+    for (int i = 0; i < 4; i++) loop();
+    sim::stationLoss = 1.0;
+    const uint64_t before = sim::unicasts;
+    runUntil(tNow() + 1);
+    check(sim::unicasts - before <= 6, "out of reach: the master stops at once, the radio is the displays'", fmt("%llu more messages", (unsigned long long)(sim::unicasts - before)));
+    runUntil(tNow() + 12);
+    check(!airApiBusy() && driveLogDelete("00001.tlg"), "...and has let go of the recording");
+    sim::stationLoss = 0;
+    check(node.ask("/api/logs") == 200, "back in reach: it answers");
+    check(portalPost(R"({"air_node":""})") && node.ask("/api/live") == 0, "taken off the settings: no more answers");
+    commonChecks();
+}
+
+/** With a tenth and with a third of the messages lost, either way: slower, and
+ *  not a byte different. */
+static void scAirApiLossy() {
+    storedConfig(R"({"log_on":true,"log_hz":10,"start_delay_s":0,"air_node":"24:6F:28:0A:1B:2C","log_ids":[268,269,272,273,261,262,263,4097]})");
+    AirNode node;
+    boot();
+    runUntil(8);
+    sim::speedOverride = [](double t) { return t < 200 ? 30 + 20 * std::sin(t / 5) : 0.0; };
+    runUntil(210);
+    const std::string path = simfs::logKey("/log/00001.tlg");
+    int code = node.ask("/api/log?f=00001.tlg");
+    const std::string bytes = node.got;
+    check(code == 200 && bytes.size() > 60000, "a recording of three minutes", fmt("%zu bytes, %.2f s", bytes.size(), node.s));
+    for (double loss : {0.0, 0.1, 0.33}) {
+        sim::stationLoss = loss;
+        node.pieces = 0;
+        code = node.ask("/api/log?f=00001.tlg&rows=1", 8);
+        const size_t head = 16 + 2 * 8;
+        check(code == 200 && !node.bad && node.got.size() >= bytes.size() - head && node.got.compare(0, bytes.size() - head, bytes, head) == 0,
+              loss == 0 ? "every message through" : loss < 0.2 ? "one in ten lost, either way" : "one in three lost",
+              fmt("%zu rows, %zu messages, %.2f s", node.got.size() / 36, node.pieces, node.s));
+        code = node.ask("/api/config");
+        JsonDocument d;
+        check(code == 200 && !deserializeJson(d, node.got) && d["pids"].size() > 5, "...and the settings whole", fmt("%zu bytes, %.2f s", node.got.size(), node.s));
+    }
+    sim::stationLoss = 0;
+    sim::speedOverride = nullptr;
+    commonChecks();
+}
+
+/** The whole node at home (nodes/home-assistant, its own code) and the car
+ *  driving off, round the block and back: the drive is in the node's book,
+ *  as far, as long and when it was. */
+static double homeSpeed(double t) {                    // out at 40 s, back at 400
+    if (t < 40 || t > 400) return 0;
+    return t < 50 ? (t - 40) * 5 : t > 390 ? (400 - t) * 5 : 50;
+}
+static void scAirHome() {
+    storedConfig(R"({"log_on":true,"log_hz":10,"start_delay_s":0,"log_ids":[268,269,272,261,4110,4108,4109],"signals":[
+      {"name":"Speed","can_id":594,"start":23,"len":16,"be":true,"signed":false,"scale":0.05625,"offset":0,"metric":269,"mode":1},
+      {"name":"Knock sum","can_id":212,"start":48,"len":8,"be":false,"signed":false,"scale":1,"offset":0,"metric":12307,"mode":1},
+      {"name":"Yaw","can_id":212,"start":0,"len":16,"be":false,"signed":true,"scale":0.01,"offset":0,"metric":4110,"mode":1},
+      {"name":"Lat G","can_id":212,"start":16,"len":16,"be":false,"signed":true,"scale":0.001,"offset":0,"metric":4108,"mode":1},
+      {"name":"Lon G","can_id":212,"start":32,"len":16,"be":false,"signed":true,"scale":0.001,"offset":0,"metric":4109,"mode":1}]})");
+    sim::speedOverride = homeSpeed;
+    vdc.enabled = true;
+    static const uint8_t MAC[6] = {0x24, 0x6F, 0x28, 0x0A, 0x1B, 0x2C};
+    static bool inReach;
+    inReach = true;
+    const int64_t NOON = 1798113600;                   // 2026-12-24 12:00 UTC
+    airhome::begin(NOON, [](const uint8_t *d, size_t n) { if (inReach) sim::toMaster(MAC, d, n); });
+    sim::toStation = [](const uint8_t *to, const uint8_t *d, size_t n) {
+        if (inReach && ((to[0] & 1) || !std::memcmp(to, MAC, 6))) airhome::heard(d, n, millis());
+    };
+    boot();
+    auto until = [](double t) {
+        double next = 0;
+        while (tNow() < t) {
+            loop();
+            if (airhome::busy() || tNow() >= next) { airhome::step(millis()); next = tNow() + 0.05; }
+        }
+    };
+    until(45);
+    check(airhome::values() > 30 && airhome::told().count("cartelem/car/speed"), "the car at home, its engine running: all it says is heard",
+          fmt("%d values, %zu topics told Home Assistant", airhome::values(), airhome::told().size()));
+    inReach = false;                                   // round the corner
+    for (int i = 0; i < 34; i++) {
+        vdc.yawDegS = i % 8 == 3 ? 9 : 0;              // a left turn every 80 s: round the block
+        until(50 + i * 10);
+    }
+    inReach = true;
+    vdc.yawDegS = 0;
+    until(420);
+    check(airhome::drives().empty(), "back, the engine running still: no drive yet");
+    carOff();
+    until(445);
+    check(airhome::drives().empty() && !airhome::allowed(), "off: it asks, and is not let", airhome::says());
+    check(portalPost(R"({"air_node":"24:6F:28:0A:1B:2C"})"), "the owner allows it on the master's page");
+    until(520);
+    const auto d = airhome::drives();
+    double km = 0;
+    for (double t = 0; t < 420; t += 0.01) km += homeSpeed(t) / 3600 * 0.01;
+    check(d.size() == 1 && std::fabs(d[0].km - km) < 0.03, "the drive is in its book, the whole way", d.empty() ? airhome::says() : fmt("%.2f km of %.2f", d[0].km, km));
+    if (d.empty()) return;
+    check(std::fabs((double)(d[0].started - NOON) - s_t0 / 1e6) < 6 && std::fabs((double)(d[0].ended - d[0].started) - 424) < 6, "...when it was",
+          fmt("%lld s to %lld s", (long long)(d[0].started - NOON), (long long)(d[0].ended - NOON)));
+    check(d[0].topKmh > 49.5 && d[0].topKmh < 50.6 && d[0].litres > 0.05 && airhome::track() > 100, "...how fast, what it burned, which way",
+          fmt("%.1f km/h, %.2f L, %zu points", d[0].topKmh, d[0].litres, airhome::track()));
+    const auto &t = airhome::told();
+    auto said = [&](const char *k) { const auto it = t.find(k); return it == t.end() ? std::string("-") : it->second; };
+    check(said("cartelem/car/drive_picture").find("<path") != std::string::npos && said("cartelem/car/drives/attributes").find("\"km\":") != std::string::npos,
+          "Home Assistant has its picture and the list", said("cartelem/car/drives/attributes").substr(0, 90));
+    check(said("cartelem/car/status") == "Parked" && said("cartelem/car/drive_distance").substr(0, 1) == fmt("%.1f", km).substr(0, 1),
+          "...and says where the car is", said("cartelem/car/status") + ", " + said("cartelem/car/drive_distance") + " km");
+    check(said("homeassistant/sensor/car/extra_3013/config").find("Knock sum") != std::string::npos, "...and what its own values are called");
+    const uint64_t n = sim::unicasts;
+    until(700);
+    check(sim::unicasts == n, "then nothing more is asked");
+    sim::toStation = nullptr;
+    commonChecks();
+}
+
 static const Scenario SCENARIOS[] = {
     {"auto", scAuto, 0}, {"silent", scSilent, 0}, {"mode_switch", scModeSwitch, 0},
     {"guard", scGuard, 0}, {"guard_off", scGuardOff, 0}, {"idle_errors", scIdleErrors, 0},
@@ -11496,6 +11735,7 @@ static const Scenario SCENARIOS[] = {
     {"fuzz_bus", scFuzzBus, 0}, {"fuzz_settings", scFuzzSettings, 0}, {"fuzz_stored", scFuzzStored, 0},
     {"fuzz_elm", scFuzzElm, 0}, {"elm_fair_share", scElmFairShare, 0}, {"long_request_nobody", scLongRequestNobody, 0},
     {"ssm_short_init", scSsmShortInit, 0},
+    {"air_api", scAirApi, 0}, {"air_api_lossy", scAirApiLossy, 0}, {"air_home", scAirHome, 0},
     {"portal_answers", scPortalAnswers, 0}, {"portal_phone_gone", scPortalPhoneGone, 0},
     {"portal_restarts", scPortalRestarts, 0}, {"fuzz_portal", scFuzzPortal, 0}, {"fuzz_day", scFuzzDay, 0},
     {"_portal_serve", scPortalServe, 0},           // (_: run by portal_live.py, not by run.py)

@@ -881,6 +881,7 @@ canvas#lgCv{width:100%;height:310px;display:block;cursor:crosshair;touch-action:
    <a href="#car" class="acc" style="text-decoration:none;font-weight:600" onclick="go('car');return false">Oil &amp; Drive Logs in Car ›</a>
   </div>
   <div id="setMain" class="g2"></div>
+  <p class="say" id="airSay"></p>
  </div>
 
  <div id="sv-set-dev" hidden>
@@ -1105,6 +1106,7 @@ function refused(k,v){
  if(k==='ap_ssid'&&(!len(v)||len(v)>32))return'The Wi-Fi name takes 1 to 32 characters';
  if(k==='ap_pass'&&len(v)>63)return'The Wi-Fi password takes at most 63 characters';
  if(k==='ap_pass'&&len(v)&&len(v)<8)toast('Under 8 characters the Wi-Fi stays open');
+ if(k==='air_node'&&v&&!/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(v))return'An address looks like 24:6F:28:0A:1B:2C';
  if(k==='portal_on'&&v===false&&!confirm('Switch this Wi-Fi off at boot?\n\nThis page is then out of reach. '+
    'To get it back, hold the master\'s BOOT button for 3 seconds while it runs (ignition on).'))return'Wi-Fi kept on';
  return''}
@@ -1184,6 +1186,8 @@ const SET_MAIN=[
   ['night_source','Night mode from','sel',[[2,"The car's light switch"],[1,'Light sensor on GPIO'],[0,'Never']]],
   ['broadcast_ms','Update every','num',[20,1000],'ms'],
   ['metric_ttl_ms','Drop a value after','num',[200,10000],'ms without news']]],
+ ['The node at home',[
+  ['air_node','May read this page by radio','str',17,'the address of the Home Assistant node at your window, as its own page shows it (AA:BB:CC:DD:EE:FF) · it gets the readings and, with the car standing, the recorded drives over ESP-NOW; it can change nothing here and ask the car nothing · empty = nobody']]],
  ['Power',[
   ['sleep_enabled','Sleep when the car is off','bool',0,'wakes on the first CAN activity'],
   ['sleep_idle_s','Sleep after','num',[10,3600],'seconds of silence on the bus']]],
@@ -1288,6 +1292,20 @@ function renderSettings(){
  $('#carOil').innerHTML=SET_CAR[1][1].map(fieldRow).join('');
  $('#carLog').innerHTML=SET_CAR[2][1].map(fieldRow).join('');
  fillBound()}
+/* The node at home (AirApi.h): who has asked to read the master by radio. */
+const airAsks=d=>!!(d.air&&d.air.asking&&!d.air.ok&&d.air.ago<600);
+function renderAir(){
+ const a=L&&L.air,el=$('#airSay'),row=$('#setMain [data-k="air_node"]');
+ if(!a||!row)return;
+ if(!row.closest('.card').contains(el))row.closest('.card').appendChild(el);
+ const ago=s=>s<90?`${s} s ago`:s<5400?`${Math.round(s/60)} min ago`:`${Math.round(s/3600)} h ago`;
+ el.innerHTML=airAsks(L)?`A node asks to read this master: <b class="mono">${esc(a.asking)}</b>, ${ago(a.ago)}. <button class="b s p" onclick="airAllow('${esc(a.asking)}')">Allow it</button>`:
+  a.on?(a.ok?`Last heard ${ago(a.ago)} · ${a.asks} answers, ${a.pieces} messages since the start`:'Not heard from it since the start'):''}
+async function airAllow(mac){
+ if(!confirm(`Let ${mac} read this master by radio?\n\nCompare it with the address your node shows on its own page.`))return;
+ try{const fd=new FormData();fd.append('cfg',new Blob([JSON.stringify({air_node:mac})],{type:'application/json'}),'config.json');
+  await req('/api/config',{method:'POST',body:fd},20000);C.air_node=ORIG.air_node=mac;fillBound();toast('Allowed')}
+ catch(e){toast('Failed: '+e.message,6000)}}
 function filterAdv(){
  const q=$('#advQ').value.trim().toLowerCase();
  $('#setAdv').querySelectorAll('.card').forEach(card=>{
@@ -1344,7 +1362,8 @@ function homeNotes(d){
  const km=v(0x1F10);
  if(km!==null&&km<=0)out.push(['crit',`<b>Oil change overdue</b> by ${Math.round(-km)} km`,'car','codes']);
  else if(km!==null&&km<500)out.push(['warn',`<b>Oil change due</b> in ${Math.round(km)} km`,'car','codes']);
- const TAB_NAME={bus:'Bus · Health',car:'Car · Codes'};
+ if(airAsks(d))out.push(['warn',`<b>A node asks to read this master by radio</b>: ${esc(d.air.asking)}`,'set','main']);
+ const TAB_NAME={bus:'Bus · Health',car:'Car · Codes',set:'Settings'};
  return out.map(([c,t,tab,sub])=>`<div class="note ${c}" onclick="go('${tab}');subGo('${tab}','${sub}')"><span>${t}</span><span class="go">${TAB_NAME[tab]} ›</span></div>`).join('')}
 
 function updateBadges(d){
@@ -2632,7 +2651,7 @@ async function pollOnce(){
  if(TAB==='home')renderHome();
  if(TAB==='sig'){renderLearn();updateSourceText()}
  if(TAB==='bus')renderBusTiles();
- if(TAB==='set')updateSourceText()}
+ if(TAB==='set'){updateSourceText();renderAir()}}
 
 /* ───────────── Firmware OTA, Dropzone & HC-05 ───────────── */
 function fwFilePicked(){

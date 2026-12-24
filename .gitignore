@@ -9,6 +9,8 @@
 
 # A listener node's own settings (Wi-Fi and MQTT passwords): never committed
 nodes/*/src/config_local.h
+# The Home Assistant node's page, compressed into a header by every build
+nodes/home-assistant/src/Page.h
 
 # Raw flash dumps read off a device: images of one board, not source
 master/backups/

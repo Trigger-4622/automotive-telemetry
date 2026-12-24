@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Car home node</title>
+<style>
+:root{--bg:#0b1014;--card:#121a20;--line:#22303a;--text:#e8f0f4;--muted:#8fa0ab;--acc:#00e5ff;--ok:#69f0ae;--warn:#ffb74d;--bad:#ff6b6b}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,Roboto,Arial,sans-serif}
+main{max-width:720px;margin:0 auto;padding:16px 16px 60px}
+h1{font-size:21px;margin:6px 0 2px;font-weight:650}
+h2{font-size:15px;margin:0 0 10px;font-weight:650}
+.sub{color:var(--muted);margin:0 0 16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}
+.row{display:flex;gap:12px;justify-content:space-between;padding:8px 0;border-top:1px solid var(--line)}
+.row:first-of-type{border-top:0}
+.row b{font-weight:500;color:var(--muted);white-space:nowrap}
+.row span{text-align:right;overflow-wrap:anywhere}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--muted);margin-right:7px}
+.ok .dot{background:var(--ok)}.warn .dot{background:var(--warn)}.bad .dot{background:var(--bad)}
+.todo{border-color:var(--acc)}
+.todo ol{margin:0;padding-left:20px}.todo li{margin:4px 0}
+.mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:16px;color:var(--acc);user-select:all}
+label{display:block;margin-top:12px;font-weight:500}
+label small{display:block;color:var(--muted);font-weight:400;line-height:1.35}
+input,select{width:100%;margin-top:5px;padding:10px;border-radius:9px;border:1px solid var(--line);background:#0b1217;color:var(--text);font:inherit}
+input:focus,select:focus,button:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:0 14px}
+@media(max-width:520px){.two{grid-template-columns:1fr}}
+button{padding:10px 16px;border-radius:9px;border:1px solid var(--line);background:#1a252d;color:var(--text);font:inherit;font-weight:550;cursor:pointer}
+button.main{background:var(--acc);border-color:var(--acc);color:#00222a}
+.btns{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px}
+details{margin-top:12px}summary{cursor:pointer;color:var(--muted)}
+#toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#1f2d36;border:1px solid var(--line);border-radius:10px;padding:10px 16px;display:none;max-width:90vw}
+progress{width:100%;accent-color:var(--acc)}
+.check{display:flex;gap:10px;align-items:center}.check input{width:auto;margin:0}
+</style></head><body><main>
+<h1>Car home node</h1>
+<p class="sub" id="sub">Connecting…</p>
+
+<div class="card todo" id="allow" hidden>
+ <h2>One thing to do in the car's page</h2>
+ <ol><li>Join the master's Wi-Fi and open <b>192.168.4.1</b>.</li>
+ <li>Settings, <b>The node at home</b>: press <b>Allow it</b> when it shows this address, or type it in.</li></ol>
+ <p style="margin:10px 0 0">This node: <span class="mono" id="mac"></span></p>
+</div>
+
+<div class="card" id="how"><h2>How it stands</h2>
+ <div class="row" id="rCar"><b>The car</b><span></span></div>
+ <div class="row" id="rDrives"><b>Drives</b><span></span></div>
+ <div class="row" id="rWifi"><b>Home Wi-Fi</b><span></span></div>
+ <div class="row" id="rBroker"><b>Home Assistant</b><span></span></div>
+ <div class="btns" id="doBtns"><button type="button" data-do="fetch">Fetch the drives now</button></div>
+</div>
+
+<form class="card" id="form"><h2>Settings</h2>
+ <label>Home Wi-Fi<select id="nets"></select><input name="wifi" maxlength="32" placeholder="its name" autocomplete="off"></label>
+ <label>Its password<input name="wifi_pass" type="password" maxlength="64" autocomplete="new-password"></label>
+ <div class="two">
+ <label>Home Assistant's address<small>the MQTT broker: mostly the same machine</small><input name="broker" maxlength="63"></label>
+ <label>Port<small>1883 unless you changed it</small><input name="port" type="number" min="1" max="65535"></label>
+ <label>MQTT user<input name="user" maxlength="32" autocomplete="off"></label>
+ <label>MQTT password<input name="pass" type="password" maxlength="64" autocomplete="new-password"></label>
+ </div>
+ <div class="two">
+ <label>The car's name<small>as Home Assistant shows it</small><input name="device" maxlength="32"></label>
+ <label>Tank, litres<input name="tank" type="number" min="10" max="200"></label>
+ <label>Fuel, a litre<small>0 = no costs</small><input name="price" type="number" min="0" max="1000" step="0.001"></label>
+ <label>Currency<small>EUR, USD, ILS…</small><input name="currency" maxlength="3"></label>
+ </div>
+ <details><summary>More</summary>
+ <label class="check"><input type="checkbox" name="drives"><span>Fetch the drives the car has recorded</span></label>
+ <div class="two">
+ <label>Fast values every<small>seconds</small><input name="pace" type="number" min="1" max="60"></label>
+ <label>The car's radio channel<small>0 = find it</small><input name="channel" type="number" min="0" max="13"></label>
+ <label>Only this master<small>its address, or empty</small><input name="master" maxlength="17"></label>
+ <label>Id in Home Assistant<small>a-z, 0-9, _ · another one makes new entities</small><input name="node" maxlength="16"></label>
+ </div>
+ <label>Password for this page<small>on the home network; user name: car</small><input name="page_pass" type="password" maxlength="32" autocomplete="new-password"></label>
+ </details>
+ <div class="btns"><button class="main">Save</button></div>
+</form>
+
+<div class="card"><h2>For Home Assistant</h2>
+ <p style="margin:0">Everything of the car shows up under Settings, Devices, MQTT by itself. A ready dashboard and messages for your phone to paste in:</p>
+ <div class="btns"><button type="button" data-copy="/dashboard.yaml">Copy the dashboard</button><button type="button" data-copy="/car_alerts.yaml">Copy the phone messages</button></div>
+ <textarea id="ta" readonly hidden style="width:100%;height:180px;margin-top:12px;background:#0b1217;color:var(--text);border:1px solid var(--line);border-radius:9px;font:12px ui-monospace,monospace"></textarea>
+</div>
+
+<div class="card"><h2>This node</h2>
+ <div class="row"><b>Firmware</b><span id="ver"></span></div>
+ <div class="row"><b>Address</b><span class="mono" id="mac2" style="font-size:14px"></span></div>
+ <div class="btns"><label style="margin:0"><input type="file" id="fw" accept=".bin" hidden><button type="button" id="fwBtn">Update from a file</button></label>
+ <button type="button" data-do="trip">Reset the trip meter</button><button type="button" data-do="restart">Restart</button></div>
+ <progress id="bar" max="100" value="0" hidden></progress>
+</div>
+<div id="toast"></div>
+</main>
+<script>
+const $=s=>document.querySelector(s),form=$('#form');
+let S=null,saved=null;
+function toast(t,ms){const e=$('#toast');e.textContent=t;e.style.display='block';clearTimeout(e.t);e.t=setTimeout(()=>e.style.display='none',ms||3500)}
+async function ask(u,o){const r=await fetch(u,o),t=await r.text();let j={};try{j=JSON.parse(t)}catch(e){}
+ if(!r.ok)throw new Error(j.error||'HTTP '+r.status);return j}
+function line(id,cls,text){const r=$(id);r.className='row '+cls;const s=r.querySelector('span');s.textContent='';
+ const d=document.createElement('i');d.className='dot';s.append(d,text)}
+const ago=s=>s<4?'heard now':s<90?`heard ${s} s ago`:s<5400?`heard ${Math.round(s/60)} min ago`:s<172800?`heard ${Math.round(s/3600)} h ago`:`heard ${Math.round(s/86400)} days ago`;
+const signal=d=>!d?'':d>-70?', strong signal':d>-82?', fair signal':', weak signal';
+function show(){
+ const c=S.car,w=S.wifi,b=S.broker;
+ $('#sub').textContent=S.own_wifi&&!S.set_up?'Set it up: the home Wi-Fi, and where Home Assistant is.':c.status||'';
+ line('#rCar',c.heard_s<0?'warn':c.heard_s<10?'ok':'',c.heard_s<0?`not heard yet (channel ${c.channel})`:
+  `${ago(c.heard_s)}${c.heard_s<10?signal(c.signal)+` (${c.signal} dBm)`:''}, ${c.values} values`);
+ line('#rDrives',S.allowed?'ok':'warn',S.drives+(S.count?` · ${S.count} in the book`:''));
+ line('#rWifi',w.on===2?'ok':S.set_up?'warn':'',!S.set_up?'not set up':w.on===2?`${w.name}, ${w.dbm} dBm · ${w.same?'on the car\'s channel: live':
+  `on channel ${w.channel}, the car on ${c.channel}: it visits. For live values set your router's 2.4 GHz channel to ${c.channel}`}`:w.on===1?'joining '+w.name+'…':'listening to the car; it visits '+w.name+' in between');
+ line('#rBroker',b.on?'ok':S.set_up?'warn':'',!S.set_up?'not set up':b.on?`connected, ${b.sent} messages sent`:b.say);
+ $('#allow').hidden=S.allowed;
+ $('#mac').textContent=$('#mac2').textContent=S.address;
+ $('#ver').textContent=`${S.version} · ${S.free_kb} KB free`}
+async function poll(){if(document.hidden)return;try{S=await ask('/api/state');show()}catch(e){$('#sub').textContent='The node does not answer: '+e.message}}
+async function loadForm(){
+ saved=await ask('/api/settings');
+ for(const e of form.elements){if(!e.name||!(e.name in saved))continue;
+  if(e.type==='password'){e.value='';e.placeholder=saved[e.name]?'(kept)':''}
+  else if(e.type==='checkbox')e.checked=saved[e.name]==='1';
+  else e.value=e.type==='number'?+saved[e.name]:saved[e.name]}}
+async function networks(){
+ const s=$('#nets');s.innerHTML='<option value="">looking around…</option>';
+ for(let i=0;i<12;i++){let r;try{r=await ask('/api/wifi')}catch(e){break}
+  if(r.list){const seen=new Set();s.innerHTML='<option value="">choose, or type it below</option>';
+   for(const n of r.list.sort((a,b)=>b.dbm-a.dbm)){if(seen.has(n.name))continue;seen.add(n.name);
+    const o=document.createElement('option');o.value=n.name;o.textContent=`${n.name} (${n.dbm} dBm, channel ${n.channel})`;s.append(o)}
+   return}
+  await new Promise(r=>setTimeout(r,700))}
+ s.innerHTML='<option value="">no list - type it below</option>'}
+$('#nets').onchange=e=>{if(e.target.value)form.wifi.value=e.target.value};
+form.onsubmit=async e=>{e.preventDefault();
+ const d=new URLSearchParams();
+ for(const el of form.elements){if(!el.name)continue;
+  if(el.type==='password'){if(el.value||(el.name==='wifi_pass'&&form.wifi.value!==saved.wifi))d.set(el.name,el.value)}
+  else if(el.type==='checkbox')d.set(el.name,el.checked?'1':'0');
+  else d.set(el.name,el.value.trim())}
+ try{const r=await ask('/api/settings',{method:'POST',body:d});
+  if(!r.restart){toast('Saved');loadForm();return}
+  toast('Saved - it restarts and joins your Wi-Fi. Then look for http://car-home-node.local, or "Visit" on its page in Home Assistant.',15000)}
+ catch(x){toast('Not saved: '+x.message,7000)}};
+document.querySelectorAll('[data-do]').forEach(b=>b.onclick=async()=>{
+ const what=b.dataset.do;if(what==='trip'&&!confirm('Reset the trip meter?'))return;
+ try{await ask('/api/do?what='+what,{method:'POST'});toast(what==='restart'?'Restarting…':what==='fetch'?'It asks the car as soon as it is parked and heard':'Done')}catch(e){toast(e.message)}});
+document.querySelectorAll('[data-copy]').forEach(b=>b.onclick=async()=>{
+ try{let t=await(await fetch(b.dataset.copy)).text();
+  const n=(S&&S.node)||'car';if(n!=='car')t=t.replace(/\b(sensor|binary_sensor|event|image|button|number|device_tracker)\.car_/g,`$1.${n}_`);
+  const a=$('#ta');a.hidden=false;a.value=t;a.focus();a.select();
+  let ok=false;try{ok=document.execCommand('copy')}catch(e){}
+  toast(ok?'Copied':'Select it all below and copy it')}catch(e){toast(e.message)}});
+$('#fwBtn').onclick=()=>$('#fw').click();
+$('#fw').onchange=e=>{const f=e.target.files[0];e.target.value='';if(!f||!confirm(`Update with ${f.name}?`))return;
+ const x=new XMLHttpRequest(),d=new FormData();d.append('fw',f);const bar=$('#bar');bar.hidden=false;
+ x.upload.onprogress=p=>bar.value=p.loaded/p.total*100;
+ x.onload=()=>{bar.hidden=true;let j={};try{j=JSON.parse(x.responseText)}catch(e){}toast(x.status===200?'Updated - it restarts':'Not updated: '+(j.error||x.status),8000)};
+ x.onerror=()=>{bar.hidden=true;toast('The upload broke off')};x.open('POST','/api/update');x.send(d)};
+poll();setInterval(poll,2000);loadForm().then(()=>{if(!saved.wifi)networks();else $('#nets').innerHTML='<option value="">look for others…</option>'}).catch(e=>toast(e.message));
+$('#nets').onfocus=()=>{if($('#nets').options.length<2)networks()};
+</script></body></html>

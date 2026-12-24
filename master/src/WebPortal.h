@@ -26,6 +26,13 @@
 
 #include <Arduino.h>
 
+/** @brief An answer of the API as text (WebPortal::answer). Free the text with memFree(). */
+struct PortalAnswer {
+    char  *text = nullptr;
+    size_t len  = 0;
+    int    code = 200;
+};
+
 /**
  * @brief AP + web server. Singleton — see @ref Portal.
  */
@@ -41,6 +48,13 @@ public:
 
     /** @brief Service HTTP. Call from loop(); returns at once when disabled. */
     void loop();
+
+    /**
+     * @brief What the page would get for GET @p path?@p query, as text - for
+     *        the node at home (AirApi.cpp). From loop(), like the server.
+     * @return false when there is no such page to read.
+     */
+    bool answer(const char *path, const char *query, PortalAnswer &out);
 
     /** @return true when the portal is running. */
     bool running() const { return _running; }

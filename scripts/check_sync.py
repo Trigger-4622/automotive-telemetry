@@ -176,8 +176,10 @@ def main():
           S2 + "/include/MasterPacket.h", "nodes/lib/TelemetryListener/MasterPacket.h"],
          "MasterPacket.h in master, both screens and the listener nodes")
     same(["master/include/DtcText.h", S1 + "/include/DtcText.h",
-          S2 + "/include/DtcText.h", "nodes/home-station/include/DtcText.h"],
-         "DtcText.h in master, both screens and the home station")
+          S2 + "/include/DtcText.h", "nodes/home-assistant/include/DtcText.h"],
+         "DtcText.h in master, both screens and the Home Assistant node")
+    same(["master/include/AirPacket.h", "nodes/lib/TelemetryListener/AirPacket.h"],
+         "AirPacket.h (the master's API by radio) in master and the listener nodes")
     for f in SHARED:
         same([S1 + "/" + f, S2 + "/" + f], f + " in both screens")
     t1, t2 = tree(S1 + "/test_host"), tree(S2 + "/test_host")
@@ -192,6 +194,8 @@ def main():
     regenerates([S1 + "/data/www/index.html", S2 + "/data/www/index.html"],
                 "master/tools/known_catalogue.py",
                 "Gauge Studio metric catalogue matches MasterPacket.h")
+    regenerates(["nodes/home-assistant/src/Catalogue.cpp"], "nodes/tools/ha_catalogue.py",
+                "the Home Assistant node's catalogue has every value of MasterPacket.h")
     for s in (S1, S2):
         studio_page(s)
 

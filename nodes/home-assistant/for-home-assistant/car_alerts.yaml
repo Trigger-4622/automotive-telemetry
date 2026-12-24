@@ -1,0 +1,96 @@
+# Messages about the car on your phone.
+#
+# Copy this file to /config/packages/car_alerts.yaml, and have these two lines
+# in configuration.yaml (once), then restart Home Assistant:
+#   homeassistant:
+#     packages: !include_dir_named packages
+#
+# notify.notify goes to every phone with the Home Assistant app. For one
+# phone alone put notify.mobile_app_<its name> in its place. Any of them can be
+# switched off in Settings > Automations.
+automation:
+  - id: car_drive_finished
+    alias: "Car: a drive is over"
+    triggers:
+      - trigger: state
+        entity_id: event.car_event
+    conditions:
+      - condition: template
+        value_template: "{{ trigger.to_state.attributes.event_type == 'drive_finished' and trigger.to_state.attributes.km | default(0) >= 1 }}"
+    actions:
+      - action: notify.notify
+        data:
+          title: "Drive over: {{ trigger.to_state.attributes.km }} km"
+          message: >-
+            {{ trigger.to_state.attributes.minutes }} minutes{% if trigger.to_state.attributes.average is defined
+            %}, {{ trigger.to_state.attributes.average }} L/100 km{% endif %}, top speed {{ trigger.to_state.attributes.top_speed }} km/h.
+
+  - id: car_trouble_code
+    alias: "Car: a new trouble code"
+    triggers:
+      - trigger: state
+        entity_id: event.car_event
+    conditions:
+      - condition: template
+        value_template: "{{ trigger.to_state.attributes.event_type == 'trouble_code' }}"
+    actions:
+      - action: notify.notify
+        data:
+          title: "Trouble code {{ trigger.to_state.attributes.code }}"
+          message: "{{ trigger.to_state.attributes.name }} ({{ trigger.to_state.attributes.computer }}, {{ trigger.to_state.attributes.kind }})"
+
+  - id: car_overheating
+    alias: "Car: overheating"
+    triggers:
+      - trigger: state
+        entity_id: event.car_event
+    conditions:
+      - condition: template
+        value_template: "{{ trigger.to_state.attributes.event_type == 'overheating' }}"
+    actions:
+      - action: notify.notify
+        data:
+          title: "The car is overheating"
+          message: "Coolant at {{ trigger.to_state.attributes.coolant }} °C."
+
+  - id: car_low_on_fuel
+    alias: "Car: home and low on fuel"
+    triggers:
+      - trigger: state
+        entity_id: sensor.car_status
+        to: Parked
+        for: "00:02:00"
+    conditions:
+      - condition: state
+        entity_id: device_tracker.car_location
+        state: home
+      - condition: numeric_state
+        entity_id: sensor.car_range
+        below: 80
+    actions:
+      - action: notify.notify
+        data:
+          title: "The car is low on fuel"
+          message: "Enough for about {{ states('sensor.car_range') }} km."
+
+  - id: car_left_open
+    alias: "Car: parked with a door open or the lights on"
+    triggers:
+      - trigger: state
+        entity_id: sensor.car_status
+        to: Parked
+        for: "00:05:00"
+    conditions:
+      - condition: or
+        conditions:
+          - {condition: state, entity_id: binary_sensor.car_boot, state: "on"}
+          - {condition: state, entity_id: binary_sensor.car_door_fl, state: "on"}
+          - {condition: state, entity_id: binary_sensor.car_door_fr, state: "on"}
+          - {condition: state, entity_id: binary_sensor.car_door_rl, state: "on"}
+          - {condition: state, entity_id: binary_sensor.car_door_rr, state: "on"}
+          - {condition: state, entity_id: binary_sensor.car_lights, state: "on"}
+    actions:
+      - action: notify.notify
+        data:
+          title: "Look at the car"
+          message: "When it was switched off, a door, the boot or the lights were still on or open."

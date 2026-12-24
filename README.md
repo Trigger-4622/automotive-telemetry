@@ -129,7 +129,7 @@ generic                  any car with CAN OBD-II          pio run -d master -e g
 | [`master/`](master/) | Master firmware, [`BRINGUP.md`](master/BRINGUP.md), [`ELM327_SMART_BRIDGE.md`](master/ELM327_SMART_BRIDGE.md), [`P1718_DIAGNOSIS.md`](master/P1718_DIAGNOSIS.md), [`configs/`](master/configs/README.md) |
 | [`screens/screen1-round/`](screens/screen1-round/) | 1.28" ESP32-C3 display, [`layouts/`](screens/screen1-round/layouts/README.md), [`enclosure/`](screens/screen1-round/enclosure/README.md) |
 | [`screens/screen2-cluster/`](screens/screen2-cluster/) | 4.3" JC4827W543 display, [`layouts/`](screens/screen2-cluster/layouts/README.md) |
-| [`nodes/`](nodes/README.md) | Reference listener boards: [`home-station/`](nodes/home-station/) (the car to Home Assistant over MQTT) and [`relay-controller/`](nodes/relay-controller/) (relays and PWM from the car's values) |
+| [`nodes/`](nodes/README.md) | Listener boards: [`home-assistant/`](nodes/home-assistant/README.md) (at home by a window: the car, its drives and trips to Home Assistant) and [`relay-controller/`](nodes/relay-controller/) (relays and PWM from the car's values) |
 | [`vehicles/`](vehicles/README.md) | Car-type forks: [`generic/`](vehicles/generic/README.md) (with its screen layouts), [`subaru/`](vehicles/subaru/README.md), [`subaru/legacy-bm-2010/`](vehicles/subaru/legacy-bm-2010/README.md) (where the owner's car's files are) |
 | [`scripts/`](scripts/) | `test_all.py`, `check_sync.py`, `make_layouts.py`, `owner_car_unchanged.py`, `cloud-setup.sh` |
 

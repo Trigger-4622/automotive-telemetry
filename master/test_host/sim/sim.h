@@ -369,6 +369,15 @@ extern int  txGlitches;        ///< Times a GPIO (not the controller) drove TX d
 /** The master's radio: each ESP-NOW packet is on air for its length at
  *  1 Mbit/s plus preamble; the send callback fires when it is done. */
 void radioQueue(size_t len, esp_now_send_cb_t cb);
+/** A station beside the displays - the node at home, asking the master's API
+ *  over ESP-NOW. toStation is handed every message of the master's: what it
+ *  broadcasts, and what it sends to one station alone (unicast) when that has
+ *  been on the air. toMaster() is the other way. */
+extern std::function<void(const uint8_t *mac, const uint8_t *data, size_t len)> toStation;
+void toMaster(const uint8_t *mac, const uint8_t *data, size_t len);
+extern double   stationLoss;             ///< This share of both is lost (0-1).
+extern uint64_t unicasts, unicastsLost;  ///< Sent by the master to a station; lost, either way.
+bool unicastQueue(const uint8_t *mac, const uint8_t *data, size_t len, esp_now_send_cb_t cb);
 extern uint64_t radioMisreads; ///< Frames misread because the radio was on air.
 /** Times the master's controller came onto the bus able to send an ACTIVE
  *  (dominant) error flag: running, error-active, its TX pad routed to it. With

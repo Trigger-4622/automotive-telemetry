@@ -31,10 +31,20 @@ BUILD = os.path.join(HERE, "build", "asan") if ASAN else os.path.join(HERE, "bui
 EXE = os.path.join(BUILD, "sim.exe" if os.name == "nt" else "sim")
 
 SOURCES = [os.path.join(ROOT, "src", f) for f in ("main.cpp", "Ssm2.cpp", "Learner.cpp", "MasterConfig.cpp", "DiagCodes.cpp", "DriveLog.cpp",
-                                                   "FwUpdate.cpp", "RawRec.cpp", "Computers.cpp", "Biu.cpp", "Mem.cpp", "Elm327.cpp",
+                                                   "FwUpdate.cpp", "RawRec.cpp", "Computers.cpp", "AirApi.cpp", "Biu.cpp", "Mem.cpp", "Elm327.cpp",
                                                    "Vehicle.cpp", "ObdChip.cpp", "WebPortal.cpp")]
 SOURCES += sorted(glob.glob(os.path.join(HERE, "sim", "*.cpp")))
 SOURCES += sorted(glob.glob(os.path.join(HERE, "tests", "*.cpp")))
+# The Home Assistant node (nodes/home-assistant), which asks the master's API by
+# radio: its own code, with its own headers (air_home; the air_* scenarios).
+NODES = os.path.join(os.path.dirname(ROOT), "nodes")
+NODE_SOURCES = [os.path.join(NODES, "home-assistant", "src", f + ".cpp") for f in
+                ("AirClient", "Catalogue", "Entities", "Fetcher", "HomeNode", "LogBook", "MasterApi", "Own", "Picture", "Publisher",
+                 "RadioPlan", "Settings")] + [os.path.join(NODES, "lib", "TelemetryListener", "TelemetryListener.cpp")]
+NODE_SOURCES = [f for f in NODE_SOURCES if os.path.exists(f)]
+SOURCES += NODE_SOURCES
+NODE_INCLUDES = ["-I" + os.path.join(NODES, "lib", "TelemetryListener"), "-I" + os.path.join(NODES, "home-assistant", "src"),
+                 "-isystem" + os.path.join(NODES, "home-assistant", "include")]
 
 AJSON = glob.glob(os.path.join(ROOT, ".pio", "libdeps", "*", "ArduinoJson", "src"))
 FLAGS = [
@@ -60,6 +70,21 @@ def find_gxx():
     sys.exit("g++ not found - install WinLibs GCC (see the top of this file)")
 
 
+def up_to_date(obj):
+    """Whether every file the compiler read for this object (its .d, from -MMD)
+    is older than it."""
+    dep = obj[:-2] + ".d"
+    if not os.path.exists(obj) or not os.path.exists(dep):
+        return False
+    with open(dep) as f:
+        files = f.read().replace("\\\n", " ").replace("\\ ", "\0").split(":", 1)[-1].split()
+    made = os.path.getmtime(obj)
+    try:
+        return all(os.path.getmtime(n.replace("\0", " ")) < made for n in files)
+    except OSError:
+        return False
+
+
 def build():
     if not AJSON:
         sys.exit("ArduinoJson not found in .pio/libdeps - run `pio run` once first")
@@ -69,11 +94,25 @@ def build():
     env.setdefault("ASAN_OPTIONS", "exitcode=66:detect_leaks=0:detect_stack_use_after_return=1:"
                                    "strict_string_checks=1")
     objs, jobs = [], []
+    # Only what has changed since the last build: an object is as good as new
+    # when the compiler, its flags and every file it was made from are.
+    how = " ".join([gxx, str(os.path.getmtime(gxx)), *FLAGS, *NODE_INCLUDES])
+    note = os.path.join(BUILD, "flags.txt")
+    same = os.path.exists(note) and open(note).read() == how
+    if not same:
+        for f in glob.glob(os.path.join(BUILD, "*.o")):
+            os.remove(f)
+        with open(note, "w") as f:
+            f.write(how)
     with cf.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as ex:
         for src in SOURCES:
             obj = os.path.join(BUILD, os.path.splitext(os.path.basename(src))[0] + ".o")
             objs.append(obj)
-            jobs.append((src, ex.submit(subprocess.run, [gxx, *FLAGS, "-c", src, "-o", obj],
+            if up_to_date(obj):
+                continue
+            node = src in NODE_SOURCES or os.path.basename(src) == "air_home.cpp"
+            flags = NODE_INCLUDES + [f for f in FLAGS if not f.startswith("-I")] if node else FLAGS
+            jobs.append((src, ex.submit(subprocess.run, [gxx, *flags, "-MMD", "-c", src, "-o", obj],
                                         capture_output=True, text=True, env=env)))
         warnings = 0
         for src, j in jobs:
@@ -83,6 +122,8 @@ def build():
                 print(out)
                 warnings += out.count("warning:")
             if r.returncode:
+                if os.path.exists(os.path.join(BUILD, os.path.splitext(os.path.basename(src))[0] + ".o")):
+                    os.remove(os.path.join(BUILD, os.path.splitext(os.path.basename(src))[0] + ".o"))
                 sys.exit("compile failed: " + os.path.basename(src))
     # Static: no runtime DLLs, so another MinGW on the PATH (Git has one)
     # cannot slip in an older libstdc++ or winpthread. (AddressSanitizer cannot
