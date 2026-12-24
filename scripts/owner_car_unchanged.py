@@ -37,6 +37,11 @@ reference: one with the value's row taken out of the PID table, which must do
 the same to the frame and the packet, and the real one, which must ask the car
 the same questions as often.
 
+fuzz_portal has a phone load the portal's page at its own pace, so a longer page
+moves what comes after by some milliseconds. Whether that is all there is to a
+difference there: --keep, main's PORTAL_HTML_GZ into the copy's WebPortal.cpp
+(and out with any new key of the settings file), and the same again.
+
 The reference is checked out into a temporary git worktree (never the branch
 itself) and gets two one-line hooks and sim_trace.cpp, test-harness files
 only. Needs what master/test_host/run.py needs (g++, ArduinoJson from one
