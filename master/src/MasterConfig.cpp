@@ -235,6 +235,7 @@ void MasterConfig::loadDefaults() {
     sleepIdleS   = 90;
     ecuId[0] = ecuSysId[0] = ecuFlags[0] = ecuCalId[0] = vin[0] = '\0';
     ssmRemoved.clear();
+    airNode[0] = '\0';
     dtcPollS = 60;
     dtcAllEcus = false;
     oilEveryKm = 7500; oilAtKm = -1;
@@ -626,6 +627,7 @@ void MasterConfig::toJson(JsonDocument &doc) const {
     doc["ap_ssid"]      = copied(apSsid);
     doc["ap_pass"]      = copied(apPass);
     doc["portal_on"]    = portalOn;
+    doc["air_node"]     = copied(airNode);
     doc["ssm_gap"]      = ssmGapMs;
     doc["ssm_batch"]    = ssmBatchMax;
     doc["ssm_switches"] = ssmSwitches;
@@ -941,6 +943,14 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
         if (strlen(s) < sizeof(apPass)) strlcpy(apPass, s, sizeof(apPass));
         else log_w("config: Wi-Fi password refused - it takes up to %u characters",
                    (unsigned)(sizeof(apPass) - 1));
+    }
+    // The node at home that may read the API by radio: an address, or nobody.
+    if (v["air_node"].is<const char *>()) {
+        const char *s = v["air_node"].as<const char *>();
+        bool ok = strlen(s) == 17;
+        for (int i = 0; ok && i < 17; i++) ok = i % 3 == 2 ? s[i] == ':' : isxdigit((unsigned char)s[i]);
+        if (ok || !*s) strlcpy(airNode, s, sizeof(airNode));
+        else log_w("config: \"%s\" is no address (AA:BB:CC:DD:EE:FF) - the node at home stays as it was", s);
     }
     if (v["ecu_id"].is<const char *>())
         strlcpy(ecuId, v["ecu_id"].as<const char *>(), sizeof(ecuId));

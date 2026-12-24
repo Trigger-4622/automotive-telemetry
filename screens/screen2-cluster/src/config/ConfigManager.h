@@ -26,6 +26,8 @@
  *   POST /api/asset        multipart upload → /assets/<basename>
  *   POST /api/asset/delete ?name=<file> remove an asset
  *   POST /api/peaks/reset  zero all peak values
+ *   GET  /api/book         what the display remembers of the car (CarBook.h)
+ *   POST /api/book/clear   {"what": "map" | "tanks" | "computers" | "all"}
  *   POST /api/reboot       apply layout by restarting
  */
 #pragma once

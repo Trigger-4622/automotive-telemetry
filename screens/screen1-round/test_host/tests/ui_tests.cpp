@@ -2521,6 +2521,7 @@ static void addHeavyScreens(JsonArray s) {
     p["type"] = "park"; p["view"] = "path";
     s.add<JsonObject>()["type"] = "dash";
     s.add<JsonObject>()["type"] = "cluster";
+    for (const char *t : {"engine_map", "battery", "fuel_test", "inspection", "computers"}) s.add<JsonObject>()["type"] = t;
 }
 
 /* The figures the layout guard works with hold: every screen of the shipped
@@ -2549,6 +2550,7 @@ SCENARIO(screen_room) {
         const char *type = s[i]["type"] | "arc_gauge";
         const size_t n = host::deviceBytes(UI._screens[i].scr);
         if (n > worst) { worst = n; at = i; }
+        if (UI._screens[i].health >= 0) printf("    %s %zu B\n", type, n);
         CHECK(n <= UIBuilder::screenRoom(type), "screen %zu (%s): %zu of the %zu bytes its kind is given",
               i, type, n, UIBuilder::screenRoom(type));
     }
@@ -2654,6 +2656,9 @@ static int screenId(const char *id) {
     return -1;
 }
 
+/** The owner's own channel for the steering angle sensor (config28). */
+static constexpr uint16_t CH_STEERING_SENSOR = 0x3027;
+
 /** The car at a steady 62 km/h in D, warm, figures as the owner's drives had them
  *  (Dec 2 and Dec 4: coolant 91, CVT fluid 58, 14.3 V, A/F learning about -9 %). */
 static void cruise() {
@@ -2679,6 +2684,11 @@ static void cruise() {
         {METRIC_ID_ROAD_ROLL, -1.2f}, {METRIC_ID_SSM_ROUGH_C1, 0}, {METRIC_ID_SSM_ROUGH_C2, 0},
         {METRIC_ID_SSM_ROUGH_C3, 0}, {METRIC_ID_SSM_ROUGH_C4, 0}, {METRIC_ID_DOOR_FL, 0},
         {METRIC_ID_SEATBELT, 0}, {METRIC_ID_HANDBRAKE, 0}, {METRIC_ID_MIL, 0},
+        // His computers' other values, the self-tests of Dec 4, and a battery as good as full.
+        {METRIC_ID_EPB_STATE, 1}, {METRIC_ID_DOOR_FR, 0}, {METRIC_ID_TRUNK, 0}, {METRIC_ID_FUEL_CUT, 0},
+        {CH_STEERING_SENSOR, -4}, {METRIC_ID_FUEL_RATE, 4.6f}, {METRIC_ID_SELF_TESTS, 0x07E901},
+        {METRIC_ID_DIST_CLEARED, 95}, {METRIC_ID_RUN_TIME, 1200}, {METRIC_ID_BATT_CURRENT, 3},
+        {METRIC_ID_BATT_TEMP, 31}, {METRIC_ID_SSM_ALT_MODE, 0},
     };
     for (auto &x : k) car.set(x.id, x.v);
     car.set(METRIC_ID_GEAR_LEVER, 'D');
@@ -2835,6 +2845,46 @@ static void misfireAlert(int rough) {
     run(12000);
 }
 
+/** One of the car's computers stops while the others talk on, on either daily layout: its
+ *  page comes up, and no card; half a minute of it at most, the lamp on as long as it
+ *  lasts; and a quarter of one after it talks again. The ignition going off is not that. */
+static void silentAlert(int page) {
+    auto gearbox = [](bool talks) {
+        if (talks) { cruise(); return; }
+        for (int id : {METRIC_ID_TURBINE_RPM, METRIC_ID_CVT_RATIO, METRIC_ID_ATF_TEMP}) car.drop((uint16_t)id);
+    };
+    gearbox(true);
+    run(4000);
+    CHECK((int)UI._active == 0, "silent: not at home to begin with (%zu)", UI._active);
+    gearbox(false);
+    run(3900);
+    CHECK((int)UI._active == page, "silent: the gearbox computer 3.9 s gone, on %zu, want %d", UI._active, page);
+    run(1500);
+    CHECK((int)UI._active == page && !alertShown() && lampOn("silent"), "silent: its page, no card over it (%zu)", UI._active);
+    shot("daily_silent_computer");
+    run(28500);
+    CHECK((int)UI._active == 0 && lampOn("silent") && !alertShown(), "silent: half a minute of it, on %zu, the lamp %d", UI._active,
+          lampOn("silent"));
+    gearbox(true);
+    run(12500);
+    CHECK(!lampOn("silent"), "silent: talking for 12 s, the lamp still on");
+    gearbox(false);
+    run(5000);
+    CHECK((int)UI._active == page, "silent: a second time, on %zu", UI._active);
+    gearbox(true);
+    run(12000);
+    CHECK((int)UI._active == page, "silent: 12 s after it talks again, already on %zu", UI._active);
+    run(5000);
+    CHECK((int)UI._active == 0, "silent: 17 s after, still on %zu", UI._active);
+    // The ignition off: engine, gearbox and steering stop as one, the others talk on.
+    for (int id : {(int)METRIC_ID_TORQUE_NM, (int)METRIC_ID_TORQUE_REQ_NM, (int)METRIC_ID_FUEL_CUT, (int)CH_STEERING_SENSOR,
+                   (int)METRIC_ID_TURBINE_RPM, (int)METRIC_ID_CVT_RATIO, (int)METRIC_ID_ATF_TEMP}) car.drop((uint16_t)id);
+    run(30000);
+    CHECK((int)UI._active == 0 && !lampOn("silent"), "silent: the ignition off brought up %zu", UI._active);
+    cruise();
+    run(3000);
+}
+
 /** Knock, on either daily layout, as the drive of Dec 2 had it. The master
  *  repeats a reading until its next one, 1.2 s later with the car's settings
  *  (master's ssm_alert_pace), so the display counts time: two readings are
@@ -2969,6 +3019,7 @@ SCENARIO(layout_daily) {
     CHECK((int)UI._active == 0, "daily: CVT fluid cooled, on %zu, want the dash", UI._active);
     run(30000);                                            // the cards those raised are gone
 
+    silentAlert(screenId("computers"));
     knockAlert(engine);
 
     misfireAlert(rough);
@@ -3059,6 +3110,7 @@ SCENARIO(layout_daily) {
     car.set(METRIC_ID_ROAD_GRADE, 2);
     run(5800);
     CHECK((int)UI._active == 0, "daily: level again, on %zu", UI._active);
+    silentAlert(screenId("computers"));
     knockAlert(engine);
     misfireAlert(rough);
     for (auto &l : host::logs) CHECK(l[0] != 'E', "daily: error logged: %s", l.c_str());
@@ -3853,6 +3905,718 @@ SCENARIO(num_text) {
     printf("    %d figures as printf writes them\n", n);
 }
 
+/* ═══════════════════════ the pages about its health ══════════════════════ */
+
+/** What the health page on show says, as it was last looked at. */
+static std::vector<std::string> g_says;
+static bool says(const char *t) { return std::find(g_says.begin(), g_says.end(), t) != g_says.end(); }
+static std::string allSaid() {
+    std::string s;
+    for (auto &t : g_says) s += (s.empty() ? "'" : ", '") + t + "'";
+    return s;
+}
+/** Look at page @p k (0 the first) of the health pages now. */
+static void lookAt(int k) {
+    healthSays = [](const char *t, int width, int room) {
+        g_says.push_back(t);
+        CHECK(width <= room, "'%s' is %d wide and has %d", t, width, room);
+    };
+    g_says.clear();
+    UI._healths[(size_t)k].lastMs = 0;
+    healthUpdate(UI._healths[(size_t)k], millis());
+    healthSays = nullptr;
+}
+
+static const char *const HEALTH[] = {"engine_map", "battery", "fuel_test", "inspection", "computers"};
+/** The five pages first, the shipped ones after them, none by itself. */
+static JsonDocument healthLayout() {
+    JsonDocument d = noAutoScreens(), old;
+    JsonArray s = d["screens"].as<JsonArray>();
+    old.set(s);
+    s.clear();
+    for (const char *t : HEALTH) s.add<JsonObject>()["type"] = t;
+    // The owner's steering sensor is a channel of his own.
+    static const struct { const char *name; uint16_t a, b; bool ign; } C[] = {
+        {"Engine", METRIC_ID_TORQUE_NM, METRIC_ID_TORQUE_REQ_NM, true}, {"Gearbox", METRIC_ID_TURBINE_RPM, METRIC_ID_CVT_RATIO, true},
+        {"Brakes", METRIC_ID_WHEEL_FL, METRIC_ID_YAW_RATE, false}, {"Dash", METRIC_ID_FUEL_FLOW, METRIC_ID_ODOMETER, false},
+        {"Body", METRIC_ID_DOOR_FL, METRIC_ID_SEATBELT, false}, {"Steering", 0x3027, 0, true}};
+    for (auto &c : C) {
+        JsonObject o = s[4]["computers"].add<JsonObject>();
+        o["label"] = c.name;
+        o["metric_id"] = c.a;
+        if (c.b) o["metric_id_2"] = c.b;
+        if (c.ign) o["ignition"] = true;
+    }
+    for (JsonVariantConst v : old.as<JsonArrayConst>()) if (s.size() < 8) s.add(v);
+    return d;
+}
+/** @p s seconds of driving without drawing any of it. */
+static void ride(float s, const std::function<void(float)> &each = nullptr) {
+    for (int k = 0, n = (int)lroundf(s * 4); k < n; k++) {
+        if (each) each((float)k / 4);
+        host::setMillis(millis() + 250);
+        car.send();
+        Book.tick(millis());
+    }
+}
+static void at(float rpm, float nm, float kmh) {
+    car.set(METRIC_ID_RPM, rpm);
+    car.set(METRIC_ID_TORQUE_NM, nm);
+    car.set(METRIC_ID_SPEED, kmh);
+}
+
+/* What the five pages look like: with nothing known, and with figures like those of the
+ * owner's drives of Dec 2 and Dec 4. */
+SCENARIO(health_pages) {
+    JsonDocument d = healthLayout();
+    boot(d);
+    for (int k = 0; k < 5; k++) {
+        UI.loadScreen((size_t)k, true);
+        run(500);
+        lookAt(k);
+        shot(std::string("health_") + HEALTH[k] + "_nothing");
+    }
+    // His map: load bands of 30 Nm from below, the correction learned in each.
+    static const float MAP[6][5] = {{-11, -10, -10, 0, 0}, {-12, -9, 0, 0, 0}, {0, -7, -10, -8, 0},
+                                    {0, -7, -7, 0, 0}, {0, -6, -6, -6, 0}, {0, -6, -5, -5, 0}};
+    static const float RPM[5] = {800, 1250, 1750, 2500, 3500};
+    cruise();
+    car.set(0x3027, -4);
+    car.set(METRIC_ID_FUEL_RATE, 4.6f);
+    car.set(METRIC_ID_FUEL_LEVEL, 30);
+    car.set(METRIC_ID_SELF_TESTS, 0x07E921);
+    ride(200);
+    for (int r = 0; r < 6; r++)
+        for (int c = 0; c < 5; c++) {
+            if (MAP[r][c] == 0) continue;
+            at(RPM[c], 15.0f + 30 * r, 40);
+            car.set(METRIC_ID_SSM_AF_LEARN, MAP[r][c]);
+            ride(8);
+        }
+    // Cylinder 4: 5 and 1 misfires light at 1,250, 7 at 68 Nm.
+    at(1384, 21, 34); ride(2); car.set(METRIC_ID_SSM_ROUGH_C4, 5); ride(2); car.set(METRIC_ID_SSM_ROUGH_C4, 0); ride(2);
+    at(1148, 21, 34); ride(2); car.set(METRIC_ID_SSM_ROUGH_C4, 1); ride(2); car.set(METRIC_ID_SSM_ROUGH_C4, 0); ride(2);
+    at(1145, 68, 34); ride(2); car.set(METRIC_ID_SSM_ROUGH_C4, 7); ride(2); car.set(METRIC_ID_SSM_ROUGH_C4, 0); ride(2);
+    // Knock: -6.75 at 1,473 rpm, -5 at 1,519 and 112 Nm.
+    at(1519, 112, 82); ride(2); car.set(METRIC_ID_SSM_FINE_KNOCK, -5); ride(3);
+    at(1473, 21, 81); ride(2); car.set(METRIC_ID_SSM_FINE_KNOCK, -6.75f); ride(3); car.set(METRIC_ID_SSM_FINE_KNOCK, 0); ride(2);
+    at(1250, 75, 62); car.set(METRIC_ID_SSM_AF_LEARN, -7); ride(1500);
+    // The car off for a while and on again, 40 litres more: another tank.
+    at(0, 0, 0); ride(20);
+    car.radio = false;
+    for (int k = 0; k < 300; k++) { host::setMillis(millis() + 250); Book.tick(millis()); }
+    car.radio = true;
+    car.set(METRIC_ID_FUEL_LEVEL, 92); car.set(METRIC_ID_SELF_TESTS, 0x07E901); car.set(METRIC_ID_DIST_CLEARED, 95);
+    car.set(METRIC_ID_BATT_TEMP, 31); car.set(METRIC_ID_SSM_ALT_MODE, 0); car.set(METRIC_ID_BATT_CURRENT, 38);
+    car.set(METRIC_ID_RUN_TIME, 1);
+    at(1250, 75, 50); car.set(METRIC_ID_FUEL_RATE, 4.7f);
+    const uint32_t t0 = millis();
+    ride(900, [&](float t) {
+        const float s = (millis() - t0) / 1000.0f;
+        car.set(METRIC_ID_RUN_TIME, s);
+        car.set(METRIC_ID_BATT_CURRENT, 38 * expf(-t / 260) + 3 + 2 * sinf(t / 9) - (fmodf(t, 240) > 220 ? 16 : 0));
+        if (fabsf(t - 300) < 0.1f) car.set(METRIC_ID_SSM_FINE_KNOCK, -0.5f);
+        if (fabsf(t - 304) < 0.1f) car.set(METRIC_ID_SSM_FINE_KNOCK, 0);
+    });
+    for (int k = 0; k < 5; k++) {
+        UI.loadScreen((size_t)k, true);
+        run(900);
+        lookAt(k);
+        printf("    %s: %s\n", HEALTH[k], allSaid().c_str());
+        shot(std::string("health_") + HEALTH[k]);
+        if (k) continue;
+        for (const char *layer : {"knock", "misfires"}) {
+            CHECK(healthTap(UI._healths[0]), "a tap on the engine map");
+            run(400);
+            lookAt(0);
+            shot(std::string("health_engine_map_") + layer);
+        }
+        healthTap(UI._healths[0]);
+    }
+    // The gearbox gone, the others talking.
+    for (uint16_t id : {METRIC_ID_TURBINE_RPM, METRIC_ID_CVT_RATIO, METRIC_ID_ATF_TEMP}) car.drop(id);
+    run(4500);
+    lookAt(4);
+    printf("    silent: %s\n", allSaid().c_str());
+    shot("health_computers_silent_card");
+    UI.acknowledgeAlert();
+    run(9000);
+    shot("health_computers_silent");
+}
+
+/** A display started again with what its flash holds: another book, read from the same file. */
+static CarBook reborn(uint8_t parts = CarBook::ALL) {
+    CarBook b;
+    b.want(parts);
+    b.begin();
+    return b;
+}
+static const MapCell &cell(float rpm, float nm) {
+    int c = 0;
+    while (c < MAP_COLS - 1 && rpm >= MAP_RPM[c]) c++;
+    return Book.map().cell[std::min((int)(std::max(nm, 0.0f) / Book.map().step), MAP_ROWS - 1)][c];
+}
+
+/* The engine map: what the engine computer has learned goes to where the engine is, a
+ * misfire and a pull of the timing to where it was when they happened - and it is there
+ * again after the ignition was off. */
+SCENARIO(engine_map) {
+    JsonDocument d = healthLayout();
+    boot(d);
+    CHECK(Book.mapAt() < 0 && Book.map().km == 0, "nothing on it, and no place without an engine");
+    at(1250, 75, 60);
+    car.set(METRIC_ID_SSM_AF_LEARN, -7);
+    ride(60);
+    CHECK(fabsf(cell(1250, 75).corr + 7) < 0.01f && cell(1250, 75).secs >= 58, "-7 %% learned at 1,250 rpm and 75 Nm: %.2f in %u s",
+          cell(1250, 75).corr, cell(1250, 75).secs);
+    CHECK(fabsf(Book.map().km - 1.0f) < 0.02f, "a minute at 60 is 1 km: %.3f", Book.map().km);
+    // Another figure there: the mean moves, and forgets what is long ago.
+    car.set(METRIC_ID_SSM_AF_LEARN, -3);
+    ride(60);
+    CHECK(fabsf(cell(1250, 75).corr + 5) < 0.2f, "as long at -3: half way, %.2f", cell(1250, 75).corr);
+    ride(1500);
+    CHECK(cell(1250, 75).secs == MAP_MEMORY_S && fabsf(cell(1250, 75).corr + 3) < 0.05f, "25 minutes on: %.2f", cell(1250, 75).corr);
+    // On the overrun with the fuel cut there is nothing to correct.
+    at(1700, -20, 60);
+    car.set(METRIC_ID_FUEL_CUT, 1);
+    ride(20);
+    CHECK(!cell(1700, 0).secs, "fuel cut: nothing learned (%u s)", cell(1700, 0).secs);
+    car.set(METRIC_ID_FUEL_CUT, 0);
+    ride(10);
+    CHECK(cell(1700, 0).secs >= 8, "the engine turned by the car, fuel on: the lightest band (%u s)", cell(1700, 0).secs);
+
+    // Cylinder 4 misfires at 1,145 rpm under 68 Nm; the driver lifts, and the reading comes then.
+    for (uint16_t id = METRIC_ID_SSM_ROUGH_C1; id <= METRIC_ID_SSM_ROUGH_C4; id++) car.set(id, 0);
+    at(1145, 68, 40);
+    ride(3);
+    at(2200, 10, 40);
+    ride(0.25f);
+    car.set(METRIC_ID_SSM_ROUGH_C4, 5);
+    ride(0.25f);
+    ride(3);
+    car.set(METRIC_ID_SSM_ROUGH_C4, 0);
+    ride(2);
+    const MapCell &m = cell(1145, 68);
+    CHECK(m.misfires == 5 && m.times == 1 && m.cyls == 8 && !cell(2200, 10).misfires, "5 misfires of cylinder 4 where the engine was: %u, %u time(s), cylinders %X; %u where it is",
+          m.misfires, m.times, m.cyls, cell(2200, 10).misfires);
+    // The counter begins again from nothing: 2 more of cylinder 1 at the same place.
+    at(1145, 68, 40);
+    ride(3);
+    car.set(METRIC_ID_SSM_ROUGH_C1, 2);
+    ride(1);
+    car.set(METRIC_ID_SSM_ROUGH_C1, 0);
+    ride(1);
+    CHECK(m.misfires == 7 && m.times == 2 && m.cyls == 9 && Book.map().misfires[0] == 2 && Book.map().misfires[3] == 5,
+          "and 2 of cylinder 1: %u, %u times, cylinders %X", m.misfires, m.times, m.cyls);
+
+    // Knock: what was learned long ago is no event; its going further down is one.
+    car.set(METRIC_ID_SSM_FINE_KNOCK, -3);
+    at(1300, 130, 60);
+    ride(5);
+    CHECK(!cell(1300, 130).knock, "the first reading, -3, is what the computer had learned before");
+    car.set(METRIC_ID_SSM_FINE_KNOCK, -5.25f);
+    ride(2);
+    at(2600, 160, 80);
+    ride(5);
+    car.set(METRIC_ID_SSM_FINE_KNOCK, -1);
+    ride(5);
+    CHECK(cell(1300, 130).knock == -525 && !cell(2600, 160).knock, "pulled to 5.25 there (%d), not where it is still shown (%d)",
+          cell(1300, 130).knock, cell(2600, 160).knock);
+
+    // What the page says of all this, layer by layer.
+    UI.loadScreen(0, true);
+    run(600);
+    lookAt(0);
+    CHECK(says("FUEL CORRECTION %") && says("-3") && says(ROUND ? "C1:2, C4:5" : "MISFIRES: C1:2, C4:5"), "the map says %s", allSaid().c_str());
+    CHECK(UI.tapPage(), "a tap is the map's");
+    lookAt(0);
+    CHECK(says("5.2") && says("TIMING PULLED \xC2\xB0"), "the next layer says %s", allSaid().c_str());
+    UI.tapPage();
+    lookAt(0);
+    CHECK(says("MISFIRES") && says("7"), "and the third %s", allSaid().c_str());
+    UI.tapPage();
+    lookAt(0);
+    CHECK(says("FUEL CORRECTION %"), "and round again");
+    UI.loadScreen(1, true);
+    run(500);
+    CHECK(!UI.tapPage(), "a tap on the battery means nothing to it");
+
+    // The ignition goes off while the car stands: kept at the stop, and there again.
+    at(800, 25, 0);
+    ride(8);
+    CHECK(hostfs::files.count("/carbook.bin") == 1, "written at a stop");
+    const CarBook after = reborn();
+    CHECK(after.map().cell[2][1].misfires == 7 && fabsf(after.map().cell[2][1].corr + 3) < 0.05f && after.map().misfires[3] == 5 &&
+          fabsf(after.map().km - Book.map().km) < 0.1f, "after the ignition was off: %u misfires, %.2f %%, %.2f km",
+          after.map().cell[2][1].misfires, after.map().cell[2][1].corr, after.map().km);
+    // Cleared from the studio, or with other bands: a new map.
+    CarBook other;
+    other.want(CarBook::MAP);
+    other.loadBands(METRIC_ID_ENGINE_LOAD, 15);
+    other.begin();
+    CHECK(other.map().km == 0 && other.map().metric == METRIC_ID_ENGINE_LOAD && !other.map().cell[2][1].secs, "other bands: a new map");
+    Book.clear(CarBook::MAP);
+    CHECK(!reborn().map().cell[2][1].misfires && reborn().map().km == 0, "cleared, and gone from the flash");
+}
+
+/* The battery: what comes and goes, since the start; what standing had cost it once the
+ * charging has died away; and the voltage where the car gives no current. */
+SCENARIO(battery_page) {
+    JsonDocument d = healthLayout();
+    boot(d);
+    UI.loadScreen(1, true);
+    run(500);
+    // The ignition on, the current not read yet: the voltage stands in.
+    at(0, 0, 0);
+    car.set(METRIC_ID_BATT_VOLTAGE, 12.3f);
+    ride(12);
+    lookAt(1);
+    CHECK(says("12.3") && says("NOT CHARGING") && Book.battery().byVolts, "without a current the voltage: %s", allSaid().c_str());
+    CHECK(says(ROUND ? "NO CURRENT READ" : "NO BATTERY CURRENT IS READ"), "and it says why");
+
+    // Started: 40 A in, dying away over some minutes to 2 A.
+    at(1200, 40, 50);
+    car.set(METRIC_ID_BATT_VOLTAGE, 14.3f);
+    car.set(METRIC_ID_BATT_TEMP, 31);
+    double ah = 0;
+    ride(300, [&](float t) {
+        const float a = 40 * expf(-t / 240) + 1;
+        car.set(METRIC_ID_RUN_TIME, t);
+        car.set(METRIC_ID_BATT_CURRENT, a);
+        ah += a / 14400.0;
+    });
+    const BatteryBook &b = Book.battery();
+    CHECK(!b.byVolts && b.known && !b.full && fabsf(b.net - (float)ah) < 0.05f, "%.2f Ah put in so far, not full yet: %.2f", ah, b.net);
+    lookAt(1);
+    CHECK(says("+12") && says("GOING IN"), "12 A going in: %s", allSaid().c_str());
+    ride(1200, [&](float t) { car.set(METRIC_ID_BATT_CURRENT, 40 * expf(-(t + 300) / 240) + 1); });
+    CHECK(b.full && b.cost > 2.2f && b.cost < 3.1f, "the stop had cost %.2f Ah (40 A for 240 s is 2.7)", b.cost);
+    lookAt(1);
+    char want[48];
+    NumLine(want, sizeof want) << (ROUND ? "LAST STOP: " : "THE LAST STOP COST ABOUT ");
+    std::string cost = want;
+    numText(want, sizeof want, b.cost, 1);
+    cost += std::string(want) + " Ah";
+    CHECK(says(cost.c_str()), "'%s' on the page: %s", cost.c_str(), allSaid().c_str());
+    // 25 minutes in 60 bars: two became one, twice, and the first is still the highest.
+    CHECK(b.bars * b.barS >= 1440 && b.bars <= BATT_BARS && b.barS == 40, "%d bars of %u s", b.bars, b.barS);
+    CHECK(b.bar[0] > 30 && b.bar[b.bars - 1] <= 2, "from %d A to %d", b.bar[0], b.bar[b.bars - 1]);
+    // The lights on at idle, more than the alternator gives.
+    car.set(METRIC_ID_BATT_CURRENT, -8.4f);
+    ride(60);
+    lookAt(1);
+    CHECK(says("-8") && says("GOING OUT") && b.bar[b.bars - 1] < 0, "8 A going out: %s", allSaid().c_str());
+
+    // A display switched on in the middle of a drive does not know what the stop had cost.
+    CarBook late;
+    late.want(CarBook::BATTERY);
+    car.set(METRIC_ID_RUN_TIME, 2000);
+    car.set(METRIC_ID_BATT_CURRENT, 1);
+    for (int k = 0; k < 2000; k++) {
+        host::setMillis(millis() + 250);
+        car.send();
+        late.tick(millis());
+    }
+    CHECK(!late.battery().known, "started long before the display: no figure for the stop");
+    // The car off for the night: the next start begins anew.
+    car.radio = false;
+    for (int k = 0; k < 400; k++) { host::setMillis(millis() + 250); Book.tick(millis()); }
+    CHECK(!Book.battery().bars && !Book.battery().full, "a minute without the master: another drive");
+    car.radio = true;
+}
+
+/* One tank against the next. The sender swings by eight per cent on his drives, and more
+ * on a hill: no fill-up. A real one, seen a minute and a half after the start, takes what
+ * was driven since with it. */
+SCENARIO(fuel_test_page) {
+    JsonDocument d = healthLayout();
+    boot(d);
+    auto level = [](float pct) {
+        return [pct](float t) { car.set(METRIC_ID_FUEL_LEVEL, pct + 5 * sinf(t / 7) + 3 * sinf(t / 41)); };
+    };
+    at(1300, 70, 60);
+    car.set(METRIC_ID_FUEL_RATE, 5.4f);                  // 9 L/100 km at 60 km/h
+    car.set(METRIC_ID_SSM_AF_LEARN, -6);
+    ride(1200, level(42));
+    CHECK(Book.tanks() == 1, "one tank so far: %d", Book.tanks());
+    const Tank t = Book.tank(0);
+    CHECK(fabsf(t.km - 20) < 0.1f && fabsf(t.per100() - 9) < 0.05f && fabsf(t.correction() + 6) < 0.05f, "20 km at 9.0, -6 %%: %.2f km %.2f L/100 %.2f %%",
+          t.km, t.per100(), t.correction());
+    car.set(METRIC_ID_SSM_FINE_KNOCK, 0); ride(2);
+    car.set(METRIC_ID_SSM_FINE_KNOCK, -6.75f); ride(2);
+    car.set(METRIC_ID_SSM_FINE_KNOCK, 0); ride(2);
+    // Up a hill for ten minutes, the reading 9 % high; stopped and started again on it.
+    for (int start = 0; start < 4; start++) {
+        at(0, 0, 0); ride(30);
+        at(1300, 70, 60); ride(600, level(start & 1 ? 40 : 49));
+    }
+    CHECK(Book.tanks() == 1, "a swinging sender and a hill are no fill-up: %d tanks", Book.tanks());
+    const float before = Book.tank(0).km;
+
+    // Filled with the engine off; the reading climbs for some minutes after the start.
+    at(0, 0, 0);
+    ride(20);
+    const uint32_t s0 = millis();
+    at(1300, 70, 60);
+    ride(700, [&](float) {
+        const float s = (millis() - s0) / 1000.0f;
+        car.set(METRIC_ID_FUEL_LEVEL, 96 - 50 * expf(-s / 120) + 5 * sinf(s / 7));
+    });
+    CHECK(Book.tanks() == 2, "filled: a second tank, and one only (%d)", Book.tanks());
+    CHECK(fabsf(Book.tank(1).km - before) < 0.1f && fabsf(Book.tank(0).km - 11.67f) < 0.2f, "%.1f km on the last, all since the start on this one: %.2f",
+          Book.tank(1).km, Book.tank(0).km);
+    CHECK(Book.tank(1).knock < -6.7f && Book.tank(0).knock == 0, "the knock stays with the tank it was on (%.2f, %.2f)", Book.tank(1).knock, Book.tank(0).knock);
+    UI.loadScreen(2, true);
+    run(600);
+    lookAt(2);
+    CHECK(says("6.8") && says("0.0") && says("9.0") && says("-6.0"), "the page: %s", allSaid().c_str());
+
+    // Idling, light and pulling count alike, however long each: traffic against motorway.
+    Tank town, road;
+    town.corr[0] = -12 * 900; town.corrS[0] = 900; town.corr[1] = -9 * 60; town.corrS[1] = 60; town.corr[2] = -6 * 60; town.corrS[2] = 60;
+    road.corr[0] = -12 * 60; road.corrS[0] = 60; road.corr[1] = -9 * 60; road.corrS[1] = 60; road.corr[2] = -6 * 900; road.corrS[2] = 900;
+    CHECK(fabsf(town.correction() + 9) < 0.01f && fabsf(road.correction() + 9) < 0.01f, "the same fuel reads the same: %.2f in town, %.2f on the road",
+          town.correction(), road.correction());
+
+    // The power goes in the middle of a drive: what was not written is lost, no more.
+    at(800, 25, 0); ride(80);
+    at(1300, 70, 60); ride(120);
+    const CarBook after = reborn();
+    CHECK(after.tanks() == 2 && Book.tank(0).km - after.tank(0).km < 2.1f && after.tank(0).km > 11, "after a power cut: %d tanks, %.2f of %.2f km",
+          after.tanks(), after.tank(0).km, Book.tank(0).km);
+    // Four are kept, the oldest goes.
+    for (int k = 0; k < 4; k++) {
+        car.set(METRIC_ID_FUEL_LEVEL, 30); at(0, 0, 0); ride(10); at(1300, 70, 60); ride(2400);
+        car.set(METRIC_ID_FUEL_LEVEL, 95); at(0, 0, 0); ride(10); at(1300, 70, 60); ride(300);
+    }
+    CHECK(Book.tanks() == TANKS, "%d tanks kept", Book.tanks());
+    Book.clear(CarBook::TANK);
+    CHECK(Book.tanks() == 1 && Book.tank(0).km == 0, "cleared from the studio");
+}
+
+/* The self-tests, from the bits the car gives: his on Dec 4, all open after clearing the
+ * codes, and a car with others. How many are left is a value of the display's own. */
+SCENARIO(inspection_page) {
+    JsonDocument d = healthLayout();
+    JsonArray s = d["screens"].as<JsonArray>();
+    s[3]["swipe"] = false;
+    s[3]["hold_ms"] = 0;
+    JsonObject w = s[3]["show_when"].add<JsonObject>();
+    w["metric_id"] = "0xE002";
+    w["op"] = "==";
+    w["value"] = 0;
+    boot(d);
+    cruise();
+    car.set(METRIC_ID_SELF_TESTS, 0x07E901);
+    car.set(METRIC_ID_DIST_CLEARED, 95);
+    run(800);
+    lookAt(3);
+    CHECK(says("7 OF 8 DONE") && says(ROUND ? "AIR PUMP" : "SECONDARY AIR") && says("CATALYST") && says("NO TROUBLE CODES") &&
+          says(ROUND ? "CLEARED 95 km AGO" : "95 km SINCE CODES WERE CLEARED"), "Dec 4: %s", allSaid().c_str());
+    CHECK(!says(ROUND ? "VAPOUR" : "FUEL VAPOUR"), "nothing the car has not");
+    MetricSample m;
+    CHECK(Telemetry.peek(LOCAL_ID_TESTS_LEFT, m) && m.raw == 1 && !m.stale, "one left, for a rule or a gauge");
+    CHECK(UI._active != 3, "its rule waits for none");
+    car.set(METRIC_ID_SELF_TESTS, 0x77E9E9);
+    car.set(METRIC_ID_DTC_TOTAL, 2);
+    run(400);
+    lookAt(3);
+    CHECK(says("0 OF 8 DONE") && says("2 TROUBLE CODES"), "the codes just cleared: %s", allSaid().c_str());
+    car.set(METRIC_ID_MIL, 1);
+    run(300);
+    lookAt(3);
+    CHECK(says(ROUND ? "ENGINE LIGHT ON" : "CHECK ENGINE LIGHT ON"), "the light: %s", allSaid().c_str());
+    car.set(METRIC_ID_MIL, 0);
+    car.set(METRIC_ID_DTC_TOTAL, 0);
+    car.set(METRIC_ID_SELF_TESTS, 0x07E900);
+    run(900);
+    CHECK(UI._active == 3, "all done: its rule brings it up (page %zu)", UI._active);
+    lookAt(3);
+    CHECK(says("8 OF 8 DONE"), "and it says so: %s", allSaid().c_str());
+    // Every test there is, and a diesel's names.
+    car.set(METRIC_ID_SELF_TESTS, 0x07FFFF);
+    run(300);
+    lookAt(3);
+    CHECK(says("3 OF 11 DONE") && says(ROUND ? "HEATED CAT" : "HEATED CATALYST"), "eleven tests: %s", allSaid().c_str());
+    shot("health_inspection_eleven");
+    car.set(METRIC_ID_SELF_TESTS, 0x0FEB00);
+    run(300);
+    lookAt(3);
+    CHECK(says(ROUND ? "SOOT FILTER" : "SOOT FILTER") && says(ROUND ? "NOX" : "NOX TREATMENT"), "a diesel's: %s", allSaid().c_str());
+}
+
+/* A computer gone silent, and what must not be taken for one. On his car's recordings the
+ * engine, gearbox and steering computers stop within 60 ms of each other when the ignition
+ * goes off, and the brakes, the dash and the body talk on for 26 to 42 s. */
+SCENARIO(silent_computer) {
+    JsonDocument d = healthLayout();
+    JsonArray s = d["screens"].as<JsonArray>();
+    JsonObject w = s[4]["show_when"].add<JsonObject>();
+    w["metric_id"] = "0xE001";
+    w["op"] = ">";
+    w["value"] = 0;
+    boot(d);
+    const size_t home = UI._active;
+    cruise();
+    car.set(0x3027, 2);
+    // Values that move, as in a drive, one step a tenth of a second.
+    float turn = 0;
+    auto live = [&](uint32_t ms) {
+        for (uint32_t t = 0; t < ms; t += 100) {
+            turn += 1;
+            for (uint16_t id : {METRIC_ID_TURBINE_RPM, METRIC_ID_TORQUE_NM, METRIC_ID_WHEEL_FL})
+                if (car.values.count(id)) car.set(id, 60 + fmodf(turn, 7));
+            run(100);
+        }
+    };
+    auto drop = [](std::initializer_list<int> ids) { for (int id : ids) car.drop((uint16_t)id); };
+    live(4000);
+    MetricSample m;
+    CHECK(Book.computersOn() && Book.silent() < 0 && Telemetry.peek(LOCAL_ID_SILENT, m) && m.raw == 0, "all six talking");
+
+    // The ignition off: three stop within the half second the values take to go stale.
+    drop({METRIC_ID_TURBINE_RPM, METRIC_ID_CVT_RATIO, METRIC_ID_ATF_TEMP});
+    live(300);
+    drop({METRIC_ID_TORQUE_NM, METRIC_ID_TORQUE_REQ_NM, METRIC_ID_FUEL_CUT});
+    live(200);
+    drop({0x3027});
+    car.set(METRIC_ID_RPM, 0);                          // the engine computer still answers for 3 s
+    car.set(METRIC_ID_SPEED, 0);
+    live(3200);
+    drop({METRIC_ID_RPM});
+    live(30000);
+    CHECK(Book.silent() < 0 && !lampOn("silent") && UI._active == home, "the ignition off is no silent computer (page %zu)", UI._active);
+    CHECK(!Book.silentLog("Gearbox") && !Book.silentLog("Engine"), "nor in the record");
+    // ...and the rest fall asleep one by one.
+    drop({METRIC_ID_WHEEL_FL, METRIC_ID_YAW_RATE}); live(3000);
+    drop({METRIC_ID_DOOR_FL, METRIC_ID_SEATBELT}); live(3000);
+    CHECK(Book.silent() < 0, "nor are those");
+
+    // On again, the computers one after the other; all heard before any is missed.
+    cruise();
+    drop({METRIC_ID_TURBINE_RPM, METRIC_ID_CVT_RATIO, METRIC_ID_ATF_TEMP});
+    car.set(0x3027, 2);
+    live(6000);
+    CHECK(Book.silent() < 0, "a gearbox computer that has not begun yet is not silent");
+    cruise();
+    live(5000);
+
+    // The radio out of reach for a while, and back.
+    car.radio = false;
+    live(9000);
+    CHECK(Book.silent() < 0, "with nothing heard at all nobody is missed");
+    car.radio = true;
+    live(4000);
+    CHECK(Book.silent() < 0 && Book.computersOn(), "nor when it is back");
+
+    // The gearbox computer stops in the middle of the drive. (The master repeats its last
+    // values for ten seconds more.)
+    const float last = car.values[METRIC_ID_TURBINE_RPM];
+    for (uint32_t t = 0; t < 10000; t += 100) {
+        turn += 1;
+        car.set(METRIC_ID_TURBINE_RPM, last);
+        car.set(METRIC_ID_TORQUE_NM, 60 + fmodf(turn, 7));
+        run(100);
+    }
+    CHECK(Book.silent() < 0, "its values still there: not known yet");
+    drop({METRIC_ID_TURBINE_RPM, METRIC_ID_CVT_RATIO, METRIC_ID_ATF_TEMP});
+    live(2500);
+    CHECK(Book.silent() < 0, "not on a moment's gap");
+    live(1200);
+    CHECK(Book.silent() == 1 && Telemetry.peek(LOCAL_ID_SILENT, m) && m.raw == 1, "the gearbox is silent (%d)", Book.silent());
+    CHECK(Book.silentS(1, millis()) >= 13 && Book.silentS(1, millis()) <= 15, "since its last new value, 13 to 14 s ago: %u", (unsigned)Book.silentS(1, millis()));
+    live(2000);
+    CHECK(UI._active == 4, "its page came up (%zu)", UI._active);
+    CHECK(lampOn("silent") && !alertShown(), "and no card over it, saying the same");
+    lookAt(4);
+    CHECK(says("GEARBOX") && allSaid().find("SILENT 1") != std::string::npos, "so does the page: %s", allSaid().c_str());
+    const SilentLog *l = Book.silentLog("Gearbox");
+    CHECK(l && l->times == 1, "in the record");
+    // Two at once: a cable, not a switched-off car.
+    drop({METRIC_ID_WHEEL_FL, METRIC_ID_YAW_RATE});
+    live(3500);
+    char head[32], detail[48];
+    CHECK(Book.silentText(millis(), head, sizeof head, detail, sizeof detail) && !strcmp(head, "2 SILENT") && !strcmp(detail, "GEARBOX, BRAKES"),
+          "two: '%s' '%s'", head, detail);
+    // They talk again.
+    cruise();
+    car.set(0x3027, 2);
+    live(1000);
+    CHECK(Book.silent() < 0 && lampOn("silent"), "over, the lamp on a moment longer");
+    CHECK(Book.silentText(millis(), head, sizeof head, detail, sizeof detail) && strstr(head, " BACK") && strstr(detail, "WAS SILENT FOR"), "'%s' '%s'", head, detail);
+    CHECK(l->times == 1 && l->longestS >= 18 && l->longestS <= 21 && l->lastS == l->longestS, "18 to 21 s in the record: %u", l->longestS);
+    live(12000);
+    CHECK(!lampOn("silent"), "and the lamp goes out");
+    // Kept, and how long ago it was.
+    at(800, 25, 0);
+    ride(20);
+    const CarBook after = reborn();
+    CHECK(after.silentLog("Gearbox") && after.silentLog("Gearbox")->times == 1 && after.silentLog("Brakes"), "after the ignition was off");
+    // Switched off while one is silent: that ends it, and it is no longer an alarm.
+    cruise(); car.set(0x3027, 2); live(5000);
+    drop({METRIC_ID_TURBINE_RPM, METRIC_ID_CVT_RATIO, METRIC_ID_ATF_TEMP}); live(4000);
+    CHECK(Book.silent() == 1, "silent once more");
+    drop({METRIC_ID_TORQUE_NM, METRIC_ID_TORQUE_REQ_NM, METRIC_ID_FUEL_CUT, 0x3027}); live(4000);
+    CHECK(Book.silent() < 0 && l->times == 2, "switched off: over (%u times)", l->times);
+}
+
+/* Where no rule brings the computers' page up, the card says which one it is; it is
+ * tapped away for good, and the same computer going silent again is news again. */
+SCENARIO(silent_card) {
+    JsonDocument d = healthLayout();
+    boot(d);
+    UI.loadScreen(1, true);
+    cruise();
+    run(4000);
+    auto gearbox = [](bool talks) {
+        if (talks) { car.set(METRIC_ID_TURBINE_RPM, 1850); car.set(METRIC_ID_CVT_RATIO, 0.92f); }
+        else { car.drop(METRIC_ID_TURBINE_RPM); car.drop(METRIC_ID_CVT_RATIO); }
+    };
+    gearbox(false);
+    run(3300);
+    CHECK(Book.silent() == 1 && !alertShown(), "silent, the card a moment later");
+    run(1500);
+    CHECK(alertIsLamp("silent") && alertName() == "GEARBOX SILENT" && alertDetail().find("NOTHING HEARD FOR") == 0,
+          "the card names it: '%s' '%s'", alertName().c_str(), alertDetail().c_str());
+    shot("silent_card");
+    // Every name of his fits on it, and several at once.
+    for (const char *n : {"Engine", "Handbrake", "Steering", "Brakes"}) {
+        strlcpy(Book._c[1].name, n, sizeof Book._c[1].name);
+        run(300);
+        std::string want = n;
+        for (char &c : want) c = (char)toupper(c);
+        CHECK(alertName() == want + " SILENT", "'%s' on the card for %s", alertName().c_str(), n);
+    }
+    strlcpy(Book._c[1].name, "Gearbox", sizeof Book._c[1].name);
+    car.drop(METRIC_ID_WHEEL_FL); car.drop(METRIC_ID_YAW_RATE); car.drop(METRIC_ID_FUEL_FLOW); car.drop(METRIC_ID_ODOMETER);
+    run(3500);
+    CHECK(alertName() == "3 SILENT" && alertDetail() == "GEARBOX, BRAKES, DASH", "three: '%s' '%s'", alertName().c_str(), alertDetail().c_str());
+    gearbox(true);
+    cruise();
+    run(1000);
+    CHECK(alertIsLamp("silent") && alertName().find(" BACK") != std::string::npos && alertDetail().find("WAS SILENT FOR ") == 0,
+          "they talk again: '%s' '%s'", alertName().c_str(), alertDetail().c_str());
+    UI.acknowledgeAlert();
+    run(500);
+    CHECK(!alertShown(), "tapped away");
+    run(12000);
+    gearbox(false);
+    run(5000);
+    CHECK(alertIsLamp("silent"), "silent again: said again");
+}
+
+/* The book's file: a power cut while it is written, a flash that is full, one that is
+ * damaged, an older one. Nothing of it stops a display. */
+SCENARIO(car_book_file) {
+    JsonDocument d = healthLayout();
+    boot(d);
+    at(1250, 75, 60);
+    car.set(METRIC_ID_SSM_AF_LEARN, -7);
+    ride(100);
+    CHECK(Book.save(), "written");
+    const std::string good = hostfs::files["/carbook.bin"];
+    CHECK(good.size() > 600 && good.size() < 1200, "%zu bytes", good.size());
+    CHECK(fabsf(reborn().map().cell[2][1].corr + 7) < 0.01f, "read back");
+    // Cut short at every length, and every byte of it changed: read whole or not at all.
+    int wrong = 0;
+    for (size_t n = 0; n < good.size(); n++) {
+        hostfs::files["/carbook.bin"] = good.substr(0, n);
+        wrong += reborn().map().km != 0;
+        std::string bad = good;
+        bad[n] = (char)(bad[n] ^ (1 << (n % 8)));
+        hostfs::files["/carbook.bin"] = bad;
+        wrong += reborn().map().km != 0;
+    }
+    CHECK(!wrong, "%d damaged files taken for good", wrong);
+    // The flash full, or the power gone, in the middle of a write: the one before stands.
+    hostfs::files["/carbook.bin"] = good;
+    hostfs::writeBudget = 300;
+    CHECK(!Book.save(), "a write that does not fit says so");
+    hostfs::writeBudget = -1;
+    CHECK(hostfs::files["/carbook.bin"] == good && !hostfs::files.count("/carbook.tmp"), "and leaves the one before");
+    hostfs::files["/carbook.tmp"] = good.substr(0, 200);
+    CHECK(reborn().map().km > 1 && !hostfs::files.count("/carbook.tmp"), "half a write from before a power cut is cleared away");
+    hostfs::renameNoOverwrite = true;
+    CHECK(Book.save() && reborn().map().km > 1, "a file system that will not rename over a file");
+    hostfs::renameNoOverwrite = false;
+    // A firmware with more to keep reads this one's: what it lacks starts empty.
+    CHECK(reborn(0).map().km == 0, "a display without these pages leaves it alone");
+    // Not while driving, unless there has been no stop for five minutes.
+    int writes = 0;
+    std::string was = hostfs::files["/carbook.bin"];
+    ride(280, [&](float) { if (hostfs::files["/carbook.bin"] != was) { was = hostfs::files["/carbook.bin"]; writes++; } });
+    CHECK(!writes, "%d writes in the first five minutes of driving", writes);
+    ride(60, [&](float) { if (hostfs::files["/carbook.bin"] != was) { was = hostfs::files["/carbook.bin"]; writes++; } });
+    CHECK(writes == 1, "then one (%d)", writes);
+    // The studio reads it and clears it.
+    Config.enterConfigMode();
+    Config._server.request(HTTP_GET, "/api/book");
+    JsonDocument j;
+    CHECK(!deserializeJson(j, Config._server.body) && (j["map"]["km"] | 0) >= 6 && j["map"]["cells"].size() == 1 && j["tanks"].size() == 1,
+          "/api/book: %s", Config._server.body.c_str());
+    Config._server.request(HTTP_POST, "/api/book/clear", "{\"what\":\"map\"}");
+    CHECK(Config._server.code == 200 && Book.map().km == 0 && Book.tank(0).km > 6, "the map cleared, the tanks not");
+    Config._server.request(HTTP_POST, "/api/book/clear", "{\"what\":\"nonsense\"}");
+    CHECK(Config._server.code == 400, "nothing cleared by a word it does not know (%d)", Config._server.code);
+}
+
+/* A recorded drive through the display: VALUES=file[,file...] run.py replay_values. A line
+ * of a file is "<ms> <metric id in hex> <value, or - when the master stops sending it>".
+ * The files are one after the other, the car off for the night between them. Prints what
+ * the book made of them and draws the five pages; without a file there is nothing to do. */
+SCENARIO(replay_values) {
+    std::string files = env("VALUES");
+    if (files.empty()) { printf("    no recording given (VALUES=)\n"); return; }
+    JsonDocument d = healthLayout(), shipped;
+    CHECK(layoutFile("daily.json", shipped), "layouts/daily.json does not read");
+    for (JsonVariantConst page : shipped["screens"].as<JsonArrayConst>())         // the computers it knows
+        if (!strcmp(page["type"] | "", "computers")) d["screens"][4]["computers"] = page["computers"];
+    boot(d);
+    UI.loadScreen(4, true);
+    run(500);
+    for (size_t from = 0; from < files.size();) {
+        const size_t comma = std::min(files.find(',', from), files.size());
+        const std::string name = files.substr(from, comma - from), all = readFile(name);
+        from = comma + 1;
+        car.values.clear();
+        car.radio = true;
+        const uint32_t t0 = millis();
+        int was = -1;
+        for (const char *p = all.c_str(); *p;) {
+            char *e;
+            const uint32_t ms = (uint32_t)strtoul(p, &e, 10);
+            const uint16_t id = (uint16_t)strtoul(e, &e, 16);
+            while (*e == ' ') e++;
+            const bool gone = *e == '-' && (e[1] == '\n' || !e[1]);
+            const float v = gone ? 0 : strtof(e, &e);
+            while (millis() - t0 < ms) {
+                run(100);
+                if (Book.silent() != was) {
+                    was = Book.silent();
+                    printf("    %6.1f s: %s\n", (millis() - t0) / 1000.0, was < 0 ? "none silent" : (std::string(Book.computer(was).name) + " SILENT").c_str());
+                }
+            }
+            if (gone) car.drop(id); else car.set(id, v);
+            p = strchr(e, '\n');
+            if (!p) break;
+            p++;
+        }
+        printf("    %s: %.0f s, %d on the map's place, computers %s\n", name.c_str(), (millis() - t0) / 1000.0, Book.mapAt(), Book.computersOn() ? "on" : "off");
+        for (int k = 0; k < 5; k++) {
+            UI.loadScreen((size_t)k, true);
+            run(700);
+            lookAt(k);
+            printf("    %s: %s\n", HEALTH[k], allSaid().c_str());
+            shot(std::string("replay_") + HEALTH[k]);
+            if (k) continue;
+            for (const char *layer : {"knock", "misfires"}) { healthTap(UI._healths[0]); run(400); shot(std::string("replay_engine_map_") + layer); }
+            healthTap(UI._healths[0]);
+        }
+        car.radio = false;
+        run(70000);
+    }
+}
+
 /** Everything that moves on a drive, moving. */
 static void driveOn(uint32_t ms) {
     static const struct { uint16_t id; float mid, swing, period; } k[] = {
@@ -3914,12 +4678,14 @@ static void watchLayout(const char *name, JsonDocument &d) {
         CHECK_CLEAN(runWatched(1500), "%s: %s on a drive", name, id.c_str());
         cruise();
         car.drop(METRIC_ID_BOOST);
+        // The pages that add up what is driven go on with it: stopped, they stand still.
+        if (UI._screens[i].health >= 0) { car.set(METRIC_ID_RPM, 0); car.set(METRIC_ID_SPEED, 0); }
         CHECK_CLEAN(runWatched(400, false), "%s: %s settling", name, id.c_str());
         run(4000);
         const uint32_t n = host::drawn;
         run(2000);
-        // The diagnostics count packets, a trend takes a point a second.
-        if (type != "diag" && type != "chart")
+        // The diagnostics count packets, a trend takes a point a second, the battery a bar now and then.
+        if (type != "diag" && type != "chart" && type != "battery")
             CHECK(host::drawn == n, "%s: %s drew %u pixels in 2 s with nothing changing", name, id.c_str(),
                   (unsigned)(host::drawn - n));
     }
@@ -3934,6 +4700,40 @@ SCENARIO(frames_race) {
     JsonDocument d;
     CHECK(layoutFile("race.json", d), "layouts/race.json does not read");
     watchLayout("race", d);
+}
+
+/* The health pages, with everything on them moving: misfires, knock, a current that
+ * comes and goes, tests that finish, computers that stop and talk again. */
+SCENARIO(frames_health) {
+    JsonDocument d = healthLayout();
+    watchLayout("health", d);
+    car.set(0x3027, 1);
+    s_seed = 5;
+    for (size_t k = 0; k < 5; k++) {
+        UI.loadScreen(k, true);
+        CHECK_CLEAN(runWatched(Config.swipeAnimMs() + 100), "%s sliding in", HEALTH[k]);
+        for (int n = 0; n < 30; n++) {
+            at((float)rnd(700, 3800), (float)rnd(-20, 190), (float)rnd(0, 120));
+            car.set(METRIC_ID_SSM_AF_LEARN, (float)rnd(-25, 8));
+            car.set(METRIC_ID_SSM_FINE_KNOCK, -(float)rnd(0, 9));
+            car.set((uint16_t)(METRIC_ID_SSM_ROUGH_C1 + rnd(0, 3)), (float)rnd(0, 6));
+            car.set(METRIC_ID_FUEL_RATE, (float)rnd(1, 20));
+            car.set(METRIC_ID_BATT_CURRENT, (float)rnd(-130, 160));
+            car.set(METRIC_ID_BATT_TEMP, (float)rnd(-20, 70));
+            car.set(METRIC_ID_SSM_ALT_MODE, (float)rnd(0, 4));
+            if (n % 6 == 5) car.drop(METRIC_ID_BATT_CURRENT);
+            car.set(METRIC_ID_SELF_TESTS, (float)(0x070000 | rnd(0, 0xFFFF)));
+            car.set(METRIC_ID_DTC_TOTAL, (float)rnd(0, 12));
+            car.set(METRIC_ID_DIST_CLEARED, (float)rnd(0, 65535));
+            for (int id : {(int)METRIC_ID_TURBINE_RPM, (int)METRIC_ID_WHEEL_FL, (int)METRIC_ID_FUEL_FLOW, 0x3027}) {
+                if (rnd(0, 3)) car.set((uint16_t)id, (float)n); else car.drop((uint16_t)id);
+            }
+            if (!rnd(0, 3)) { car.drop(METRIC_ID_CVT_RATIO); car.drop(METRIC_ID_YAW_RATE); }
+            if (k == 0 && !rnd(0, 4)) UI.tapPage();
+            CHECK_CLEAN(runWatched((uint32_t)rnd(20, 300) * 5, false), "%s, step %d", HEALTH[k], n);
+            lookAt((int)k);                                  // nothing wider than its place
+        }
+    }
 }
 
 /* A change of page cut short by the next - a swipe on a swipe, a rule's page on a

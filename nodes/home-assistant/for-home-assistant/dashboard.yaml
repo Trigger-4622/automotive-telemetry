@@ -1,0 +1,354 @@
+# The car's dashboard, with Home Assistant's own cards only.
+#
+# Settings > Dashboards > Add dashboard > New dashboard from scratch. Open it,
+# the pencil, the three dots, "Raw configuration editor", and paste all of this.
+# The entity ids are the node's with its id left at "car" (the node's page gives
+# you this file with yours). What a car does not say is left out by itself.
+title: Car
+views:
+  - title: Car
+    path: car
+    icon: mdi:car
+    type: sections
+    max_columns: 3
+    sections:
+      - type: grid
+        cards:
+          - type: heading
+            heading: The car
+            icon: mdi:car
+          - type: tile
+            entity: sensor.car_status
+            name: Now
+            state_content: [state, last_changed]
+          - type: tile
+            entity: device_tracker.car_location
+            name: Where
+            visibility: [{condition: state, entity: device_tracker.car_location, state_not: [unavailable, unknown]}]
+            state_content: [state, last_changed]
+          - type: gauge
+            entity: sensor.car_fuel
+            name: Fuel
+            min: 0
+            max: 100
+            needle: true
+            severity: {green: 25, yellow: 12, red: 0}
+            grid_options: {columns: 6, rows: 3}
+          - type: gauge
+            entity: sensor.car_range
+            name: Range
+            min: 0
+            max: 800
+            needle: true
+            severity: {green: 150, yellow: 60, red: 0}
+            grid_options: {columns: 6, rows: 3}
+          - type: tile
+            entity: sensor.car_codes_list
+            name: Trouble codes
+          - type: tile
+            entity: binary_sensor.car_mil
+            name: Check engine light
+            visibility: [{condition: state, entity: binary_sensor.car_mil, state_not: [unavailable, unknown]}]
+          - type: tile
+            entity: sensor.car_self_tests
+            name: Self-tests
+            visibility: [{condition: state, entity: sensor.car_self_tests, state_not: [unavailable, unknown]}]
+            grid_options: {columns: full}
+          - type: tile
+            entity: sensor.car_battery
+            name: Battery
+            visibility: [{condition: state, entity: sensor.car_battery, state_not: [unavailable, unknown]}]
+          - type: tile
+            entity: sensor.car_coolant
+            name: Coolant
+            visibility: [{condition: state, entity: sensor.car_coolant, state_not: [unavailable, unknown]}]
+          - type: tile
+            entity: sensor.car_odometer
+            name: Odometer
+            visibility: [{condition: state, entity: sensor.car_odometer, state_not: [unavailable, unknown]}]
+          - type: tile
+            entity: sensor.car_oil_due
+            name: Oil change in
+            visibility: [{condition: state, entity: sensor.car_oil_due, state_not: [unavailable, unknown]}]
+          - type: tile
+            entity: sensor.car_parked_since
+            name: Parked since
+          - type: tile
+            entity: sensor.car_last_heard
+            name: Last heard
+
+      - type: grid
+        cards:
+          - type: heading
+            heading: Last drive
+            icon: mdi:map-marker-path
+          - type: picture-entity
+            entity: image.car_drive_picture
+            show_name: false
+            show_state: false
+            grid_options: {columns: full, rows: auto}
+          - type: tile
+            entity: sensor.car_drive_distance
+            name: Distance
+          - type: tile
+            entity: sensor.car_drive_time
+            name: Time
+          - type: tile
+            entity: sensor.car_drive_average
+            name: Average
+          - type: tile
+            entity: sensor.car_drive_fuel
+            name: Fuel
+          - type: tile
+            entity: sensor.car_drive_top_speed
+            name: Top speed
+          - type: tile
+            entity: sensor.car_drive_standing
+            name: Standing
+          - type: tile
+            entity: sensor.car_drive_hard_braking
+            name: Hard braking
+          - type: tile
+            entity: sensor.car_drive_misfires
+            name: Misfires
+
+      - type: grid
+        visibility:
+          - condition: state
+            entity: binary_sensor.car_on
+            state: "on"
+        cards:
+          - type: heading
+            heading: Live
+            icon: mdi:broadcast
+          - type: gauge
+            entity: sensor.car_speed
+            name: Speed
+            min: 0
+            max: 200
+            needle: true
+            grid_options: {columns: 6, rows: 3}
+          - type: gauge
+            entity: sensor.car_rpm
+            name: Revs
+            min: 0
+            max: 7000
+            needle: true
+            severity: {green: 0, yellow: 5500, red: 6300}
+            grid_options: {columns: 6, rows: 3}
+          - type: tile
+            entity: sensor.car_lever
+            name: Lever
+            visibility: [{condition: state, entity: sensor.car_lever, state_not: [unavailable, unknown]}]
+          - type: tile
+            entity: sensor.car_power
+            name: Power
+            visibility: [{condition: state, entity: sensor.car_power, state_not: [unavailable, unknown]}]
+          - type: tile
+            entity: sensor.car_fuel_rate
+            name: Burning
+            visibility: [{condition: state, entity: sensor.car_fuel_rate, state_not: [unavailable, unknown]}]
+          - type: tile
+            entity: sensor.car_engine_minutes
+            name: Engine running for
+          - type: history-graph
+            hours_to_show: 1
+            entities:
+              - entity: sensor.car_speed
+                name: Speed
+            grid_options: {columns: full}
+
+      - type: grid
+        cards:
+          - type: heading
+            heading: Doors and lights
+            icon: mdi:car-door
+          - type: tile
+            entity: binary_sensor.car_door_fl
+            name: Front left door
+            visibility: [{condition: state, entity: binary_sensor.car_door_fl, state_not: [unavailable, unknown]}]
+          - type: tile
+            entity: binary_sensor.car_door_fr
+            name: Front right door
+            visibility: [{condition: state, entity: binary_sensor.car_door_fr, state_not: [unavailable, unknown]}]
+          - type: tile
+            entity: binary_sensor.car_door_rl
+            name: Rear left door
+            visibility: [{condition: state, entity: binary_sensor.car_door_rl, state_not: [unavailable, unknown]}]
+          - type: tile
+            entity: binary_sensor.car_door_rr
+            name: Rear right door
+            visibility: [{condition: state, entity: binary_sensor.car_door_rr, state_not: [unavailable, unknown]}]
+          - type: tile
+            entity: binary_sensor.car_boot
+            name: Boot
+            visibility: [{condition: state, entity: binary_sensor.car_boot, state_not: [unavailable, unknown]}]
+          - type: tile
+            entity: binary_sensor.car_lights
+            name: Lights
+            visibility: [{condition: state, entity: binary_sensor.car_lights, state_not: [unavailable, unknown]}]
+          - type: tile
+            entity: binary_sensor.car_handbrake
+            name: Handbrake
+            visibility: [{condition: state, entity: binary_sensor.car_handbrake, state_not: [unavailable, unknown]}]
+
+  - title: Drives
+    path: drives
+    icon: mdi:road-variant
+    type: sections
+    max_columns: 3
+    sections:
+      - type: grid
+        column_span: 2
+        cards:
+          - type: heading
+            heading: The last drives
+            icon: mdi:format-list-bulleted
+          - type: markdown
+            grid_options: {columns: full}
+            content: |
+              | When | km | min | L/100 km | litres | top |
+              |:-----|---:|---:|---:|---:|---:|
+              {% for d in state_attr('sensor.car_drives', 'drives') or [] -%}
+              | {{ as_timestamp(d.start) | timestamp_custom('%a %d %b, %H:%M') if d.start else 'time not known' }} | {{ d.km }} | {{ d.minutes }} | {{ d.average | default('–') }} | {{ d.litres | default('–') }} | {{ d.top_speed | default('–') }} |
+              {% endfor %}
+      - type: grid
+        cards:
+          - type: heading
+            heading: Per day
+            icon: mdi:calendar
+          - type: statistics-graph
+            title: Kilometres
+            chart_type: bar
+            period: day
+            days_to_show: 14
+            stat_types: [change]
+            hide_legend: true
+            entities: [sensor.car_total_distance]
+            grid_options: {columns: full}
+          - type: statistics-graph
+            title: Litres
+            chart_type: bar
+            period: day
+            days_to_show: 14
+            stat_types: [change]
+            hide_legend: true
+            entities: [sensor.car_total_fuel]
+            grid_options: {columns: full}
+      - type: grid
+        cards:
+          - type: heading
+            heading: Per month
+            icon: mdi:calendar-month
+          - type: statistics-graph
+            title: Kilometres
+            chart_type: bar
+            period: month
+            days_to_show: 365
+            stat_types: [change]
+            hide_legend: true
+            entities: [sensor.car_total_distance]
+            grid_options: {columns: full}
+          - type: tile
+            entity: sensor.car_total_distance
+            name: All in all
+          - type: tile
+            entity: sensor.car_engine_hours
+            name: Engine hours
+          - type: tile
+            entity: sensor.car_idle_hours
+            name: Standing, engine on
+          - type: tile
+            entity: sensor.car_drives
+            name: Drives
+
+  - title: Fuel
+    path: fuel
+    icon: mdi:gas-station
+    type: sections
+    max_columns: 3
+    sections:
+      - type: grid
+        cards:
+          - type: heading
+            heading: This tank
+            icon: mdi:gas-station
+          - {type: tile, entity: sensor.car_tank_left, name: Left}
+          - {type: tile, entity: sensor.car_range, name: Range}
+          - {type: tile, entity: sensor.car_tank_distance, name: Driven}
+          - {type: tile, entity: sensor.car_tank_average, name: Average}
+          - {type: tile, entity: sensor.car_filled_at, name: Filled}
+          - {type: tile, entity: sensor.car_filled_litres, name: "Fill-up, about"}
+      - type: grid
+        cards:
+          - type: heading
+            heading: The tank before
+            icon: mdi:history
+          - {type: tile, entity: sensor.car_last_tank_distance, name: Driven}
+          - {type: tile, entity: sensor.car_last_tank_average, name: Average}
+          - {type: tile, entity: sensor.car_last_tank_knock, name: Most timing pulled}
+          - type: heading
+            heading: Trip meter
+            icon: mdi:map-marker-path
+          - {type: tile, entity: sensor.car_trip_distance, name: Distance}
+          - {type: tile, entity: sensor.car_trip_average, name: Average}
+          - {type: tile, entity: sensor.car_trip_since, name: Since}
+          - {type: tile, entity: button.car_trip_reset, name: Reset}
+      - type: grid
+        cards:
+          - type: heading
+            heading: Settings
+            icon: mdi:cog
+          - type: entities
+            grid_options: {columns: full}
+            entities:
+              - {entity: number.car_fuel_price, name: Fuel price per litre}
+              - {entity: number.car_tank_size, name: Tank size}
+              - {entity: number.car_update_every, name: Fast values every}
+
+  - title: Health
+    path: health
+    icon: mdi:heart-pulse
+    type: sections
+    max_columns: 3
+    sections:
+      - type: grid
+        cards:
+          - type: heading
+            heading: Engine
+            icon: mdi:engine
+          - type: history-graph
+            title: Fuel correction, learned
+            hours_to_show: 168
+            entities: [{entity: sensor.car_fuel_learned, name: Correction}]
+            grid_options: {columns: full}
+          - type: history-graph
+            title: Coolant and gearbox
+            hours_to_show: 24
+            entities:
+              - {entity: sensor.car_coolant, name: Coolant}
+              - {entity: sensor.car_gearbox_temp, name: Gearbox}
+            grid_options: {columns: full}
+      - type: grid
+        cards:
+          - type: heading
+            heading: Battery
+            icon: mdi:car-battery
+          - type: history-graph
+            title: Voltage
+            hours_to_show: 168
+            entities: [{entity: sensor.car_battery, name: Voltage}]
+            grid_options: {columns: full}
+          - {type: tile, entity: sensor.car_drive_lowest_voltage, name: Lowest last drive}
+          - {type: tile, entity: sensor.car_drive_warmup, name: Warm-up last drive}
+      - type: grid
+        cards:
+          - type: heading
+            heading: The node
+            icon: mdi:access-point
+          - {type: tile, entity: binary_sensor.car_node, name: Node}
+          - {type: tile, entity: binary_sensor.car_live, name: Live link}
+          - {type: tile, entity: sensor.car_signal, name: Car's radio}
+          - {type: tile, entity: sensor.car_wifi, name: Home Wi-Fi}
+          - {type: tile, entity: sensor.car_values, name: Values from the car}
+          - {type: tile, entity: sensor.car_lost, name: Messages lost}

@@ -116,6 +116,7 @@ bool learnable(uint16_t m) {
         case METRIC_ID_RUN_TIME:   case METRIC_ID_DIST_MIL:    case METRIC_ID_WARMUPS:
         case METRIC_ID_DIST_CLEARED: case METRIC_ID_TIME_MIL:  case METRIC_ID_TIME_CLEARED:
         case METRIC_ID_FUEL_TYPE:  case METRIC_ID_DTC_COUNT:   case METRIC_ID_FUEL_SYS:
+        case METRIC_ID_SELF_TESTS:
         case METRIC_ID_ODOMETER:   case METRIC_ID_SSM_ODOMETER: case METRIC_ID_TORQUE_REF:
         case METRIC_ID_NIGHT_SENSE: case METRIC_ID_SSM_ALT_MODE: case METRIC_ID_SSM_SI_DRIVE:
             return false;

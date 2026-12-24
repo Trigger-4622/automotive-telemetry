@@ -78,7 +78,7 @@ Unlike CAN, a K-Line sits idle at +12 V until a tool talks, so reading battery v
 - **Still to do:** SSM2 over the K-line (`4800 bps`, 1999-2008 Subarus) - after the SSM2 code is split from its CAN transport (Phase 2), which the owner's car runs on.
 - **Full J1979 PIDs (done):** Every `0x00`-`0xC0` support bitmap is read and only supported PIDs are asked; boost from `MAP - BARO` (`0x33`); wideband lambda (`0x24`-`0x3B`), oil temp (`0x5C`), fuel rate (`0x5E`), and hybrid SOC (`0x5B`) decoded.
 - **`opendbc` converter (done, `master/tools/dbc_to_config.py`):** A car's `.dbc` into the master's signals, by name, with units converted and lever tables; merged into the master's own settings with `--base`.
-- **Garage / home receiver (done, PC-tested, `nodes/home-station/`):** An ESP32 that listens to the car and forwards fuel, battery, odometer, oil-due distance, the check-engine light and its codes to Home Assistant over MQTT discovery, without joining the car's network - it goes over to the home network only to publish, unless that is on the car's channel.
+- **Home Assistant node (done, PC-tested, `nodes/home-assistant/`):** An ESP32 at home, by a window: every value of the car as an entity over MQTT discovery while it is in reach, and the drives the master recorded fetched over ESP-NOW once it is parked - distance, fuel, times, the route as a picture, the tank, misfires and codes as events. Tested against a real Home Assistant and against the master's own code in the simulator.
 - **Chassis relay node (done, PC-tested, `nodes/relay-controller/`):** Relays and PWM outputs from `MasterPacket.h` values with hysteresis, minimum on times, pulses and fan ramps (intercooler sprayer, auxiliary fan, exhaust valve, camera trigger), in a safe state whenever a value is not heard.
 
 ---
@@ -92,4 +92,4 @@ Pick whichever track you want to work on first; each can be built and checked in
 3. **Track 2A (Phase 2):** Refactor `Ssm2.cpp` into `Ssm2Codec` + `IsoTpCanTransport`, then add `0x7E1` TCM polling and UDS `0x22` support.
 4. **Track 3A (Phase 3):** Add the `UART1` K-Line driver, simulator mock, and 4800-baud SSM2-over-K-Line.
 5. **Track 4A (Phase 4):** SSM2 over the K-line (CAN bitrate and 11/29-bit detection, gateway cars, the ELM327-type chip, the native K-line for OBD-II and `dbc_to_config.py` are done).
-6. **Track 4B (listeners):** `nodes/home-station/` and `nodes/relay-controller/` are built and PC-tested; next is trying them on boards.
+6. **Track 4B (listeners):** `nodes/home-assistant/` and `nodes/relay-controller/` are built and PC-tested; next is trying them on boards.

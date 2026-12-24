@@ -45,6 +45,26 @@ Allowed: up to 64 of 255 on a pixel of a sloping line's edge and two columns
 of a letter that hangs over its label - LVGL draws those differently itself
 when only a part of them is redrawn.
 
+## The pages about the car's health
+
+`src/ui/CarBook.*` works them out and `src/ui/HealthViews.*` draws them; the
+scenarios are `engine_map`, `battery_page`, `fuel_test_page`,
+`inspection_page`, `silent_computer`, `silent_card`, `car_book_file` (its file
+cut short at every byte, damaged, older, on a full flash) and `health_pages`
+(all five, every text within its room: `healthSays`). `frames_health` plays
+random values over them, every frame compared with a full redraw.
+
+A recorded drive goes through the display with `replay_values`:
+
+```
+VALUES=drive.txt[,next.txt...] python test_host/run.py replay_values
+```
+
+A line is `<ms> <metric id in hex> <value>`, or `-` for the value once the
+master stops sending it; the car is off between two files. It prints when a
+computer was called silent and what the pages say at the end, and draws them.
+In `test_all.py` it has no file and does nothing.
+
 ## LVGL heap on the device
 
 LVGL's heap is a fixed pool (`LV_MEM_SIZE` in `include/lv_conf.h`), and running

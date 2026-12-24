@@ -30,7 +30,7 @@ SUITES = {
     "screen1": ["screens", "screen1-round", "test_host", "run.py"],
     "screen2": ["screens", "screen2-cluster", "test_host", "run.py"],
     # The listener nodes' logic (nodes/README.md): the shared listener, the
-    # relay controller's rules, the home station's publishing.
+    # relay controller's rules, all the Home Assistant node works out.
     "nodes": ["nodes", "test_host", "run.py"],
 }
 

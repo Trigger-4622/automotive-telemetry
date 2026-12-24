@@ -37,6 +37,7 @@ size_t UIBuilder::screenRoom(const char *type) {
         {"bars", 10240}, {"quad", 16384}, {"chart", 9216}, {"text_list", 11264},
         {"gmeter", 6144}, {"perf", 6144}, {"park", 7168}, {"car", 8192}, {"horizon", 3072}, {"cvt", 4096},
         {"diag", 15360}, {"meter_gauge", 6144},
+        {"engine_map", 1024}, {"battery", 1024}, {"fuel_test", 1024}, {"inspection", 1024}, {"computers", 1024},
     };
     for (const auto &r : ROOM)
         if (!strcmp(r.type, type)) return r.bytes;
@@ -635,6 +636,7 @@ void UIBuilder::begin() {
         buildScreen(d.as<JsonObject>());
     }
 
+    Book.begin();                                // what the pages asked for, from the flash
     addPageDots();
     parseWatchdog();
     buildTelltaleStrip();
@@ -693,6 +695,11 @@ void UIBuilder::buildScreen(JsonObject cfg) {
     else if (!strcmp(type, "car"))         buildCar(sd, cfg);
     else if (!strcmp(type, "horizon"))     buildHorizon(sd, cfg);
     else if (!strcmp(type, "cvt"))         buildCvt(sd, cfg);
+    else if (!strcmp(type, "engine_map"))  buildEngineMap(sd, cfg);
+    else if (!strcmp(type, "battery"))     buildBattery(sd, cfg);
+    else if (!strcmp(type, "fuel_test"))   buildFuelTest(sd, cfg);
+    else if (!strcmp(type, "inspection"))  buildInspection(sd, cfg);
+    else if (!strcmp(type, "computers"))   buildComputers(sd, cfg);
     else if (!strcmp(type, "diag"))      { buildDiag(sd); _diagIndex = _screens.size() - 1; }
     else                                   buildArcGauge(sd, cfg);
 
@@ -716,6 +723,9 @@ static constexpr uint32_t kSeriesColors[4] = {
     UI_OK,
     UI_ACCENT_ALT
 };
+
+/** Pages with a dot each in the row at the bottom, 12 px apart (the owner's has 19). */
+static constexpr size_t MAX_DOTS = 24;
 
 static void pageDotsDrawCb(lv_event_t *e) {
     lv_obj_t *obj = lv_event_get_target(e);
@@ -747,7 +757,7 @@ void UIBuilder::addPageDots() {
     for (const auto &s : _screens) any |= s.inSwipe;
     size_t n = 0;
     for (const auto &s : _screens) n += !any || s.inSwipe;
-    if (n < 2 || n > 14) return;
+    if (n < 2 || n > MAX_DOTS) return;
 
     for (size_t i = 0, pos = 0; i < _screens.size(); i++) {
         if (any && !_screens[i].inSwipe) continue;
@@ -2277,6 +2287,60 @@ void UIBuilder::buildCvt(ScreenDef &sd, JsonObject cfg) {
     cvtBuild(_cvts.back(), sd.root, LCD_WIDTH, LCD_HEIGHT, title.c_str());
 }
 
+/* ═══════════════════════════ the car's health ════════════════════════════ */
+
+void UIBuilder::addHealth(ScreenDef &sd, HealthPage page, const char *title, MapLayer layer) {
+    _healths.emplace_back();
+    sd.health = (int)_healths.size() - 1;
+    healthBuild(_healths.back(), page, sd.root, LCD_WIDTH, LCD_HEIGHT, title, layer);
+}
+
+void UIBuilder::buildEngineMap(ScreenDef &sd, JsonObject cfg) {
+    Book.want(CarBook::MAP);
+    Book.loadBands(cfg["load_metric"].isNull() ? (uint16_t)METRIC_ID_TORQUE_NM : parseMetricId(cfg["load_metric"]),
+                   cfg["load_step"] | 30.0f);
+    const char *layer = cfg["layer"] | "fuel";
+    const String title = screenTitle(cfg, "ENGINE MAP");
+    addHealth(sd, HealthPage::Map, title.c_str(), !strcmp(layer, "knock") ? MapLayer::Knock
+                                       : !strcmp(layer, "misfires") ? MapLayer::Misfires : MapLayer::Fuel);
+}
+
+void UIBuilder::buildBattery(ScreenDef &sd, JsonObject cfg) {
+    Book.want(CarBook::BATTERY);
+    const String title = screenTitle(cfg, "BATTERY");
+    addHealth(sd, HealthPage::Battery, title.c_str());
+}
+
+void UIBuilder::buildFuelTest(ScreenDef &sd, JsonObject cfg) {
+    Book.want(CarBook::TANK);
+    Book.fillPercent(cfg["fill_pct"] | 12.0f);
+    const String title = screenTitle(cfg, "FUEL TEST");
+    addHealth(sd, HealthPage::Fuel, title.c_str());
+}
+
+void UIBuilder::buildInspection(ScreenDef &sd, JsonObject cfg) {
+    const String title = screenTitle(cfg, "INSPECTION CHECK");
+    addHealth(sd, HealthPage::Tests, title.c_str());
+}
+
+void UIBuilder::buildComputers(ScreenDef &sd, JsonObject cfg) {
+    // The first such page names them; a second shows the same.
+    if (!(Book.wanted() & CarBook::COMPUTERS)) {
+        Book.want(CarBook::COMPUTERS);
+        JsonArray computers = cfg["computers"].as<JsonArray>();
+        const size_t n = min((size_t)computers.size(), (size_t)COMPUTERS_MAX);
+        for (size_t i = 0; i < n; i++) {
+            JsonObject c = computers[i];
+            const uint16_t ids[COMPUTER_IDS] = {parseMetricId(c["metric_id"]), parseMetricId(c["metric_id_2"]),
+                                                parseMetricId(c["metric_id_3"])};
+            Book.addComputer(c["label"] | "?", ids, COMPUTER_IDS, c["ignition"] | false);
+        }
+        if (!n) Book.usualComputers();
+    }
+    const String title = screenTitle(cfg, "COMPUTERS");
+    addHealth(sd, HealthPage::Computers, title.c_str());
+}
+
 CvtState UIBuilder::cvtState() {
     CvtState s;
     auto get = [](uint16_t id, float &out) {
@@ -2423,6 +2487,12 @@ void UIBuilder::updateDrive(uint32_t now, float lerp) {
         horizonUpdate(_horizons[sd.horizon], p.value, pOk, r.value, rOk, g.value, gOk);
     }
     if (sd.cvt >= 0) cvtUpdate(_cvts[sd.cvt], cvtState());
+    if (sd.health >= 0) {
+        healthUpdate(_healths[sd.health], now, Units.speedUnit() == SpeedUnit::Mph, Units.tempUnit() == TempUnit::Fahrenheit);
+        // The computers' page says itself what a silent one's card would.
+        const int quiet = _healths[sd.health].page == HealthPage::Computers ? _lamps.find("silent") : -1;
+        if (quiet >= 0 && _lamps[(size_t)quiet].on) _lamps.acknowledge((size_t)quiet, now);
+    }
 }
 
 /* ═══════════════════════════════ runtime ═════════════════════════════════ */
@@ -2530,6 +2600,7 @@ void UIBuilder::tick() {
         }
     }
 
+    Book.tick(now);                            // before the lamps: one reads what it finds
     _lamps.update(Telemetry, now);
     const int dash = _screens[_active].dash;
     if (dash >= 0) updateDash(_dash[dash], lerp, now);
@@ -3139,6 +3210,13 @@ void UIBuilder::manageAlert() {
             v.detail = detail;
             v.scrollDetail = true;
         }
+        // A computer gone silent: which one, and for how long.
+        if (l.metric == LOCAL_ID_SILENT &&
+            Book.silentText(now, codeLine, sizeof(codeLine), detail, sizeof(detail))) {
+            v.name   = codeLine;
+            value[0] = '\0';
+            v.detail = detail;
+        }
         _lamps.shown((size_t)bl, now);
     } else {
         const WatchItem &w = *bw;
@@ -3566,6 +3644,11 @@ void UIBuilder::loadScreen(size_t idx, bool forward) {
     _active      = idx;
     if (_screens[idx].dash >= 0)
         updateDash(_dash[_screens[idx].dash], Config.lerpSpeed(), millis());
+    if (_screens[idx].health >= 0) {
+        HealthView &hv = _healths[_screens[idx].health];
+        hv.lastMs = 0;
+        healthUpdate(hv, millis(), Units.speedUnit() == SpeedUnit::Mph, Units.tempUnit() == TempUnit::Fahrenheit);
+    }
     if (_screens[idx].race >= 0) {
         updateRace(_races[_screens[idx].race], Config.lerpSpeed(), millis());
         runCanvasAnims(_races[_screens[idx].race]);
@@ -3613,6 +3696,12 @@ void UIBuilder::prevScreen() {
     loadScreen(to, false);
 }
 
+bool UIBuilder::tapPage() {
+    if (_configActive || _screens.empty()) return false;
+    const int h = _screens[_active].health;
+    return h >= 0 && healthTap(_healths[h]);
+}
+
 void UIBuilder::onTap(int16_t x, int16_t y) {
     if (_configActive || _calActive || _screens.empty()) return;
 
@@ -3631,7 +3720,7 @@ void UIBuilder::onTap(int16_t x, int16_t y) {
         std::vector<size_t> sw;
         for (size_t i = 0; i < _screens.size(); i++)
             if (_screens[i].inSwipe) sw.push_back(i);
-        if (sw.size() >= 2 && sw.size() <= 14) {
+        if (sw.size() >= 2 && sw.size() <= MAX_DOTS) {
             const int rowW = ((int)sw.size() - 1) * 12 + 12;
             const int rx0  = (LCD_WIDTH - rowW) / 2;
             if (x >= rx0 - 12 && x <= rx0 + rowW + 12) {
@@ -3646,8 +3735,11 @@ void UIBuilder::onTap(int16_t x, int16_t y) {
         }
     }
 
-    // 3. Tapping a motorsport tile cycles LIVE -> MAX -> MIN on that tile!
+    // 3. The engine map turns to its next layer.
     ScreenDef &sd = _screens[_active];
+    if (tapPage()) return;
+
+    // 4. Tapping a motorsport tile cycles LIVE -> MAX -> MIN on that tile!
     for (auto &b : sd.bindings) {
         if (!b.card || b.fmt == ValueFmt::Gear) continue;
         lv_area_t ca;

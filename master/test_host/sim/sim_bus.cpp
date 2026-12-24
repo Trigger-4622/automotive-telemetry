@@ -82,23 +82,64 @@ static void masterDetects(bool flaggedActive);
 
 /* ── the master's radio, on air (the ESP-NOW mock hands packets over) ── */
 static uint64_t s_airFrom = 0, s_airUntil = 0;
-static std::deque<std::pair<uint64_t, esp_now_send_cb_t>> s_airDone;
+struct AirDone { uint64_t at; esp_now_send_cb_t cb; bool toOne; uint8_t mac[6]; std::vector<uint8_t> data; };
+static std::deque<AirDone> s_airDone;
 uint64_t sim::radioMisreads = 0;
-void sim::radioQueue(size_t len, esp_now_send_cb_t cb) {
+static void onAir(size_t len) {
     const uint64_t now = simrtos::nowUs();
     const uint64_t air = 300 + (uint64_t)len * 8;      // 1 Mbit/s, plus preamble
     if (now >= s_airUntil) s_airFrom = now;
     s_airUntil = std::max(now, s_airUntil) + air;
-    if (cb) s_airDone.push_back({s_airUntil, cb});
 }
+void sim::radioQueue(size_t len, esp_now_send_cb_t cb) {
+    onAir(len);
+    if (cb) s_airDone.push_back({s_airUntil, cb, false, {}, {}});
+}
+
+/* ── a station of its own beside the displays: the node at home ── */
+std::function<void(const uint8_t *, const uint8_t *, size_t)> sim::toStation;
+double   sim::stationLoss = 0;
+uint64_t sim::unicasts = 0, sim::unicastsLost = 0;
+static std::mt19937 s_stationRng(777);                 // its own: the car's traffic stays what it was
+static bool stationLost() {
+    return sim::stationLoss > 0 && std::uniform_real_distribution<double>(0, 1)(s_stationRng) < sim::stationLoss;
+}
+bool sim::unicastQueue(const uint8_t *mac, const uint8_t *data, size_t len, esp_now_send_cb_t cb) {
+    size_t waiting = 0;
+    for (const AirDone &d : s_airDone) waiting += d.toOne;
+    if (waiting >= 7) return false;                    // the Wi-Fi driver's own queue is full
+    onAir(len);
+    AirDone d{s_airUntil, cb, true, {}, std::vector<uint8_t>(data, data + len)};
+    std::memcpy(d.mac, mac, 6);
+    s_airDone.push_back(std::move(d));
+    sim::unicasts++;
+    return true;
+}
+struct ToMaster { uint64_t at; uint8_t mac[6]; std::vector<uint8_t> data; };
+static std::deque<ToMaster> s_toMaster;
+void sim::toMaster(const uint8_t *mac, const uint8_t *data, size_t len) {
+    if (stationLost()) { sim::unicastsLost++; return; }
+    ToMaster m{simrtos::nowUs() + 600, {}, std::vector<uint8_t>(data, data + len)};
+    std::memcpy(m.mac, mac, 6);
+    s_toMaster.push_back(std::move(m));
+}
+esp_now_recv_cb_t simRecvCb();
 static bool radioOnAir(uint64_t now) { return now >= s_airFrom && now < s_airUntil; }
 /** The send callbacks due by @p now, as the Wi-Fi task would call them. */
 static void radioCallbacks(uint64_t now) {
     static const uint8_t BC[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
-    while (!s_airDone.empty() && s_airDone.front().first <= now) {
-        const esp_now_send_cb_t cb = s_airDone.front().second;
+    while (!s_airDone.empty() && s_airDone.front().at <= now) {
+        const AirDone d = std::move(s_airDone.front());
         s_airDone.pop_front();
-        cb(BC, ESP_NOW_SEND_SUCCESS);
+        const bool lost = d.toOne && (!sim::toStation || stationLost());
+        if (lost) sim::unicastsLost++;
+        else if (d.toOne) sim::toStation(d.mac, d.data.data(), d.data.size());
+        if (d.cb) d.cb(d.toOne ? d.mac : BC, lost ? ESP_NOW_SEND_FAIL : ESP_NOW_SEND_SUCCESS);
+    }
+    while (!s_toMaster.empty() && s_toMaster.front().at <= now) {
+        const ToMaster m = std::move(s_toMaster.front());
+        s_toMaster.pop_front();
+        if (const esp_now_recv_cb_t cb = simRecvCb()) cb(m.mac, m.data.data(), (int)m.data.size());
     }
 }
 
@@ -862,7 +903,7 @@ static int obdData(uint8_t pid, uint8_t *d) {
     const double t = elapsedS();
     auto pct = [](double p) { return (uint8_t)std::lround(std::max(0.0, std::min(100.0, p)) * 2.55); };
     switch (pid) {
-        case 0x01: d[0] = 0x00; d[1] = 0x07; d[2] = 0x65; d[3] = 0x04; return 4;
+        case 0x01: d[0] = 0x00; d[1] = (uint8_t)(ecu.selfTests >> 16); d[2] = (uint8_t)(ecu.selfTests >> 8); d[3] = (uint8_t)ecu.selfTests; return 4;
         case 0x03: d[0] = 2; d[1] = 0; return 2;
         case 0x04: d[0] = pct(v.throttle * 0.8 + 15); return 1;
         case 0x05: d[0] = (uint8_t)(v.coolant + 40); return 1;
@@ -1779,7 +1820,8 @@ static void busTask(void *) {
         }
         uint64_t wake = std::min(now + (C.txPending ? 1000 : 5000), nextCar);
         if (!s_pending.empty()) wake = std::min(wake, s_pending.begin()->first);
-        if (!s_airDone.empty()) wake = std::min(wake, s_airDone.front().first);
+        if (!s_airDone.empty()) wake = std::min(wake, s_airDone.front().at);
+        if (!s_toMaster.empty()) wake = std::min(wake, s_toMaster.front().at);
         simrtos::sleepUs(std::max<uint64_t>(wake, now + 100) - now);
     }
 }

@@ -32,6 +32,12 @@
  *   "cvt"        — the Lineartronic CVT: the gear with its step and the shifts
  *                  allowed, the mode, the pulley ratio from LOW to OD, the
  *                  torque converter (OPEN / SLIP / LOCK), the CVT fluid
+ *   "engine_map" — the car's health (HealthViews.h): the fuel correction, the
+ *                  timing pulled and the misfires by revs and load
+ *   "battery"    — its current since the start, and what the last stop cost
+ *   "fuel_test"  — this tank of fuel against the ones before
+ *   "inspection" — the engine computer's self-tests, done and open
+ *   "computers"  — which of the car's computers talk, and which went silent
  *   "diag"       — link, heap, 8 MB PSRAM, active theme, GPIO & touch monitor
  *
  * @{
@@ -44,7 +50,9 @@
 #include <vector>
 
 #include "AutoScreen.h"
+#include "CarBook.h"
 #include "DriveViews.h"
+#include "HealthViews.h"
 #include "PerfTimer.h"
 #include "TelemetryStore.h"
 #include "Telltales.h"
@@ -270,6 +278,7 @@ struct ScreenDef {
     int       car      = -1;
     int       horizon  = -1;       /**< Index into _horizons, or -1.         */
     int       cvt      = -1;       /**< Index into _cvts, or -1.             */
+    int       health   = -1;       /**< Index into _healths, or -1.          */
     std::vector<GaugeBinding> bindings;
 };
 
@@ -360,6 +369,9 @@ public:
     void cycleThemeWithToast();
     void resetPeaksWithToast();
     void onTap(int16_t x, int16_t y);
+    /** @brief A tap for the page itself: the engine map turns to its next
+     *         layer. @return false: this page does nothing with one. */
+    bool tapPage();
 
     bool acknowledgeAlert();
     void showToast(const char *text);
@@ -403,6 +415,18 @@ private:
     void buildCar(ScreenDef &sd, JsonObject cfg);
     void buildHorizon(ScreenDef &sd, JsonObject cfg);
     void buildCvt(ScreenDef &sd, JsonObject cfg);
+    /** @name The pages about the car's health (HealthViews.h, CarBook.h)
+     *  @{ */
+    /** @brief `"load_metric"`, `"load_step"`: the load bands; `"layer"`: shown first. */
+    void buildEngineMap(ScreenDef &sd, JsonObject cfg);
+    void buildBattery(ScreenDef &sd, JsonObject cfg);
+    /** @brief `"fill_pct"`: the fuel level's rise that is a fill-up. */
+    void buildFuelTest(ScreenDef &sd, JsonObject cfg);
+    void buildInspection(ScreenDef &sd, JsonObject cfg);
+    /** @brief `"computers"`: each with a label and up to three values only it sends. */
+    void buildComputers(ScreenDef &sd, JsonObject cfg);
+    void addHealth(ScreenDef &sd, HealthPage page, const char *title, MapLayer layer = MapLayer::Fuel);
+    /** @} */
     CarState carState();
     /** @return The CVT as the gearbox reports it, for the CVT screen. */
     CvtState cvtState();
@@ -482,6 +506,7 @@ private:
     std::vector<CarScreenView> _cars;
     std::vector<HorizonView>   _horizons;
     std::vector<CvtView>       _cvts;
+    std::vector<HealthView>    _healths;
     AutoScreens                _auto;
     PerfTimer                  _perf;
     uint32_t  _perfStamp   = 0;

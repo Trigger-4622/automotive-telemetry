@@ -223,6 +223,8 @@ const BUILD = {
   dash: ['buildDash', 'dashPart'], race_dash: ['buildRaceDash', 'dashPart'], canvas: ['buildCanvas'],
   gmeter: ['buildGMeter'], perf: ['buildPerf'], park: ['buildPark'],
   car: ['buildCar'], horizon: ['buildHorizon'], cvt: ['buildCvt'],
+  engine_map: ['buildEngineMap'], battery: ['buildBattery'], fuel_test: ['buildFuelTest'],
+  inspection: ['buildInspection'], computers: ['buildComputers'],
   diag: ['buildDiag'],
 };
 const COMMON = ['UIBuilder::buildScreen', 'UIBuilder::applyBackground', 'UIBuilder::parseCommon',
@@ -348,6 +350,27 @@ for (const m of script.matchAll(/\$\('#([\w-]+)'\)|getElementById\('([\w-]+)'\)/
 }
 for (const t of [...page.matchAll(/data-tab="(\w+)"/g)].map(m => m[1]))
   ok(ids.has('tab-' + t), `tab ${t} has no section id="tab-${t}"`);
+
+/* ── the lamps the page offers ─────────────────────────────────────────── */
+section('lamps against Telltales.cpp');
+{
+  const src = stripComments(tt), list = between(script, 'const LAMPS = [', '\n];');
+  ok(list, 'the page has its LAMPS');
+  const lampCtx = {};
+  vm.createContext(lampCtx);
+  vm.runInContext(list.replace('const LAMPS', 'this.LAMPS') + '\n];', lampCtx);
+  const inPage = new Map(lampCtx.LAMPS.map(l => [l.key, l]));
+  const built = [...src.matchAll(/\badd\(\s*"(\w+)",\s*"([^"]*)",\s*"([^"]*)"/g)];
+  ok(built.length > 10, `found the firmware's lamps (${built.length})`);
+  for (const [, key, title, detail] of built) {
+    const l = inPage.get(key);
+    ok(l, `lamp "${key}" of the firmware is not on the Lamps tab`);
+    if (l) ok(l.title === title && (l.detail || '') === detail,
+      `lamp "${key}": "${l.title}" / "${l.detail || ''}" on the page, "${title}" / "${detail}" in the firmware`);
+  }
+  for (const key of inPage.keys())
+    ok(built.some(b => b[1] === key) || /^custom_\d$/.test(key), `lamp "${key}" of the page is not in the firmware`);
+}
 
 /* ── keys dropped from a layout ────────────────────────────────────────── */
 section('keys the page drops');

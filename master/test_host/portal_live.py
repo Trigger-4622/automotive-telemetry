@@ -24,12 +24,14 @@ EXE = os.path.join(HERE, "build", "sim.exe" if os.name == "nt" else "sim")
 class Master:
     """The simulator, asked one thing at a time - as the master takes them."""
 
-    def __init__(self, settings, psram):
+    def __init__(self, settings, psram, node=False):
         self.env = dict(os.environ, PROJECT_DIR=os.path.dirname(HERE),
                         DEVICE_CONFIG=os.path.join(HERE, "fixtures", "car_config_2026-12-23.json"),
                         SIM_PSRAM_KB=str(psram))
         if settings:
             self.env["PORTAL_CFG"] = os.path.abspath(settings)
+        if node:
+            self.env["PORTAL_NODE"] = "1"
         self.lock = threading.Lock()
         self.p = None
 
@@ -76,11 +78,12 @@ def main():
     a.add_argument("--port", type=int, default=8080)
     a.add_argument("--settings", help="a settings file (the portal's Download)")
     a.add_argument("--no-psram", action="store_true", help="a module without PSRAM")
+    a.add_argument("--node", action="store_true", help="a node at home asks to read the master (AirApi.h)")
     a = a.parse_args()
     if not os.path.exists(EXE):
         sys.exit("build the simulator first: python master/test_host/run.py auto")
     with Server(("127.0.0.1", a.port), Browser) as s:
-        s.master = Master(a.settings, 0 if a.no_psram else 8192)
+        s.master = Master(a.settings, 0 if a.no_psram else 8192, a.node)
         print(f"the portal: http://localhost:{a.port}  (Ctrl-C stops it)", flush=True)
         try:
             s.serve_forever()

@@ -171,6 +171,27 @@ bool TelemetryStore::stamped(uint16_t id, float &raw, uint32_t &masterMs) {
     return ok;
 }
 
+uint32_t TelemetryStore::ageOf(uint16_t id) {
+    uint32_t age = UINT32_MAX;
+    portENTER_CRITICAL(&_mux);
+    const uint32_t now = millis();
+    if (const Slot *s = find(id)) age = now - s->lastUpdateMs;
+    portEXIT_CRITICAL(&_mux);
+    return age;
+}
+
+void TelemetryStore::put(uint16_t id, float value) {
+    portENTER_CRITICAL(&_mux);
+    if (Slot *s = findOrAlloc(id)) {
+        s->flags = METRIC_FLAG_VALID;
+        s->lastUpdateMs = millis();
+        if (value > s->raw) s->counted += value - s->raw;
+        s->raw = s->ema = value;
+        if (value > s->peak) s->peak = value;
+    }
+    portEXIT_CRITICAL(&_mux);
+}
+
 size_t TelemetryStore::snapshot(MetricView *out, size_t max) {
     size_t n = 0;
     portENTER_CRITICAL(&_mux);

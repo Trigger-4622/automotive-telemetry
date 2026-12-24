@@ -79,6 +79,7 @@ public:
     size_t write(uint8_t b);
     size_t write(const uint8_t *buf, size_t len);
     size_t read(uint8_t *buf, size_t len) { return readBytes((char *)buf, len); }
+    bool seek(uint32_t pos);    ///< From the start; past the end it fails, as LittleFS's does for reading.
     size_t size() const;
     void close();
     /** @name Directories: a path that files live under. @{ */

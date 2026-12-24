@@ -25,7 +25,7 @@ NAMES = {
 0x101E:'Fuel sub sender %',0x101F:'Fuel level filtered %',0x1020:'Fuel flow L/h',
 0x1021:'Road pitch °',0x1022:'Road bank °',0x1023:'Road grade %',0x1024:'Fuel econ. this km L/100km',0x1025:'Fuel econ. last km L/100km',0x1026:'Power kW',0x1027:'Converter slip rpm',
 0x3001:'Custom 1',0x3002:'Custom 2',0x3003:'Custom 3',0x3004:'Custom 4',0x3005:'Custom 5',0x3006:'Custom 6',0x3007:'Custom 7',0x3008:'Custom 8',0x3009:'Custom 9',0x300A:'Custom 10',0x300B:'Custom 11',0x300C:'Custom 12',0x300D:'Custom 13',0x300E:'Custom 14',0x300F:'Custom 15',0x3010:'Custom 16',
-0x0101:'MIL lamp',0x0301:'DTC count',
+0x0101:'MIL lamp',0x0301:'DTC count',0x0501:'Self-tests (bits)',
 0x0400:'Trouble codes',0x0401:'Trouble code 1',0x0402:'Trouble code 2',0x0403:'Trouble code 3',
 0x0404:'Trouble code 4',0x0405:'Trouble code 5',0x0406:'Trouble code 6',0x0407:'Trouble code 7',
 0x0408:'Trouble code 8',0x0103:'Fuel system status',
@@ -82,6 +82,15 @@ ids = sorted(set(int(m, 16) for m in re.findall(r"#define\s+METRIC_ID_\w+\s+(0x[
 missing = [hex(i) for i in ids if i not in NAMES]
 if missing:
     sys.exit("no name for " + ", ".join(missing))
+
+# The displays' own values (LOCAL_ID_* in CarBook.h): worked out on a display, never sent.
+LOCAL = {0xE001: 'Computers silent (this display)', 0xE002: 'Self-tests left (this display)'}
+own = io.open(os.path.join(ROOT, "screens", "screen1-round", "src", "ui", "CarBook.h"), encoding="utf-8").read()
+own_ids = sorted(int(m, 16) for m in re.findall(r"#define\s+LOCAL_ID_\w+\s+(0x[0-9A-Fa-f]{4})", own))
+if own_ids != sorted(LOCAL):
+    sys.exit("CarBook.h's own values and their names here differ: %s" % ", ".join(hex(i) for i in set(own_ids) ^ set(LOCAL)))
+ids += own_ids
+NAMES.update(LOCAL)
 
 lines, cur = [], " "
 for i in ids:

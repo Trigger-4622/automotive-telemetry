@@ -288,10 +288,18 @@
 /* ---- OBD-II Service 01, full standard set (SAE J1979 / ISO 15031-5) -----
  * 0x01PP carries the first value of PID PP. The handful of PIDs that return
  * two values put the second one in 0x03PP, so "low byte = PID" holds for
- * both and nothing needs a lookup table to find its source.
+ * both and nothing needs a lookup table to find its source (PID 01's third is
+ * 0x0501).
  */
 #define METRIC_ID_MIL             0x0101  /**< Check-engine lamp on     [0/1]*/
 #define METRIC_ID_DTC_COUNT       0x0301  /**< Stored emission DTCs     [-]  */
+/** The car's self-tests as PID 01 gives them: its bytes B, C and D as one
+ *  number, B the highest (a float holds it exactly). Which tests the car has:
+ *  B bits 0-2 the ones it runs all the time (misfires, fuel system,
+ *  components), C the ones it runs once a drive. Which are not finished since
+ *  the codes were cleared: B bits 4-6 and D, the same tests in the same order.
+ *  B bit 3 is set on a diesel. include/SelfTests.h names them. */
+#define METRIC_ID_SELF_TESTS      0x0501
 #define METRIC_ID_FUEL_SYS        0x0103  /**< Fuel system status: 1 open
                                                (cold) 2 closed loop 4 open
                                                (load) 8 open (fault) 16

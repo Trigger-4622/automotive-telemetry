@@ -227,6 +227,20 @@ select:focus,input:focus{outline:2px solid var(--accent);outline-offset:1px}
     </div>
     <br>
     <div class="card">
+      <h2>What it remembers of the car</h2>
+      <p class="hint">Worked out on this display from what the master passes on, and kept from
+      drive to drive, for the screens <b>Engine map</b>, <b>Fuel test</b> and <b>Computers</b>.
+      Begin anew after a repair, say.</p>
+      <table id="bookTable"><tbody></tbody></table>
+      <div class="btnrow">
+        <button class="b" onclick="downloadBook()">Keep as a file</button>
+        <button class="b danger" onclick="clearBook('map','the engine map')">New engine map</button>
+        <button class="b danger" onclick="clearBook('tanks','the tanks of fuel')">Forget the tanks</button>
+        <button class="b danger" onclick="clearBook('computers','which computers went silent')">Forget the silences</button>
+      </div>
+    </div>
+    <br>
+    <div class="card">
       <h2>Live telemetry (last received from the master)</h2>
       <div class="scroll"><table id="liveTable"><thead><tr><th>Metric</th><th>ID</th><th>Value</th>
       <th>Peak</th><th>Flags</th><th>Age</th></tr></thead><tbody></tbody>
@@ -321,8 +335,9 @@ const KNOWN = {
  '0x0400':'Trouble codes','0x0401':'Trouble code 1','0x0402':'Trouble code 2',
  '0x0403':'Trouble code 3','0x0404':'Trouble code 4',
  '0x0405':'Trouble code 5','0x0406':'Trouble code 6',
- '0x0407':'Trouble code 7','0x0408':'Trouble code 8','0x1001':'Boost bar',
- '0x1002':'AFR','0x1003':'Oil press bar','0x1004':'EGT °C','0x1005':'Gear',
+ '0x0407':'Trouble code 7','0x0408':'Trouble code 8',
+ '0x0501':'Self-tests (bits)','0x1001':'Boost bar','0x1002':'AFR',
+ '0x1003':'Oil press bar','0x1004':'EGT °C','0x1005':'Gear',
  '0x1006':'Steering °','0x1007':'Brake bar','0x1008':'Wheel FL km/h',
  '0x1009':'Wheel FR km/h','0x100A':'Wheel RL km/h','0x100B':'Wheel RR km/h',
  '0x100C':'Lateral G g','0x100D':'Longitudinal G g','0x100E':'Yaw rate °/s',
@@ -388,7 +403,9 @@ const KNOWN = {
  '0x3006':'Custom 6','0x3007':'Custom 7','0x3008':'Custom 8',
  '0x3009':'Custom 9','0x300A':'Custom 10','0x300B':'Custom 11',
  '0x300C':'Custom 12','0x300D':'Custom 13','0x300E':'Custom 14',
- '0x300F':'Custom 15','0x3010':'Custom 16'
+ '0x300F':'Custom 15','0x3010':'Custom 16',
+ '0xE001':'Computers silent (this display)',
+ '0xE002':'Self-tests left (this display)'
 };
 
 /* @core-begin: what the page is built from. Nothing here touches the page,
@@ -555,6 +572,23 @@ const TYPES_ALL={
   hint:'An aircraft\'s attitude indicator for the road: the horizon turns with the bank and moves with the slope - uphill the sky grows - with the slope in % and degrees and the bank in degrees, saying which side is low. Both come from the master (0x1021 road pitch, 0x1022 road bank, 0x1023 slope in %): the stability unit\'s accelerometers, less what the car\'s own speeding up and cornering explain. Level it once, parked on level ground: the master\'s Car tab, <b>Level here</b>.'},
  cvt:{t:'CVT - gear, ratio and converter',title:B(0,1),
   hint:'The Lineartronic CVT: the lever\'s letter with the step beside it (M1-M6 in the manual gate, the virtual 1-4 in D) and the shifts the gearbox will take, the mode (AUTO, MANUAL, NEUTRAL IDLE), the pulley ratio on a bar from LOW to OD, the torque converter as OPEN / SLIP / LOCK with its slip, and the CVT fluid (amber from 110 \u00b0C, red from 120). From the master\'s CVT values (0x1016-0x101A, 0x1011, 0x1027).'},
+ engine_map:{t:'Engine map - where it misbehaves',title:1,legend:'Map',x:[['load_metric','Load','metric','0x1013'],
+  ['load_step','A load band is this high (Nm or %)','num',30,'min="1" max="200"'],
+  ['layer','First shown','select','fuel',[['fuel','the fuel correction'],['knock','timing pulled for knock'],['misfires','misfires']]]],
+  hint:'Revs across, load up: how much fuel the engine computer has learned to add or take away in each cell, the most timing it pulled for knock, and the misfires. A tap on the screen turns to the next of the three; the white frame is where the engine is now, a red dot marks misfires. It goes on from drive to drive; begin a new one on the <b>Device</b> tab, after a repair say. On a car without a torque signal take the engine load (0x0104) in bands of 15.'},
+ battery:{t:'Battery - current in and out',title:1,
+  hint:'The current into the battery and out of it, the voltage and the temperature, bars since the start, and what the last stop had cost the battery - known once the charging has died away. The current is 0x1101, the temperature 0x1104: on a Subaru switch them on under <b>Signals &gt; SSM2</b> on the master. Without a current the page shows the voltage.'},
+ fuel_test:{t:'Fuel test - one tank against the next',title:1,legend:'Tanks',x:[
+  ['fill_pct','A fill-up raises the level by at least (%)','num',12,'min="3" max="60"']],
+  hint:'This tank of fuel beside the ones before: the most timing pulled for knock, misfires, consumption and the fuel correction (idling, light load and pulling count alike, so traffic and motorway compare). A new column starts at every fill-up, seen in the fuel level a minute and a half after the engine starts.'},
+ inspection:{t:'Inspection check - the car\'s self-tests',title:1,
+  hint:'Which of its self-tests the engine computer has finished since the codes were cleared, which not yet, and how far ago that was. An inspection that reads them out turns a car away while too many are open. From the master\'s 0x0501; how many are left is 0xE002, for a rule or a gauge.'},
+ computers:{t:'Computers - which one went silent',title:1,
+  list:{k:'computers',t:'Computer',max:8,min:0,x:[['label','Name','text',''],['metric_id','A value only it sends','metric',''],
+   ['metric_id_2','A second one','metric',''],['metric_id_3','A third','metric',''],
+   ['ignition','Goes quiet as soon as the ignition is off','check',false]],
+   add:{label:'NEW',metric_id:'0x1012',ignition:false}},
+  hint:'One dot a computer, red when it has stopped talking while the others go on, and how often each has. With none listed: the Legacy BM\'s engine, gearbox, brakes, dash and body. Give each values that only its own frames carry - not one the master asks for or works out itself. Which of them stop with the ignition matters: all those going quiet together is the car being switched off. To have the page come up by itself, give it the condition <b>Computers silent</b> above 0.'},
  park:{t:'Parking - the steering wheel',title:B(0,1),legend:'Wheel',x:[['metric_id','Steering angle','metric','0x1006'],
   ['steer_max','Full lock, either way (°)','num',540,'min="90" max="1080"'],
   ['straight_deg','STRAIGHT within (°)','num',10,'min="0" max="90"'],
@@ -624,7 +658,8 @@ const TEXTURES=[['none','none'],['carbon','carbon fibre (tile)'],['mesh','mesh (
 const BG=[['texture','Texture','select','none',TEXTURES],['texture_opa','Texture strength (0-255)','num',255,'min="0" max="255"'],
   ['background_asset','Image file','asset',''],['bg_grad.from','Gradient from (top)','color','#101418'],
   ['bg_grad.to','Gradient to (bottom)','color','#05080B']];
-const bezelDefault=type=>!['diag','chart','dash','gmeter','perf','park','car','horizon','cvt'].includes(type);
+const bezelDefault=type=>!['diag','chart','dash','gmeter','perf','park','car','horizon','cvt',
+  'engine_map','battery','fuel_test','inspection','computers'].includes(type);
 const BEZEL=B([['dial_face','A bezel ring round the edge','check']],[]);
 /* Keys no firmware reads any more, dropped from a layout as it is loaded:
    the cluster's touch orientation switches, which only ever moved where a
@@ -739,7 +774,7 @@ function showTab(t){
   TABS.forEach(n=>{const s=$('#tab-'+n);if(s)s.hidden=(n!==t);});
   stopPoll();
   renderTab();
-  if(t==='device'){loadAssets();poll();}
+  if(t==='device'){loadAssets();renderBook();poll();}
   if(t==='settings')heardMac();
 }
 /* What the open tab shows of the layout, drawn again. */
@@ -1588,6 +1623,33 @@ async function resetPeaks(){
   try{const r=await req('/api/peaks/reset',{method:'POST'});
     toast(r.ok?'Peaks reset':'Reset failed: '+await replyError(r),!r.ok);}
   catch(e){toast('Reset failed: '+failText(e),1);}}
+/* What the display remembers of the car (CarBook.h): shown, kept as a file, begun anew. */
+async function renderBook(){
+  const t=$('#bookTable tbody');if(!t)return;
+  let b=null;
+  try{const r=await req('/api/book',{},4000);if(r.ok)b=await r.json();}catch(e){}
+  if(!b||!b.map){t.innerHTML='<tr><td>Not known.</td></tr>';return;}
+  const mis=(b.map.misfires||[]).map((n,i)=>n?`cylinder ${i+1}: ${n}`:'').filter(Boolean).join(', ');
+  const rows={'Engine map':`${b.map.km} km, ${(b.map.cells||[]).length} cells, misfires: ${mis||'none'}`,
+    'Tanks of fuel':(b.tanks||[]).map(k=>`${k.km} km${k.l_100km?' at '+k.l_100km+' L/100 km':''}`).join(' · '),
+    'Computers gone silent':(b.silent||[]).map(k=>`${k.name}: ${k.times} times, ${k.longest_s} s at most`).join(' · ')||'none',
+    'Drives':b.drives};
+  t.innerHTML=Object.entries(rows).map(([k,v])=>`<tr><th>${k}</th><td>${esc(v)}</td></tr>`).join('');
+}
+async function downloadBook(){
+  try{const r=await req('/api/book',{},4000);if(!r.ok)throw new Error(await replyError(r));
+    const a=document.createElement('a');
+    a.href=URL.createObjectURL(new Blob([JSON.stringify(await r.json(),null,2)],{type:'application/json'}));
+    a.download='car-book.json';a.click();}
+  catch(e){toast('Failed: '+failText(e),1);}
+}
+async function clearBook(what,name){
+  if(!confirm(`Forget ${name} on this display?`))return;
+  try{const r=await req('/api/book/clear',{method:'POST',body:JSON.stringify({what})});
+    toast(r.ok?'Forgotten: '+name:'Failed: '+await replyError(r),!r.ok);}
+  catch(e){toast('Failed: '+failText(e),1);}
+  renderBook();
+}
 async function reboot(){
   // The display restarts as it answers, which may cut the reply short.
   try{await req('/api/reboot',{method:'POST'},4000);}catch(e){}
@@ -1611,6 +1673,8 @@ const LAMPS = [
   metric_id:'0x0101',popup:'once',popup_secs:10,units:'CODES'},
  {key:'codes',title:'TROUBLE CODES',detail:'READ BY THE MASTER',icon:'mil',tone:'amber',
   metric_id:'0x0400',rule:'above',threshold:0.5,popup:'once',popup_secs:12,strip:false},
+ {key:'silent',title:'COMPUTER SILENT',detail:'THE OTHERS TALK ON',icon:'warn',tone:'amber',
+  metric_id:'0xE001',rule:'above',threshold:0.5,popup:'once',popup_secs:20,debounce_ms:1500,hold_ms:10000},
  {key:'service',title:'OIL CHANGE DUE',detail:'BOOK THE SERVICE',icon:'service',tone:'amber',
   metric_id:'0x1F10',rule:'below',threshold:500,hysteresis:50,popup:'once',popup_secs:10,units:'km'},
  {key:'oil',title:'OIL PRESSURE',detail:'STOP THE ENGINE SAFELY',icon:'oil',tone:'red',
@@ -1842,6 +1906,91 @@ function pvCar(x,s,cx,ay,ppm,a,rev,room){
   x.strokeStyle=rev?'#FFC400':'#FF1744';
   [-1,1].forEach(k=>{x.beginPath();x.moveTo(X(k*0.48),Y(-RO+0.05));x.lineTo(X(k*0.76),Y(-RO+0.18));x.stroke();});
 }
+/* The pages about the car's health as HealthViews.cpp lays them out, with example
+   figures; the slider moves what moves. ox, oy: the page's corner on the canvas. */
+const HEALTH={engine_map:'ENGINE MAP',battery:'BATTERY',fuel_test:'FUEL TEST',inspection:B('INSPECTION','INSPECTION CHECK'),computers:'COMPUTERS'};
+function pvHealth(x,s,ox,oy,f){
+  const W=BOARD==='cluster',th=typeof pvTheme==='function'?pvTheme():{};
+  const c={text:th.text||'#E0F2F7',muted:th.muted||'#9AA7B0',dim:th.dim||'#5A6870',ok:th.ok||'#69F0AE',
+    warn:th.warn||'#FFC400',crit:th.crit||'#FF1744',soft:th.line_soft||'#1A2A33',card:th.panel||'#0E151B'};
+  const T=(t,X,Y,px,col,al,bold)=>{x.font=(bold?'600 ':'')+px+'px system-ui';x.fillStyle=col;x.textAlign=al||'left';x.textBaseline='top';x.fillText(t,ox+X,oy+Y);};
+  const R=(X,Y,w,h,col,a)=>{x.globalAlpha=a??1;x.fillStyle=col;x.fillRect(ox+X,oy+Y,w,h);x.globalAlpha=1;};
+  const F=(X,Y,w,h,col,lw)=>{x.strokeStyle=col;x.lineWidth=lw||1;x.strokeRect(ox+X+.5,oy+Y+.5,w-1,h-1);};
+  const O=(X,Y,r,col,lw)=>{x.beginPath();x.arc(ox+X,oy+Y,r,0,7);if(lw){x.strokeStyle=col;x.lineWidth=lw;x.stroke();}else{x.fillStyle=col;x.fill();}};
+  const L=(X,Y,P,Q,w,col)=>{x.strokeStyle=col;x.lineWidth=w;x.beginPath();x.moveTo(ox+X,oy+Y);x.lineTo(ox+P,oy+Q);x.stroke();};
+  const name=(W&&pvTitle(s))||s.label||HEALTH[s.type];
+  const sub=(t,col)=>W?T(t,30+name.length*10,10,13,col,'left',1):T(t,120,38,12,col,'center');
+  if(!W&&s.type!=='computers')T(name,120,20,14,'#00E5FF','center');
+  if(s.type==='engine_map'){
+    const layer=s.layer||'fuel',M={fuel:[[-11,-10,-10],[-12,-9],[0,-7,-10,-8],[0,-7,-7],[0,-6,-6,-6],[0,-6,-5,-5]],
+      knock:[[0,6.8,0],[0,0],[0,0,0,0],[0,0,5],[0,0,0,0],[0,0,0,0]],misfires:[[0,6,0],[0,0],[0,7,0,0],[0,0,0],[0,0,0,0],[0,0,0,0]]}[layer];
+    const SEEN=[[1,1,1],[1,1],[0,1,1,1],[0,1,1],[0,1,1,1],[0,1,1,1]],DOT={'0,1':2,'2,1':1};
+    sub({fuel:'FUEL CORRECTION %',knock:'TIMING PULLED °',misfires:'MISFIRES'}[layer]||'',c.text);
+    const gx=W?60:50,gy=W?36:58,cw=W?82:32,ch=W?30:19,gap=W?4:2,step=+s.load_step||30,here=Math.min(5,Math.floor(f*6));
+    for(let r=0;r<6;r++)for(let k=0;k<5;k++){
+      const X=gx+k*cw,Y=gy+(5-r)*ch,w=cw-gap,h=ch-gap,on=(SEEN[r]||[])[k],v=(M[r]||[])[k]||0,a=Math.abs(v);
+      R(X,Y,w,h,c.card);
+      const heat=!on?0:layer==='fuel'?(a<4?0:.12+(a-4)/9):layer==='knock'?(a<1?0:.12+(a-1)/5):v?.35+v/40:0;
+      if(heat)R(X,Y,w,h,layer==='misfires'?c.crit:c.warn,Math.min(1,heat));
+      F(X,Y,w,h,r===here&&k===1?c.text:c.soft,r===here&&k===1?2:1);
+      const n=layer==='misfires'?0:DOT[r+','+k]||0;
+      if(on)T(layer==='knock'&&v?v.toFixed(1):String(v),X+w/2-(W&&n?n*7+2:0),Y+h/2-(W?8:6),W?16:11,heat>.55&&layer!=='misfires'?'#05080B':c.text,'center',W);
+      for(let d=0;d<(W?n:Math.min(n,1));d++)W?O(X+w-11-d*13,Y+h/2,5,c.crit):O(X+w-4,Y+4,3,c.crit);
+    }
+    for(let r=1;r<6;r++)T(String(r*step),gx-(W?8:5),gy+(6-r)*ch-(W?8:7),W?13:11,c.muted,'right');
+    T(String(s.load_metric||'0x1013').toLowerCase()==='0x1013'?'Nm':'%',gx-(W?8:5),gy+6*ch-(W?16:13),W?13:11,c.dim,'right');
+    [1000,1500,2000,3000].forEach((q,i)=>T(W?String(q):q/1000+'k',gx+(i+1)*cw-1,gy+6*ch,W?13:11,c.muted,'center'));
+    if(W){O(19,247,5,c.crit);T('MISFIRES: CYL 4: 13',30,240,13,c.text);T('TAP: '+({fuel:'TIMING PULLED',knock:'MISFIRES'}[layer]||'FUEL CORRECTION'),470,240,13,c.dim,'right');}
+    else{O(90,195,3,c.crit);T('CYL 4: 13',126,188,12,c.text,'center');T('IN 312 km',120,203,12,c.dim,'center');}
+  }else if(s.type==='battery'){
+    const a=Math.round(34-46*f),col=a>0?c.ok:a<0?c.warn:c.text,big=(a>0?'+':'')+a,word=a>0?'GOING IN':a<0?'GOING OUT':'NEITHER IN NOR OUT';
+    sub(W?'ALTERNATOR HIGH':'ALT. HIGH',c.muted);
+    if(W){
+      T(big,14,38,88,col,'left',1);T('A',26+x.measureText(big).width,96,28,c.muted);T(word,16,122,17,c.text,'left',1);
+      T('14.1',262,46,38,c.text,'left',1);T('V',344,64,16,c.muted);T('VOLTAGE',262,95,13,c.muted);
+      T('31',372,46,38,c.text,'left',1);T('°C',420,64,16,c.muted);T('TEMPERATURE',372,95,13,c.muted);
+      T('IN AND OUT, LAST 12 MIN',14,240,13,c.muted);T('THE LAST STOP COST ABOUT 3.1 Ah',470,240,13,c.text,'right');
+    }else{
+      T(big,112,54,46,col,'center',1);T('A',172,80,18,c.muted);T(word,120,104,12,c.text,'center');
+      T('14.1 V    31 °C',120,121,15,c.text,'center');T('LAST STOP: 3.1 Ah',120,194,12,c.text,'center');
+    }
+    const x0=W?18:30,p=W?7:3,y0=W?206:176,px=W?1.2:.75;
+    R(x0-4,y0,60*p+8,1,c.dim);
+    for(let i=0;i<48;i++){const v=36*Math.exp(-i/13)+4+2*Math.sin(i)-(i%19>16?16:0);
+      v>0?R(x0+i*p,y0-v*px,p-(W?2:1),v*px,c.ok):R(x0+i*p,y0+1,p-(W?2:1),-v*px,c.warn);}
+  }else if(s.type==='fuel_test'){
+    const n=W?3:2,x0=W?212:100,cw=W?86:56,y0=W?72:76,rh=W?42:30,lx=W?14:24;
+    const head=W?['THIS TANK','LAST','BEFORE']:['THIS','LAST'],km=['312 km','604 km','571 km'];
+    const rows=[[W?'MOST TIMING PULLED, °':'KNOCK °',.5,6.8,1.3],['MISFIRES',0,13,0],[W?'FUEL USED, L/100 km':'L/100 km',9.4,8.5,8.9],[W?'FUEL CORRECTION, %':'CORR. %',-8.5,-9.1,-8.7]];
+    head.forEach((h,k)=>{T(h,x0+k*cw+cw/2,y0-38+(W?0:4),W?13:12,k?c.muted:c.text,'center');T(km[k],x0+k*cw+cw/2,y0-21+(W?0:4),W?13:11,c.dim,'center');});
+    rows.forEach(([name,...v],r)=>{const Y=y0+r*rh;R(lx,Y,(W?466:216)-lx,1,c.soft);T(name,lx,Y+rh/2-6,W?13:12,c.muted);
+      for(let k=0;k<n;k++)T(r===1?String(v[k]):v[k].toFixed(1),x0+k*cw+cw/2,Y+rh/2-(W?14:9),W?28:18,(r===0&&v[k]>=4)||(r===1&&v[k])?c.warn:c.text,'center',1);});
+    if(W)T('A NEW COLUMN STARTS AT EVERY FILL-UP',14,242,13,c.dim);
+  }else if(s.type==='inspection'){
+    const names=W?['MISFIRE WATCH','FUEL SYSTEM','SENSORS','OXYGEN SENSOR','OXYGEN HEATER','EXHAUST RECIRC.','SECONDARY AIR','CATALYST']
+                 :['MISFIRE','FUEL','SENSORS','O2 SENSOR','O2 HEATER','RECIRC.','AIR PUMP','CATALYST'];
+    const open=f>.97?0:Math.max(1,Math.round((1-f)*4)),rh=W?34:25,cx=W?18:25,cw=W?232:100,y0=W?40:60,r=W?9:5;
+    sub(`${8-open} OF 8 DONE`,open?c.warn:c.ok);
+    names.forEach((nm,i)=>{const X=cx+Math.floor(i/4)*cw,Y=y0+i%4*rh+rh/2,todo=i>=8-open;
+      if(todo)for(let a=0;a<8;a++)O(X+r+r*Math.sin(a*.785),Y-r*Math.cos(a*.785),W?2:1,c.warn);
+      else{x.lineCap='round';L(X+r/3,Y+r/6,X+r-r/6,Y+r*.75,W?3:2,c.ok);L(X+r-r/6,Y+r*.75,X+2*r,Y-r*.75,W?3:2,c.ok);x.lineCap='butt';}
+      T(nm,X+2*r+(W?14:6),Y-(W?8:6),W?16:12,todo?c.warn:c.text,'left',W);});
+    if(W){R(14,226,452,1,c.soft);T('NO TROUBLE CODES',18,238,16,c.text,'left',1);T('95 km SINCE CODES WERE CLEARED',466,240,13,c.muted,'right');}
+    else{T('NO TROUBLE CODES',120,184,12,c.text,'center');T('CLEARED 95 km AGO',120,200,12,c.muted,'center');}
+  }else{
+    const own=Array.isArray(s.computers)&&s.computers.length?s.computers.slice(0,8):['Engine','Gearbox','Brakes','Dash','Body'].map(n=>({label:n}));
+    const cx=W?126:120,cy=W?146:119,rad=W?76:74,dot=W?9:8,gone=f>.6?1%own.length:-1;
+    own.forEach((o,i)=>{const a=2*Math.PI*i/own.length,sx=Math.sin(a),sy=-Math.cos(a),X=cx+rad*sx,Y=cy+rad*sy,off=i===gone,col=off?c.crit:c.ok;
+      x.setLineDash(off?[3,6]:[]);L(cx+40*sx,cy+40*sy,cx+(rad-dot-5)*sx,cy+(rad-dot-5)*sy,off?3:2,col);x.setLineDash([]);
+      O(X,Y,off?dot-1:dot,col,off?3:0);T(String(o.label||'?').toUpperCase(),X,sy<=.01?Y-dot-17:Y+dot+4,12,off?c.crit:c.muted,'center');});
+    const nm=gone>=0?String(own[gone].label||'?').toUpperCase():'ALL';
+    T(nm,cx,cy-17,W?16:14,c.text,'center',W);T(gone>=0?'SILENT 14 s':'TALKING',cx,cy+2,12,gone>=0?c.crit:c.ok,'center');
+    if(W){T('SILENT SO FAR',262,40,13,c.muted);R(262,62,206,1,c.soft);
+      if(gone>=0){T(nm,262,71,16,c.crit,'left',1);T('1x, 14 s',468,65,13,c.text,'right');T('THIS DRIVE',468,79,13,c.dim,'right');}
+      else T('NOT ONCE IN 37 DRIVES',262,71,16,c.text,'left',1);}
+  }
+  x.textBaseline='alphabetic';
+}
 /* @shared-end ════════════════════════════════════════════════════════════ */
 
 /* @board-begin: this board's preview drawing ══════════════════════════ */
@@ -2028,6 +2177,8 @@ function draw(){
     x.fillStyle='#E0F2F7';x.font='14px system-ui';x.fillText('CVTF 78\u00b0C',cx-38,172);
     x.fillStyle='#9AA7B0';x.font='12px system-ui';x.fillText(tc===2?'SLIP 0 rpm':'SLIP 140 rpm',cx+46,174);
     x.textBaseline='alphabetic';
+  }else if(HEALTH[s.type]){
+    pvHealth(x,s,10,10,frac);
   }else if(s.type==='horizon'){
     // horizonBuild: the dial fills the screen, the readouts over the ground.
     const R=126,p=(frac-0.5)*16,b=(frac-0.5)*20,t=pvHzText(p,b);

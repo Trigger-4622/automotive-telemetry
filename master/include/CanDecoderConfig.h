@@ -249,6 +249,9 @@ static const ObdPidDef OBD_POLL_TABLE[] = {
     /* PID 01: bit 7 of A is the MIL, bits 0-6 the stored-DTC count. */
     { 0x01, 0, 1, 7, 0x01, false, 1.0f, 0.0f, METRIC_ID_MIL, 2000, true, "MIL lamp" },
     PID_MORE(0x01, 0, 1, 0, 0x7F, false, 1.0f, 0.0f, METRIC_ID_DTC_COUNT, "DTC count"),
+    /* ...and its other three bytes, as they are: which self-tests the car has and
+     * which it has not finished. What that means is for the displays to say. */
+    PID_MORE(0x01, 1, 3, 0, 0, false, 1.0f, 0.0f, METRIC_ID_SELF_TESTS, "Self-tests"),
     PID_A (0x03, 1.0f,     0.0f,   METRIC_ID_FUEL_SYS,     1000, true, "Fuel system status"),
     PID_AB(0x1F, 1.0f,     0.0f,   METRIC_ID_RUN_TIME,     5000, true, "Run time"),
     PID_AB(0x21, 1.0f,     0.0f,   METRIC_ID_DIST_MIL,    10000, true, "Distance, MIL on"),

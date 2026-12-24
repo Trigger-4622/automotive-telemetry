@@ -18,6 +18,7 @@
 
 #include <LittleFS.h>
 
+#include "AirApi.h"
 #include "DiagCodes.h"
 #include "FwUpdate.h"
 #include "DriveLog.h"
@@ -261,6 +262,51 @@ private:
     bool        _gone = false;
 };
 
+/*
+ * The same API by radio (AirApi.cpp: the owner's node at home, over ESP-NOW).
+ * It asks the very handlers the page asks - readable() keeps a list of them -
+ * and while it does, what they send comes here instead of going to a browser.
+ * Reading only: a handler that changes something is not on that list.
+ */
+static PortalAnswer *s_air = nullptr;      ///< Being asked by radio: the answer goes here.
+static const char   *s_airQuery = "";      ///< ...its "e=1&m=269".
+struct Readable { const char *path; void (*handler)(); };
+static Readable s_readable[16];
+static size_t   s_nReadable = 0;
+
+/** @brief Answer GET @p path with @p handler - to a browser, and by radio. */
+static void readable(const char *path, void (*handler)()) {
+    s_server.on(path, HTTP_GET, handler);
+    if (s_nReadable < sizeof s_readable / sizeof s_readable[0]) s_readable[s_nReadable++] = {path, handler};
+}
+
+/** @brief A question's argument, whoever asks. */
+static String apiArg(const char *name) {
+    if (!s_air) return s_server.arg(name);
+    const size_t n = strlen(name);
+    for (const char *p = s_airQuery; p && *p; p = strchr(p, '&') ? strchr(p, '&') + 1 : nullptr) {
+        if (strncmp(p, name, n) || p[n] != '=') continue;
+        const char *v = p + n + 1, *end = strchr(v, '&');
+        return String(v).substring(0, end ? end - v : strlen(v));
+    }
+    return String();
+}
+
+/** @brief The answer as text, kept for the radio. What opens the owner's Wi-Fi
+ *         or names the car stays out of it: the radio is not encrypted. */
+static void airTake(JsonDocument &doc, int code) {
+    doc.remove("ap_pass");
+    doc.remove("vin");
+    if (doc["ident"].is<JsonObject>()) doc["ident"].remove("vin");
+    s_air->code = doc.overflowed() ? 503 : code;
+    const size_t n = measureJson(doc);
+    char *text = doc.overflowed() ? nullptr : (char *)memPsMalloc(n + 1);
+    if (!text && !doc.overflowed()) text = (char *)malloc(n + 1);
+    if (!text) { s_air->code = 503; return; }
+    s_air->len = serializeJson(doc, text, n + 1);
+    s_air->text = text;
+}
+
 /**
  * @brief Send a JSON document to the client, through one TCP segment's worth
  *        of stack at a time, no heap. Measured, then written: a try at fitting
@@ -270,6 +316,7 @@ private:
  *        into the settings it has just read, would drop the signals missing.
  */
 static void __attribute__((noinline)) sendJson(JsonDocument &doc, int code = 200) {
+    if (s_air) { airTake(doc, code); return; }
     s_server.client().setNoDelay(true);
     if (doc.overflowed()) {
         log_w("portal: out of memory for an answer");
@@ -281,6 +328,12 @@ static void __attribute__((noinline)) sendJson(JsonDocument &doc, int code = 200
     WiFiClient client = s_server.client();
     ClientBuffer out(client);
     serializeJson(doc, out);
+}
+
+/** @brief No room for what the answer is made of. */
+static void noMemory() {
+    if (s_air) { s_air->code = 503; return; }
+    s_server.send(503, "application/json", "{\"error\":\"out of memory\"}");
 }
 
 static void sendOk() {
@@ -451,6 +504,20 @@ static void __attribute__((noinline)) addCensusRows(JsonArray ca, bool edges) {
     }
 }
 
+bool WebPortal::answer(const char *path, const char *query, PortalAnswer &out) {
+    out = PortalAnswer();
+    if (!s_nReadable) setupRoutes();                 // the portal is off: its answers are there all the same
+    for (size_t i = 0; i < s_nReadable; i++) {
+        if (strcmp(s_readable[i].path, path)) continue;
+        s_air = &out;
+        s_airQuery = query ? query : "";
+        s_readable[i].handler();
+        s_air = nullptr;
+        return true;
+    }
+    return false;
+}
+
 void WebPortal::setupRoutes() {
     static const char *HEADERS[] = {"If-None-Match"};
     s_server.collectHeaders(HEADERS, 1);
@@ -473,7 +540,7 @@ void WebPortal::setupRoutes() {
                         (const char *)PORTAL_HTML_GZ, sizeof(PORTAL_HTML_GZ));
     });
 
-    s_server.on("/api/config", HTTP_GET, []() {
+    readable("/api/config", []() {
         JsonDocument doc(memJson());
         Cfg.toJson(doc);
         sendJson(doc);
@@ -508,7 +575,7 @@ void WebPortal::setupRoutes() {
      * document polled once a second. Totals rather than rates: the page
      * divides by its own poll interval, so nothing here has to keep history.
      */
-    s_server.on("/api/live", HTTP_GET, []() {
+    readable("/api/live", []() {
         MasterStats st;
         masterGetStats(st);
         Ssm2Status ss;
@@ -549,6 +616,17 @@ void WebPortal::setupRoutes() {
         // with the portal up that is the AP interface, not the station's.
         doc["mac"]    = Portal.running() ? WiFi.softAPmacAddress() : WiFi.macAddress();
         doc["make"]   = vehicleMake();
+        // The node at home that may read all this by radio (AirApi.h).
+        AirApiStatus as;
+        airApiStatus(as);
+        JsonObject ao = doc["air"].to<JsonObject>();
+        ao["on"]     = Cfg.airNode[0] != '\0';
+        ao["asking"] = (const char *)as.asking;
+        ao["ago"]    = as.agoS;
+        ao["ok"]     = as.allowed;
+        ao["asks"]   = as.asks;
+        ao["pieces"] = as.pieces;
+        ao["path"]   = (const char *)as.path;
         if (Cfg.chipOn) {
             ObdChipStatus cs;
             obdChipGetStatus(cs);
@@ -743,16 +821,16 @@ void WebPortal::setupRoutes() {
     });
 
     /* The Bus tab's frame list, polled only while that tab is open. */
-    s_server.on("/api/bus", HTTP_GET, []() {
+    readable("/api/bus", []() {
         JsonDocument doc(memJson());
         JsonArray ca = doc["census"].to<JsonArray>();
         // ?e=1 (teach by doing): each bit's flip counter as well, 128 hex digits.
-        const bool edges = s_server.arg("e") == "1";
+        const bool edges = apiArg("e") == "1";
         // ?m=269,4102 (teach a G or yaw field): those values with their age,
         // sampled with the frames: {"269":[value, age ms]}.
-        if (s_server.hasArg("m")) {
+        String list = apiArg("m");
+        if (list.length()) {
             JsonObject mo = doc["m"].to<JsonObject>();
-            String list = s_server.arg("m");
             int from = 0;
             for (int k = 0; k < 8 && from < (int)list.length(); k++) {
                 int comma = list.indexOf(',', from);
@@ -776,7 +854,7 @@ void WebPortal::setupRoutes() {
      * transmitting at the time, bus-off and sleep. Persisted on the master's
      * flash, so one drive can say which fault it is.
      */
-    s_server.on("/api/evlog", HTTP_GET, []() {
+    readable("/api/evlog", []() {
         static constexpr size_t MAX_EV = 48;
         EvView *ev = (EvView *)malloc(MAX_EV * sizeof(EvView));    // for this answer only
         const size_t n = ev ? masterEventLog(ev, MAX_EV) : 0;
@@ -799,9 +877,9 @@ void WebPortal::setupRoutes() {
      * Trouble codes and the engine computer's identity (DiagCodes), the oil
      * change reminder, and the drive logs.
      */
-    s_server.on("/api/codes", HTTP_GET, []() {
+    readable("/api/codes", []() {
         CodesStatus *cs = (CodesStatus *)malloc(sizeof(CodesStatus));
-        if (!cs) { s_server.send(503, "application/json", "{\"error\":\"out of memory\"}"); return; }
+        if (!cs) { noMemory(); return; }
         codesGetStatus(*cs);
         Ssm2Status ss;
         ssm2GetStatus(ss);
@@ -888,7 +966,7 @@ void WebPortal::setupRoutes() {
         sendJson(d, 409);
     });
 
-    s_server.on("/api/logs", HTTP_GET, []() {
+    readable("/api/logs", []() {
         DriveLogStatus st;
         driveLogStatus(st);
         // The list is wanted only while this page is built: from the heap for
@@ -939,7 +1017,7 @@ void WebPortal::setupRoutes() {
      * The car's computers (Computers.h): the scan, who each one said it is,
      * the data blocks a search found, and the reads table as it goes.
      */
-    s_server.on("/api/computers", HTTP_GET, []() {
+    readable("/api/computers", []() {
         CompStatus st;
         compGetStatus(st);
         JsonDocument d(memJson());
@@ -1062,9 +1140,9 @@ void WebPortal::setupRoutes() {
      * Talking to one computer (Biu.h): its data blocks, a bounded output test
      * and the command console - no address, block or output built in.
      */
-    s_server.on("/api/biu", HTTP_GET, []() {
+    readable("/api/biu", []() {
         BiuStatus *bs = (BiuStatus *)malloc(sizeof(BiuStatus));
-        if (!bs) { s_server.send(503, "application/json", "{\"error\":\"out of memory\"}"); return; }
+        if (!bs) { noMemory(); return; }
         biuGetStatus(*bs);
         JsonDocument d(memJson());
         d["conn"]       = bs->connected;
@@ -1161,7 +1239,7 @@ void WebPortal::setupRoutes() {
      * analysis off the car (master/tools/canrec.py makes a candump log of the
      * download). Arming erases the partition, drive logs and all.
      */
-    s_server.on("/api/rawrec", HTTP_GET, []() {
+    readable("/api/rawrec", []() {
         static const char *const STATE[] = {"none", "off", "erasing", "recording", "full", "stopped"};
         RawRecStatus st;
         rawRecStatus(st);
@@ -1273,7 +1351,7 @@ void WebPortal::setupRoutes() {
      * it arrives, is checked, and the master restarts into it - and keeps it
      * only once it has run properly. Refused while moving.
      */
-    s_server.on("/api/update", HTTP_GET, []() {
+    readable("/api/update", []() {
         FwStatus fs;
         fwStatus(fs);
         JsonDocument d(memJson());

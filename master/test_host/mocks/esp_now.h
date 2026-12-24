@@ -20,6 +20,7 @@ typedef struct {
 esp_err_t esp_now_init(void);
 esp_err_t esp_now_deinit(void);
 esp_err_t esp_now_add_peer(const esp_now_peer_info_t *peer);
+bool      esp_now_is_peer_exist(const uint8_t *peer_addr);
 esp_err_t esp_now_send(const uint8_t *peer_addr, const uint8_t *data, size_t len);
 
 typedef enum { ESP_NOW_SEND_SUCCESS = 0, ESP_NOW_SEND_FAIL } esp_now_send_status_t;
@@ -27,3 +28,6 @@ typedef void (*esp_now_send_cb_t)(const uint8_t *mac_addr, esp_now_send_status_t
 /** Called when a packet has gone out (from the simulated bus task, standing in
  *  for the Wi-Fi task). */
 esp_err_t esp_now_register_send_cb(esp_now_send_cb_t cb);
+typedef void (*esp_now_recv_cb_t)(const uint8_t *mac_addr, const uint8_t *data, int data_len);
+/** Called when a message for the master has come in (sim::toMaster). */
+esp_err_t esp_now_register_recv_cb(esp_now_recv_cb_t cb);

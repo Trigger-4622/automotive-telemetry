@@ -25,6 +25,7 @@
 
 #include "HardwareConfig.h"
 #include "ButtonManager.h"
+#include "CarBook.h"
 #include "ConfigManager.h"
 #include "DisplayManager.h"
 #include "NetworkManager.h"
@@ -46,12 +47,12 @@ static void onSwipeDown()  { UI.resetPeaksWithToast(); }
 /**
  * @brief Tap handler.
  *
- * While an alert is up a tap acknowledges it; otherwise it toggles the peak
- * readouts. Acknowledging takes priority so the gesture always means the most
+ * While an alert is up a tap acknowledges it; otherwise it is the page's (the
+ * engine map's next layer), or toggles the peak readouts. Acknowledging takes priority so the gesture always means the most
  * urgent thing available.
  */
 static void onTap() {
-    if (!UI.acknowledgeAlert()) UI.togglePeaks();
+    if (!UI.acknowledgeAlert() && !UI.tapPage()) UI.togglePeaks();
 }
 
 /**
@@ -80,6 +81,7 @@ static void onHold() {
     if (!Config.inConfigMode()) {
         // Radio handover: firehose listener out, Gauge Studio AP in.
         Net.stop();
+        Book.flush();           // the next hold restarts the display
         Config.enterConfigMode();
         UI.showConfigScreen(Config.apSsid(), Config.apIP().c_str());
     } else {
