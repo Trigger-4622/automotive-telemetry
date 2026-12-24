@@ -3,7 +3,7 @@
 screens rendering real LVGL into PNG screenshots.
 
     python scripts/test_all.py                   # everything
-    python scripts/test_all.py master screen2    # some of: sync master master-psram screen1 screen2 nodes
+    python scripts/test_all.py master screen2    # some of: sync master master-psram master-asan screen1 screen2 nodes
 
 The harnesses build the unmodified firmware sources for the PC first, so the
 first run takes a few minutes and later ones far less. They need g++ and the
@@ -24,6 +24,9 @@ SUITES = {
     # The same scenarios on a module with 8 MB of PSRAM (master/src/Mem.h):
     # the learner's tables there hold 400 fields, not the internal heap's ~100.
     "master-psram": ["master", "test_host", "run.py", "--psram"],
+    # ...and with the memory-error detector: a write past a buffer, a use after
+    # free (g++ on Linux has it; WinLibs does not, and it is left out there).
+    "master-asan": ["master", "test_host", "run.py", "--asan", "--psram"],
     "screen1": ["screens", "screen1-round", "test_host", "run.py"],
     "screen2": ["screens", "screen2-cluster", "test_host", "run.py"],
     # The listener nodes' logic (nodes/README.md): the shared listener, the
@@ -76,7 +79,7 @@ def tally(name, lines):
 
 
 def main():
-    picks = sys.argv[1:] or list(SUITES)
+    picks = sys.argv[1:] or [s for s in SUITES if s != "master-asan" or os.name != "nt"]
     unknown = [p for p in picks if p not in SUITES]
     if unknown:
         sys.exit("unknown suite(s): %s - choose from %s" % (", ".join(unknown), ", ".join(SUITES)))

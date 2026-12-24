@@ -2319,7 +2319,7 @@ static AskResult obdAskMulti(const uint8_t *batch, uint8_t count, uint32_t waitM
                                      window, nullptr, 0);
     if (ir == ISO_BUSY) return ASK_BUSY;
     s_obdSentAtMs = millis();
-    if (ir == ISO_NRC) return ASK_NRC;
+    if (ir == ISO_NRC) return rsp[2] == 0x21 || rsp[2] == 0x22 ? ASK_NO_REPLY : ASK_NRC;   // busy, not now: no refusal
     if (ir != ISO_OK || got < 2 || rsp[0] != 0x41) return ASK_NO_REPLY;
 
     const uint32_t us = micros() - t0Us;
@@ -2461,6 +2461,9 @@ static bool    s_physicalConfirmed = false;
 static uint8_t s_physMisses = 0;   /**< Consecutive physical probe misses (auto). */
 static bool    s_multiPidConfirmed   = false;
 static bool    s_multiPidUnsupported = false;
+static uint8_t  s_multiPidMax    = 6;      /**< PIDs a request it answers.    */
+static uint8_t  s_multiPidSilent = 0;      /**< Tries nobody answered yet...  */
+static uint32_t s_multiPidTryMs  = 0;      /**< ...the last of them then.     */
 
 /** The car's answer to the probe came on 29-bit identifiers, though asked on
  *  11-bit ones? No: the 29-bit form is tried as a question of its own, once
@@ -2620,6 +2623,8 @@ static void pollRestart() {
     memset(s_poll.seen, 0, sizeof(s_poll.seen));
     s_multiPidConfirmed   = false;
     s_multiPidUnsupported = false;
+    s_multiPidSilent      = 0;
+    s_multiPidMax         = 6;
 }
 
 /**
@@ -2789,16 +2794,19 @@ static void obdPollTask(void *) {
         obdPace();
 
         // Packed multi-PID Mode 01 (up to 6 due data PIDs per physical 0x7E0
-        // request). Automatically falls back to single-PID if the ECU refuses
-        // or ignores multi-PID Mode 01.
+        // request). Falls back to single-PID if the ECU refuses it, or ignores
+        // it three times, two seconds apart: one answer that did not come may
+        // have been lost - one in eleven on the car's drive of 2026-12-04 - and
+        // the first one lost left it off for the drive (`obd_multi_first_lost`).
         int     batchIdx[6]  = { idx };
         uint8_t batchPids[6] = { p.pid };
         uint8_t batchCount   = 1;
         if (!recheck && Cfg.obdMulti && s_obdPhysical && !s_multiPidUnsupported &&
+            (!s_multiPidSilent || millis() - s_multiPidTryMs >= 2000) &&
             Cfg.obdOrder == 0 && (p.pid & 0x1F) != 0 && obdPidDataBytes(p.pid) > 0) {
             uint8_t picked[32] = {};
             picked[p.pid >> 3] |= (uint8_t)(1u << (p.pid & 7));
-            while (batchCount < 6) {
+            while (batchCount < s_multiPidMax) {
                 bool dummySeen; uint32_t dummyIdle;
                 const int ni = obdPickNext(pids, last, picked, dummySeen, dummyIdle);
                 if (ni < 0) break;
@@ -2821,9 +2829,20 @@ static void obdPollTask(void *) {
             if (mr != ASK_BUSY) s_reqLastSendMs = s_obdSentAtMs;
             if (mr == ASK_OK) {
                 s_multiPidConfirmed = true;
+                s_multiPidSilent    = 0;
                 unanswered = 0;
+                // The first few answered and none after them: an ECU that takes
+                // that many a request (`obd_multi_few`). The others were not
+                // missed: they are asked next.
+                const bool few = (gotMask & (gotMask + 1)) == 0 && gotMask != (1u << batchCount) - 1;
+                if (few) {
+                    s_multiPidMax = (uint8_t)__builtin_popcount(gotMask);
+                    if (s_multiPidMax < 2) s_multiPidUnsupported = true;
+                    log_i("OBD-II: the ECU answers %u PID(s) of a request", (unsigned)s_multiPidMax);
+                }
                 for (uint8_t k = 0; k < batchCount; k++) {
                     const RtPid &bp = pids[batchIdx[k]];
+                    if (few && !((gotMask >> k) & 1)) continue;
                     if ((gotMask >> k) & 1) {
                         s_poll.misses[bp.pid] = 0;
                         pollSchedule(bp.pid, bp.periodMs ? bp.periodMs : 100);
@@ -2841,9 +2860,12 @@ static void obdPollTask(void *) {
                 continue;
             }
             if (!s_multiPidConfirmed) {
-                s_multiPidUnsupported = true;
+                s_multiPidTryMs = millis();
+                if (mr == ASK_NRC || ++s_multiPidSilent >= 3) {
+                    s_multiPidUnsupported = true;
+                    log_i("OBD-II: ECU does not answer multi-PID Mode 01 - using single-PID requests");
+                }
                 unanswered = 0;
-                log_i("OBD-II: ECU does not answer multi-PID Mode 01 - using single-PID requests");
                 vTaskDelay(pdMS_TO_TICKS(Cfg.obdGapMs ? Cfg.obdGapMs : 1));
                 continue;
             }
@@ -4824,6 +4846,7 @@ void masterGetStats(MasterStats &out) {
     out.obdLatUs     = s_obdLatAvgUs;
     out.obdLatMaxUs  = s_obdLatMaxUs;
     out.obdLate      = s_obdLate;
+    out.obdMulti     = s_multiPidUnsupported || !Cfg.obdMulti || Cfg.obdOrder ? 1 : s_multiPidConfirmed ? s_multiPidMax : 0;
     out.obdPhysical  = s_obdPhysical;
     // Listen-only the user chose or the guard imposed - not the settle wait,
     // nor the moment after it while the controller switches back to normal.
@@ -5423,6 +5446,24 @@ static void __attribute__((noinline)) stackHeartbeat() {
     Serial.printf("\n");
 }
 
+/**
+ * @brief Is this the moment for a save the master asked for itself?
+ *
+ * The settings are some nine blocks of flash, an erase each: a third of a second
+ * in which nothing is heard, the displays' values stand still, and the learner
+ * may ask for three in a row. Standing, that goes unnoticed, so on the move it
+ * waits for the next stop - AUTOSAVE_MAX_MS at the most, and never where nobody
+ * knows the speed. A save from the portal, a restart and a sleep do not wait.
+ */
+static constexpr uint32_t AUTOSAVE_MAX_MS = 120000;
+static bool autoSaveDue() {
+    const uint32_t waits = Cfg.saveWaitsMs();
+    if (!waits) return false;
+    float v; uint32_t age; uint8_t src;
+    const bool moving = metricLookup(METRIC_ID_SPEED, v, age, src) && age < 3000 && v > 1.0f;
+    return !moving || waits >= AUTOSAVE_MAX_MS;
+}
+
 void loop() {
     static uint32_t last = 0;
     if (millis() - last >= 5000) {
@@ -5517,7 +5558,7 @@ void loop() {
     // recording to end (a sleep or a restart writes them first). A save asked
     // for from the portal is done at once all the same.
     if (!rawRecActive()) {
-        Cfg.serviceSave();
+        if (autoSaveDue()) Cfg.serviceSave();
         evService();
     }
     portalRescueCheck();

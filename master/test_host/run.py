@@ -5,6 +5,7 @@
     python test_host/run.py auto guard   # just these
     python test_host/run.py auto -v      # one scenario, full firmware log
     python test_host/run.py --psram      # every scenario on a module with 8 MB of PSRAM
+    python test_host/run.py --asan       # ...with the memory-error detector (and --psram; g++ on Linux)
 
 The firmware sources in src/ are compiled unmodified against the mocks in
 test_host/mocks (Arduino, FreeRTOS, TWAI, LittleFS, Wi-Fi) and linked with
@@ -22,12 +23,16 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-BUILD = os.path.join(HERE, "build")
+# --asan: AddressSanitizer in a build of its own - a write past a buffer, a use
+# after free. It found the raw recorder's header a byte longer than its buffer,
+# in there for a month (2026-12-23). About three times slower.
+ASAN = "--asan" in sys.argv
+BUILD = os.path.join(HERE, "build", "asan") if ASAN else os.path.join(HERE, "build")
 EXE = os.path.join(BUILD, "sim.exe" if os.name == "nt" else "sim")
 
 SOURCES = [os.path.join(ROOT, "src", f) for f in ("main.cpp", "Ssm2.cpp", "Learner.cpp", "MasterConfig.cpp", "DiagCodes.cpp", "DriveLog.cpp",
                                                    "FwUpdate.cpp", "RawRec.cpp", "Computers.cpp", "Biu.cpp", "Mem.cpp", "Elm327.cpp",
-                                                   "Vehicle.cpp", "ObdChip.cpp")]
+                                                   "Vehicle.cpp", "ObdChip.cpp", "WebPortal.cpp")]
 SOURCES += sorted(glob.glob(os.path.join(HERE, "sim", "*.cpp")))
 SOURCES += sorted(glob.glob(os.path.join(HERE, "tests", "*.cpp")))
 
@@ -37,10 +42,11 @@ FLAGS = [
     "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-missing-field-initializers", "-Wno-volatile",
     "-Wshadow=local", "-Wformat=2", "-Wnull-dereference", "-Wduplicated-cond", "-Wlogical-op",
     "-fsanitize=undefined", "-fsanitize-trap=undefined",
+    "-DARDUINOJSON_ENABLE_ARDUINO_STRING=1", "-DARDUINOJSON_ENABLE_ARDUINO_PRINT=1",
     "-D_GLIBCXX_ASSERTIONS", "-D__USE_MINGW_ANSI_STDIO=1", '-DFIRMWARE_VERSION="host"', "-DCORE_DEBUG_LEVEL=3",
     "-I" + os.path.join(HERE, "mocks"), "-I" + os.path.join(HERE, "sim"),
     "-I" + os.path.join(ROOT, "include"), "-I" + os.path.join(ROOT, "src"),
-] + ["-I" + p for p in AJSON[:1]]
+] + ["-I" + p for p in AJSON[:1]] + (["-fsanitize=address"] if ASAN else [])
 
 
 def find_gxx():
@@ -60,6 +66,8 @@ def build():
     gxx = find_gxx()
     os.makedirs(BUILD, exist_ok=True)
     env = dict(os.environ, PATH=os.path.dirname(gxx) + os.pathsep + os.environ.get("PATH", ""))
+    env.setdefault("ASAN_OPTIONS", "exitcode=66:detect_leaks=0:detect_stack_use_after_return=1:"
+                                   "strict_string_checks=1")
     objs, jobs = [], []
     with cf.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as ex:
         for src in SOURCES:
@@ -77,8 +85,10 @@ def build():
             if r.returncode:
                 sys.exit("compile failed: " + os.path.basename(src))
     # Static: no runtime DLLs, so another MinGW on the PATH (Git has one)
-    # cannot slip in an older libstdc++ or winpthread.
-    r = subprocess.run([gxx, *FLAGS, *objs, "-o", EXE, "-static", "-lpthread"], capture_output=True, text=True, env=env)
+    # cannot slip in an older libstdc++ or winpthread. (AddressSanitizer cannot
+    # be linked in that way.)
+    r = subprocess.run([gxx, *FLAGS, *objs, "-o", EXE, *([] if ASAN else ["-static"]), "-lpthread"],
+                       capture_output=True, text=True, env=env)
     if r.returncode:
         print(r.stdout + r.stderr)
         sys.exit("link failed")
@@ -158,7 +168,8 @@ def run_one(name, env, verbose, config=None):
     out = (r.stdout or "") + (r.stderr or "")
     code = r.returncode
     if code not in (0, 1):
-        why = {3: "deadlock", 4: "livelock (watchdog)", 5: "ESP.restart"}.get(code)
+        why = {3: "deadlock", 4: "livelock (watchdog)", 5: "ESP.restart",
+               66: "a memory error (AddressSanitizer: the report above)"}.get(code)
         if why is None and code & 0xFFFFFFFF == 0xC000001D:
             why = "undefined behaviour trapped (UBSan) - rerun under gdb"
         if why is None and code & 0xFFFFFFFF == 0xC0000005:
@@ -399,7 +410,7 @@ def run_drive_stats_unit():
 
 
 def main():
-    args = [a for a in sys.argv[1:] if a not in ("-v", "--psram")]
+    args = [a for a in sys.argv[1:] if a not in ("-v", "--psram", "--asan")]
     verbose = "-v" in sys.argv
     # --psram: every scenario on a module with 8 MB of PSRAM (Mem.h; the sim's
     # default is none). The psram_* scenarios set their own either way.

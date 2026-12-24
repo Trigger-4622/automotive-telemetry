@@ -22,6 +22,7 @@ using std::min;
 #define constrain(amt, low, high) ((amt) < (low) ? (low) : ((amt) > (high) ? (high) : (amt)))
 #define IRAM_ATTR
 #define DRAM_ATTR
+#define PROGMEM
 #define SET_LOOP_TASK_STACK_SIZE(sz)
 
 inline uint32_t millis() {
@@ -44,7 +45,7 @@ void simLog(char level, const char *fmt, ...) __attribute__((format(gnu_printf, 
 #define log_i(fmt, ...) simLog('I', fmt, ##__VA_ARGS__)
 #define log_d(fmt, ...) simLog('D', fmt, ##__VA_ARGS__)
 
-/** Just enough of Arduino's String for the master. */
+/** Just enough of Arduino's String for the master (and ArduinoJson: concat). */
 class String {
 public:
     String() {}
@@ -59,6 +60,20 @@ public:
     const char *c_str() const { return _s.c_str(); }
     size_t length() const { return _s.size(); }
     long toInt() const { return std::strtol(_s.c_str(), nullptr, 10); }
+    bool concat(const char *s) { if (s) _s += s; return true; }
+    bool startsWith(const String &o) const { return _s.compare(0, o._s.size(), o._s) == 0; }
+    int indexOf(char c, unsigned from = 0) const {
+        const size_t p = from <= _s.size() ? _s.find(c, from) : std::string::npos;
+        return p == std::string::npos ? -1 : (int)p;
+    }
+    /** From @p from up to, not including, @p to: swapped when the wrong way
+     *  round and cut at the end, as the core's. */
+    String substring(unsigned from, unsigned to) const {
+        if (from > to) std::swap(from, to);
+        if (from >= _s.size()) return String();
+        return String(_s.substr(from, std::min<size_t>(to, _s.size()) - from));
+    }
+    String substring(unsigned from) const { return substring(from, (unsigned)_s.size()); }
     String &operator+=(const String &o) { _s += o._s; return *this; }
     friend String operator+(String a, const String &b) { a._s += b._s; return a; }
     friend String operator+(String a, const char *b) { a._s += b; return a; }
@@ -68,6 +83,24 @@ public:
     bool operator==(const char *o) const { return _s == o; }
 private:
     std::string _s;
+};
+
+/** What ArduinoJson writes a document into (the portal's answers). */
+class Print {
+public:
+    virtual ~Print() {}
+    virtual size_t write(uint8_t b) = 0;
+    virtual size_t write(const uint8_t *p, size_t n) {
+        size_t k = 0;
+        while (k < n && write(p[k])) k++;
+        return k;
+    }
+};
+class Stream : public Print {
+public:
+    void setTimeout(unsigned long ms) { _timeout = ms; }   ///< How long a read waits for the next byte.
+protected:
+    unsigned long _timeout = 1000;
 };
 
 class HardwareSerialMock {

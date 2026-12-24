@@ -156,6 +156,8 @@ struct MasterStats {
     uint32_t obdLatUs;     /**< How long the ECU takes to answer, typical [us]. */
     uint32_t obdLatMaxUs;  /**< ...and the slowest answer since boot [us].      */
     uint32_t obdLate;      /**< Answers that came after their wait had ended.   */
+    uint8_t  obdMulti;     /**< PIDs a request (obd_multi): 1, or as many as the
+                                ECU has answered; 0 while not known yet.        */
     bool     silent;     /**< Listen-only by choice (SILENT) or by the
                               guard - not the settle wait below.       */
     uint32_t settleMs;   /**< Settle wait left, ms (0 = over or off).  */

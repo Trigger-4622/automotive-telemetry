@@ -209,8 +209,18 @@ public:
      */
     bool save();
 
-    /** @brief Ask loop() to save soon. Safe from any task. */
-    void requestSave() { _saveWanted = true; }
+    /** @brief Ask loop() to save soon - on the move, at the next standstill
+     *         (autoSaveDue() in main.cpp). Safe from any task. */
+    void requestSave() {
+        if (!_saveWanted) _saveAskedMs = millis();
+        _saveWanted = true;
+    }
+    /** @brief How long that has been waiting [ms]; 0 = nothing to save. */
+    uint32_t saveWaitsMs() const {
+        if (!_saveWanted) return 0;
+        const uint32_t since = _saveAskedMs, ms = millis() - since;
+        return ms ? ms : 1;
+    }
 
     /** Where the portal stores a settings upload while it arrives. */
     static constexpr const char *UPLOAD_PATH = "/cfg_upload.json";
@@ -609,6 +619,8 @@ private:
     SemaphoreHandle_t _saveMutex;
     bool saveLocked();
     volatile bool     _saveWanted = false;
+    volatile uint32_t _saveAskedMs = 0;
+    bool              _keepStored = false;   /**< The stored file was not read for want of memory. */
     uint8_t           _storedVersion = 0;
 };
 

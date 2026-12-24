@@ -57,6 +57,8 @@ static constexpr uint8_t SSM_CMD_INIT = 0xAA;
 static constexpr uint8_t SSM_RSP_INIT = 0xEA;
 static constexpr uint8_t SSM_CMD_READ = 0xA8;
 static constexpr uint8_t SSM_RSP_READ = 0xE8;
+static constexpr uint8_t SSM_CMD_BLOCK = 0xA0;   /**< n bytes from an address on. */
+static constexpr uint8_t SSM_RSP_BLOCK = 0xE0;
 static constexpr uint8_t SSM_NEGATIVE = 0x7F;
 static constexpr uint8_t NRC_PENDING  = 0x78;
 
@@ -112,6 +114,7 @@ static constexpr size_t SW_COUNT = sizeof(SW_TABLE) / sizeof(SW_TABLE[0]);
 static constexpr uint16_t SW_PERIOD_MS = 200;
 static constexpr int32_t  SW_YIELD_MS  = 1000;   /**< Single-address reads: how long a switch byte lets engine values go first. */
 static uint8_t s_swRefused = 0;           /**< Bit per distinct switch byte. */
+static uint8_t s_swSeen = 0;              /**< ...those answered at least once. */
 
 /* ───────────────────────────────── state ─────────────────────────────────── */
 
@@ -139,6 +142,15 @@ static uint8_t  s_batch = MAX_ADDR;       /**< Addresses per request now.    */
 static uint8_t  s_batchCeil = MAX_ADDR;
 static uint8_t  s_okStreak = 0, s_failStreak = 0;
 static bool     s_nrc12SingleOnly = false;
+/** Block reads (see "block reads" below): not asked yet, not there, in use. */
+enum BlockState : uint8_t { BLK_UNTRIED, BLK_NO, BLK_YES };
+static constexpr uint8_t BLK_SPAN = 6;           /**< Bytes a block: "E0" and they fill a frame. */
+static uint8_t  s_blk = BLK_UNTRIED;
+static uint8_t  s_blkRom[5] = {0};               /**< The ECU that says so.               */
+static uint8_t  s_blkTries = 0;
+/** Blocks this ECU refused: what lies there is read one at a time. */
+static struct { uint32_t from, to; } s_blkNo[8];
+static uint8_t  s_blkNoN = 0;
 static uint8_t  s_nrc12RomId[5]   = {0};
 static volatile uint16_t s_statSup = 0, s_statTot = 0, s_statRef = 0;
 
@@ -263,6 +275,7 @@ void ssm2GetStatus(Ssm2Status &out) {
     out.nrcs       = s_nrcs;
     out.lastNrc    = s_lastNrc;
     out.batch      = s_batch;
+    out.block      = s_blk == BLK_YES ? BLK_SPAN : 0;
     out.exchPerSec = s_exchPerSec;
     out.lastOkMs   = s_lastOkMs;
     strlcpy(out.lastErr, s_lastErr, sizeof(out.lastErr));
@@ -585,7 +598,7 @@ static ExResult exchange(const uint8_t *req, size_t len, uint8_t svc,
     got = 0;
     if (!diagGuardOk()) { setErr("%s", guardWhy()); return EX_BUSY; }
     if (!diagBusLock(250)) return EX_BUSY;
-    const bool read = svc == SSM_RSP_READ;
+    const bool read = svc == SSM_RSP_READ || svc == SSM_RSP_BLOCK;
     s_ssmLink.timeoutMs = read ? readWaitMs() : Cfg.ssmTimeoutMs;
     s_inExchange = true;
     flushRx();
@@ -718,6 +731,11 @@ static ExResult ssm2Init() {
     s_swRefused = 0;
     s_refused.assign(s_table.size(), 0);
     s_suspects.clear();
+    if (memcmp(s_romId, s_blkRom, 5)) {      // another ECU, another answer about blocks
+        memcpy(s_blkRom, s_romId, 5);
+        s_blk = BLK_UNTRIED;
+        s_blkTries = s_blkNoN = 0;
+    }
     if (s_nrc12SingleOnly && memcmp(s_romId, s_nrc12RomId, 5) == 0) {
         s_batchCeil = 1;
         s_batch     = 1;
@@ -729,6 +747,19 @@ static ExResult ssm2Init() {
     char sys[8], rom[12], fl[sizeof(Cfg.ecuFlags)];
     hexStr(s_sysId, 3, sys, sizeof(sys));
     hexStr(s_romId, 5, rom, sizeof(rom));
+    // The computer it was, with a shorter list of what it has: the answer is
+    // short, not the list (`ssm_short_init`).
+    Cfg.lock();
+    const size_t before = strlen(Cfg.ecuFlags) / 2;
+    if (!strcmp(Cfg.ecuId, rom) && s_flagCount < before && before <= sizeof(s_flags)) {
+        for (size_t i = 0; i < before; i++) {
+            const char two[3] = { Cfg.ecuFlags[2 * i], Cfg.ecuFlags[2 * i + 1], 0 };
+            s_flags[i] = (uint8_t)strtoul(two, nullptr, 16);
+        }
+        log_w("SSM2: %u capability bytes where this ECU gave %u before - those stand", s_flagCount, (unsigned)before);
+        s_flagCount = (uint8_t)before;
+    }
+    Cfg.unlock();
     hexStr(s_flags, s_flagCount, fl, sizeof(fl));
     log_i("SSM2: ECU answered - SYS %s ROM %s, %u capability bytes", sys, rom, s_flagCount);
 
@@ -826,7 +857,7 @@ static void publishReply(const Slot *slots, size_t nSlot, const uint8_t *rsp, ui
         if (s.tableIdx >= 0) s_lastPoll[s.tableIdx] = s_lastAnswer[s.tableIdx] = now;
         if (s.metricId == 0) {                       // a switch byte
             const int bi = swByteIndex(s.addr);
-            if (bi >= 0) s_swPoll[bi] = now;
+            if (bi >= 0) { s_swPoll[bi] = now; s_swSeen |= (uint8_t)(1u << bi); }
             const uint8_t b = rsp[1 + s.firstByte];
             for (const auto &d : SW_TABLE) {
                 if (d.addr != s.addr || !swSupported(d)) continue;
@@ -873,6 +904,203 @@ static int32_t lateness(uint32_t now, uint32_t last, uint32_t period) {
 }
 
 /**
+ * @name An address that is never answered
+ *
+ * A read that fails is asked again at once - it is still the most overdue. One
+ * the ECU passes over in silence (an address it does not have) would be asked
+ * for ever, and no other value with it. So after three silent answers in a row
+ * the others go first, and if one of them is answered it was this read, not the
+ * ECU gone with the ignition: dropped until the next init if it was never
+ * answered yet, or at the third time; a block is read one address at a time.
+ * (`ssm_silent_address`, `ssm_silent_alone`, `ssm_silent_block`)
+ * @{
+ */
+static struct { uint32_t from, to, atMs; uint8_t n, times; bool block, accused; } s_quiet = {};
+
+/** @brief The rows of the table with a byte in there. */
+template <typename F> static void rowsIn(uint32_t from, uint32_t to, F f) {
+    for (size_t i = 0; i < s_table.size(); i++)
+        if (s_table[i].address < to && s_table[i].address + s_table[i].bytes > from) f(i);
+}
+/** @brief This read went unanswered. */
+static void quietNote(uint32_t from, uint32_t to, bool block) {
+    if (!s_silent) return;
+    if (s_quiet.from != from || s_quiet.to != to || s_quiet.block != block) s_quiet = { from, to, 0, 0, 0, block, false };
+    if (++s_quiet.n < 3) return;
+    s_quiet.n = 0;
+    s_quiet.accused = true;
+    const uint32_t now = s_quiet.atMs = millis();
+    rowsIn(from, to, [now](size_t i) { s_lastPoll[i] = now; });
+    for (int b = 0; b < 6; b++) if (SW_BYTES[b] >= from && SW_BYTES[b] < to) s_swPoll[b] = now;
+}
+static void blockRefused(uint32_t from, uint32_t to, const char *why);
+/** @brief This one was answered: the ECU is there. */
+static void quietEnd(uint32_t from, uint32_t to) {
+    if (from <= s_quiet.from && to >= s_quiet.to) { s_quiet = {}; return; }        // the one in question itself
+    if (!s_quiet.accused) return;
+    s_quiet.accused = false;
+    if (millis() - s_quiet.atMs > 5000) return;            // too long ago to say
+    s_quiet.times++;
+    if (s_quiet.block) { blockRefused(s_quiet.from, s_quiet.to, "never answered"); return; }
+    const uint32_t a = s_quiet.from;
+    const int bi = swByteIndex(a);
+    if (bi >= 0 && (!(s_swSeen >> bi & 1) || s_quiet.times >= 3)) refuse({ 0, 1, false, 1, 0, 0, a, -1 });
+    rowsIn(a, s_quiet.to, [](size_t i) {
+        if (!s_lastAnswer[i] || s_quiet.times >= 3) refuse({ 0, 1, false, 1, 0, 0, s_table[i].address, (int16_t)i });
+    });
+}
+/** @} */
+
+/* ─────────────────────────────── block reads ───────────────────────────────
+ *
+ * SSM2's other read: "A0 00 <address> <n - 1>", answered "E0" and the n bytes
+ * from that address on. For an ECU that takes one address an 0xA8 read - the
+ * owner's answers 7F A8 12 to more - it is several values a request, if the
+ * ECU has it. Six bytes at most: request and answer are a frame each then, as
+ * the single read's are, and take no longer. A longer answer would: his ECU
+ * sends its frames 10 ms apart, the second one 10 to 20 ms after our flow
+ * control, and of the four long answers on record one never went on.
+ *
+ * No recording says whether it does blocks, so the master finds out, once a
+ * boot and only while the car stands: two of them, and after each one value in
+ * it read the usual way - coolant and intake air, which do not move in 0.1 s.
+ * The same, and blocks it is. Refused, silent or anything else, and it stays
+ * one address at a time, as before (`ssm_block_*`). `ssm_batch` 1 leaves it out.
+ */
+
+/** @brief One 0xA0 read of @p n bytes from @p addr. */
+static ExResult blockRead(uint32_t addr, uint8_t n, uint8_t *rsp, size_t max, size_t &got) {
+    const uint8_t rq[6] = { SSM_CMD_BLOCK, 0x00, (uint8_t)(addr >> 16), (uint8_t)(addr >> 8),
+                            (uint8_t)addr, (uint8_t)(n - 1) };
+    return exchange(rq, sizeof rq, SSM_RSP_BLOCK, rsp, max, got);
+}
+
+static void blockVerdict(BlockState v, const char *why) {
+    s_blk = v;
+    if (v == BLK_YES) log_i("SSM2: this ECU reads blocks of addresses - several values a request from now on");
+    else log_i("SSM2: no block reads on this ECU (%s) - one address a request", why);
+}
+
+/** @brief This block will not do (an address in it the ECU does not have):
+ *         one at a time there from now on - or, this often, everywhere. */
+static void blockRefused(uint32_t from, uint32_t to, const char *why) {
+    if (s_blkNoN >= sizeof s_blkNo / sizeof s_blkNo[0]) { blockVerdict(BLK_NO, why); return; }
+    s_blkNo[s_blkNoN++] = { from, to };
+    log_i("SSM2: block 0x%03X-0x%03X %s", (unsigned)from, (unsigned)(to - 1), why);
+}
+
+/**
+ * @brief Find out whether the ECU reads blocks, when there is something to gain
+ *        and the car stands.
+ * @return true while that is what this turn went to.
+ */
+static bool blockTrial() {
+    if (s_blk != BLK_UNTRIED || s_batchCeil != 1 || Cfg.ssmBatchMax < 2 || s_paceN < PACE_ANSWERS ||
+        !s_suspects.empty()) return false;
+    float v; uint32_t age; uint8_t src;
+    if (!metricLookup(METRIC_ID_SPEED, v, age, src) || age > 3000 || v > 1.0f) return false;
+    if (++s_blkTries > 3) { blockVerdict(BLK_NO, "no clear answer"); return false; }
+    // Addresses every such ECU has, none between them it might not.
+    static constexpr struct { uint8_t from, n, check; } PROBE[] = {
+        { 0x07, 4, 0x08 },                       // load, coolant, A/F correction and learning
+        { 0x10, 3, 0x12 },                       // speed, timing, intake air
+    };
+    const uint32_t gap = max((uint32_t)Cfg.ssmGapMs, (uint32_t)50);
+    for (const auto &p : PROBE) {
+        bool known = false;                      // the ECU's own list says it has the one to check
+        for (const RtSsm &e : s_table) known |= e.address == p.check && ssm2Supported(e) == 1;
+        if (!known) { blockVerdict(BLK_NO, "nothing to check them with"); return false; }
+        uint8_t block[1 + BLK_SPAN], one[2];
+        size_t got, got1;
+        const ExResult r = blockRead(p.from, p.n, block, sizeof block, got);
+        if (r == EX_NRC) { blockVerdict(BLK_NO, "refused"); return true; }
+        if (r != EX_OK) { if (r == EX_BUSY) s_blkTries--; return true; }     // the next turn, or the next try
+        vTaskDelay(pdMS_TO_TICKS(gap));
+        const uint8_t rq[5] = { SSM_CMD_READ, 0x00, 0x00, 0x00, p.check };
+        const ExResult r1 = exchange(rq, sizeof rq, SSM_RSP_READ, one, sizeof one, got1);
+        if (r1 != EX_OK) { if (r1 == EX_BUSY) s_blkTries--; return true; }
+        const int off = got == 1u + p.n && got1 == 2 ? (int)block[1 + p.check - p.from] - (int)one[1] : 99;
+        if (off < -1 || off > 1) { blockVerdict(BLK_NO, "other bytes in them"); return true; }
+        vTaskDelay(pdMS_TO_TICKS(gap));
+    }
+    blockVerdict(BLK_YES, "");
+    return true;
+}
+
+/** @brief A value or switch byte asked for, due or not: a block takes along
+ *         what lies in it. */
+struct Want { int16_t idx; uint8_t bytes; uint32_t addr; };
+
+/** @brief A block costs one request whatever is in it, so there are turns to
+ *         spare: values come round up to four times as often as their periods say. */
+static uint32_t blockPeriod(uint32_t period) { return period ? max(period / 4, (uint32_t)250) : 0; }
+
+/**
+ * @brief The most overdue one, and in the same block as many others as fit.
+ * @return P_IDLE when nothing else lies near a one-byte value: read alone.
+ */
+static PollResult pollBlock(int16_t first, const std::vector<Want> &want, uint32_t now) {
+    uint32_t a0 = 0, n0 = 0;
+    for (const Want &w : want) if (w.idx == first) { a0 = w.addr; n0 = w.bytes; }
+    if (!n0) return P_IDLE;
+    uint32_t from = a0, to = a0 + n0;
+    size_t   most = 0;
+    uint32_t lo = 0, hi = UINT32_MAX;            // clear of the blocks refused
+    for (uint8_t i = 0; i < s_blkNoN; i++) {
+        if (s_blkNo[i].to <= a0) lo = max(lo, s_blkNo[i].to);
+        else if (s_blkNo[i].from >= a0 + n0) hi = min(hi, s_blkNo[i].from);
+        else return P_IDLE;
+    }
+    for (const Want &w : want) {                 // the block could begin with this one...
+        const uint32_t limit = min(hi, w.addr + BLK_SPAN);      // ...and end here
+        if (w.addr > a0 || w.addr < lo || a0 + n0 > limit) continue;
+        size_t   n = 0;
+        uint32_t end = a0 + n0;
+        for (const Want &x : want) {
+            if (x.addr < w.addr || x.addr + x.bytes > limit) continue;
+            n++;
+            end = max(end, x.addr + x.bytes);
+        }
+        if (n > most || (n == most && end - w.addr < to - from)) { most = n; from = w.addr; to = end; }
+    }
+    if (!most || to - from < 2) return P_IDLE;
+
+    Slot   slots[MAX_ADDR];
+    size_t nSlot = 0;
+    for (const Want &w : want) {
+        if (w.addr < from || w.addr + w.bytes > to || nSlot >= MAX_ADDR) continue;
+        const uint8_t at = (uint8_t)(w.addr - from);
+        if (w.idx >= 0) {
+            const RtSsm &e = s_table[w.idx];
+            slots[nSlot++] = { e.metricId, w.bytes, e.isSigned, e.scale, e.offset, at, w.addr, w.idx };
+        } else {
+            slots[nSlot++] = { 0, 1, false, 1, 0, at, w.addr, -1 };
+        }
+    }
+    uint8_t rsp[1 + BLK_SPAN];
+    size_t  got;
+    const ExResult r = blockRead(from, (uint8_t)(to - from), rsp, sizeof rsp, got);
+    if (r == EX_BUSY) return P_BUSY;
+    if (r == EX_NRC) {
+        if (s_lastNrc == 0x11 || s_lastNrc == 0x7F) blockVerdict(BLK_NO, "refused");
+        else blockRefused(from, to, "refused");
+        return P_NRC;
+    }
+    if (r != EX_OK || got != 1 + to - from) {
+        if (r == EX_OK) setErr("reply %u bytes, expected %u", (unsigned)got, (unsigned)(1 + to - from));
+        quietNote(from, to, true);
+        return P_FAIL;
+    }
+    quietEnd(from, to);
+    publishReply(slots, nSlot, rsp, now);
+    masterUpdateDerived();
+    s_responses++;
+    s_lastOkMs = now;
+    s_lastErr[0] = '\0';
+    return P_OK;
+}
+
+/**
  * @brief Build and run one read of whatever is due, most overdue first.
  *
  * Skipped without costing bus time: anything the ECU disowns or refused, and
@@ -884,8 +1112,8 @@ static PollResult ssm2PollOnce() {
     Slot    slots[MAX_ADDR];
     uint8_t req[2 + MAX_ADDR * 3];
     size_t  nAddr = 0, nSlot = 0;
-    const uint32_t now = millis();
     const bool bisecting = !s_suspects.empty();
+    const uint32_t now = millis();
     // The configured ceiling applies at once, not only after the next init.
     const size_t cap = bisecting ? MAX_ADDR
                                  : max((size_t)MIN_ADDR, min((size_t)s_batch, (size_t)Cfg.ssmBatchMax));
@@ -933,20 +1161,25 @@ static PollResult ssm2PollOnce() {
          */
         static std::vector<Due> due;
         due.clear();
+        static std::vector<Want> want;             // with block reads: all there is to read
+        want.clear();
+        const bool blocks = cap == 1 && s_blk == BLK_YES;
         const size_t total = s_table.size();
         for (size_t k = 0; k < total; k++) {
             const size_t i = (s_cursor + k) % total;       // rotation breaks ties
             const RtSsm &e = s_table[i];
             if (!e.enabled || !e.metricId || s_refused[i]) continue;
             if (ssm2Supported(e) == 0) continue;
-            const int32_t late = lateness(now, s_lastPoll[i], e.periodMs);
-            if (e.periodMs && late < 0) continue;          // not due yet
+            const int32_t late = lateness(now, s_lastPoll[i], blocks ? blockPeriod(e.periodMs) : e.periodMs);
+            const bool isDue = !e.periodMs || late >= 0;
+            if (!isDue && !blocks) continue;               // not due yet
             // Covered by a better source: not asked - except, for a learned
             // signal, once every learn_recheck_s to check it against the ECU.
             if (metricCoveredAbove(e.metricId, SRC_SSM, Cfg.coverMs) &&
                 !(Cfg.learnRecheckS && now - s_lastAnswer[i] >= Cfg.learnRecheckS * 1000UL &&
                   masterRecheckWanted(e.metricId))) continue;
-            due.push_back({ (int16_t)i, late });
+            if (blocks) want.push_back({ (int16_t)i, (uint8_t)(e.bytes == 2 ? 2 : 1), e.address });
+            if (isDue) due.push_back({ (int16_t)i, late });
         }
         if (total) s_cursor = (s_cursor + 1) % total;
 
@@ -962,15 +1195,16 @@ static PollResult ssm2PollOnce() {
             for (int b = 0; b < 6; b++) {
                 if (s_swRemoved & (1u << b)) continue;     // listed in ssm_removed
                 int32_t late = lateness(now, s_swPoll[b], swPeriod);
-                if (late < 0) continue;
-                if (cap == 1) late -= SW_YIELD_MS;
+                if (late < 0 && !blocks) continue;
                 // Only a byte some switch is still needed from: supported,
                 // not refused, and not already read from the bus.
                 bool needed = false;
                 for (const auto &d : SW_TABLE)
                     if (d.addr == SW_BYTES[b] && swSupported(d) &&
                         !metricCoveredAbove(d.metric, SRC_SSM, Cfg.coverMs)) needed = true;
-                if (needed) due.push_back({ (int16_t)~b, late });
+                if (!needed) continue;
+                if (blocks) want.push_back({ (int16_t)~b, 1, SW_BYTES[b] });
+                if (late >= 0) due.push_back({ (int16_t)~b, cap == 1 ? late - SW_YIELD_MS : late });
             }
         }
 
@@ -981,6 +1215,10 @@ static PollResult ssm2PollOnce() {
             size_t b = a;
             while (b > 0 && due[b - 1].late < x.late) { due[b] = due[b - 1]; b--; }
             due[b] = x;
+        }
+        if (blocks && !due.empty()) {
+            const PollResult r = pollBlock(due[0].idx, want, now);
+            if (r != P_IDLE) return r;                    // P_IDLE: alone, read as below
         }
         // Single-address mode (cap == 1): a 2-byte parameter is read as two
         // sequential single-frame 0xA8 exchanges (addr, addr + 1) so ECUs that
@@ -1006,10 +1244,12 @@ static PollResult ssm2PollOnce() {
                 }
                 if (er != EX_OK || got1 != 2 || rsp1[0] != SSM_RSP_READ) {
                     if (er == EX_OK) setErr("reply %u bytes, expected 2", (unsigned)got1);
+                    quietNote(a, a + 1, false);
                     return P_FAIL;
                 }
                 comb[1 + b] = rsp1[1];
             }
+            quietEnd(e.address, e.address + 2);
             publishReply(&s, 1, comb, now);
             masterUpdateDerived();
             s_responses++;
@@ -1084,9 +1324,11 @@ static PollResult ssm2PollOnce() {
     }
     if (r != EX_OK || got != 1 + nAddr || rsp[0] != SSM_RSP_READ) {
         if (r == EX_OK) setErr("reply %u bytes, expected %u", (unsigned)got, (unsigned)(1 + nAddr));
+        if (nAddr == 1) quietNote(slots[0].addr, slots[0].addr + 1, false);
         return P_FAIL;
     }
 
+    if (nAddr == 1) quietEnd(slots[0].addr, slots[0].addr + 1);
     publishReply(slots, nSlot, rsp, now);
     if (bisecting) {
         // This half is innocent. With nothing left, no single address was to
@@ -1148,8 +1390,9 @@ static void ssm2Task(void *) {
 
         s_active = true;
         if (readOpen()) { vTaskDelay(pdMS_TO_TICKS(10)); continue; }
-        const PollResult r = ssm2PollOnce();
         uint32_t wait = max((uint32_t)Cfg.ssmGapMs, (uint32_t)50);
+        if (blockTrial()) { vTaskDelay(pdMS_TO_TICKS(wait)); continue; }
+        const PollResult r = ssm2PollOnce();
 
         switch (r) {
             case P_IDLE:                     // nothing left for SSM2 to do

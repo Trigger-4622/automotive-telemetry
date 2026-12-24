@@ -1517,7 +1517,7 @@ void evaluate() {
             if (aliasDefers(ai, now)) continue;
             const Cand &c = s_c[r.best];
             double br2, bk, bcc;
-            fit(s_acc[ai * s_maxC + (size_t)r.best], br2, bk, bcc, effectiveMinN(r, now));
+            if (!fit(s_acc[ai * s_maxC + (size_t)r.best], br2, bk, bcc, effectiveMinN(r, now))) continue;
             const float need = needFor(r.metric, r.ymin, r.ymax);
             const float range = r.ymax - r.ymin;
             uint8_t start = c.start, len = c.len;

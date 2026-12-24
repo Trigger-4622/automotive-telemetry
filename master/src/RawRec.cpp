@@ -503,9 +503,10 @@ static void bbRollAgain() {
     portEXIT_CRITICAL(&s_mux);
 }
 
-/** The header of a recording: @p size is the space its records had. */
-static void headerBytes(uint8_t *h, uint32_t size) {
-    memset(h, 0xFF, STOP_OFF + 1);
+/** The header of a recording, its stop byte still open: @p size is the space
+ *  its records had. */
+static void headerBytes(uint8_t (&h)[STOP_OFF + 1], uint32_t size) {
+    memset(h, 0xFF, sizeof h);
     memcpy(h, MAGIC, 8);
     put16(h + 8, VERSION);
     put16(h + 10, PAGE);
@@ -748,9 +749,9 @@ static void doArm() {
         }
         vTaskDelay(1);                       // the receive task drains what came meanwhile
     }
-    uint8_t h[STOP_OFF];
+    uint8_t h[STOP_OFF + 1];
     headerBytes(h, size);
-    if (esp_partition_write(s_part, 0, h, sizeof h) != ESP_OK) {
+    if (esp_partition_write(s_part, 0, h, STOP_OFF) != ESP_OK) {     // the stop byte stays erased
         strlcpy(s_note, "the header would not write - try again", sizeof s_note);
         s_state = RR_STOPPED;
         s_armReq = false;

@@ -529,6 +529,7 @@ struct ElmMem {
     RawCacheSlot rawCache[RAW_CACHE_SLOTS];
     ElmSession   sess;
     OutBuf       outBuf;
+    uint32_t     heldMs, heldEndMs;     /**< The last question nobody answered (channelTurn). */
 };
 
 static portMUX_TYPE      s_rxMux    = portMUX_INITIALIZER_UNLOCKED;
@@ -672,6 +673,31 @@ static void formatIsoReply(OutBuf &out, uint32_t rxId, const uint8_t *rsp, size_
 static uint32_t elmWaitMs() {
     const uint32_t p2 = Cfg.obdP2CanMs;
     return s_m->sess.timeoutMs > p2 ? s_m->sess.timeoutMs : p2;
+}
+
+/**
+ * A question nobody answers holds the diagnostic channel for all of the app's
+ * ATST, up to a second, and an app looking for what the car does not have asks
+ * one after the other: the master's own came down to one a second
+ * (`elm_fair_share`). So the next one waits for as long as the last unanswered
+ * one held it - half and half at the worst. Answered ones, some 20 ms each,
+ * follow one another as ever.
+ */
+static void channelTurn() {
+    const uint32_t since = millis() - s_m->heldEndMs;
+    if (since < s_m->heldMs) vTaskDelay(pdMS_TO_TICKS(min(s_m->heldMs - since, (uint32_t)1000)));
+}
+static void channelDone(uint32_t fromMs, bool silent) {
+    s_m->heldEndMs = millis();
+    s_m->heldMs    = silent ? s_m->heldEndMs - fromMs : 0;
+}
+/** @brief One PID asked for the app (masterObdQueryPid(): 1 = no answer). */
+static uint8_t askPid(uint8_t pid) {
+    channelTurn();
+    const uint32_t from = millis();
+    const uint8_t r = masterObdQueryPid(pid, s_m->sess.timeoutMs);
+    channelDone(from, r == 1);
+    return r;
 }
 
 /* ═══════════════════════ smart telemetry synthesis ════════════════════════ */
@@ -987,7 +1013,7 @@ static void handleMode01(OutBuf &out, const uint8_t *req, size_t reqLen) {
             if (!probed && diagGuardOk() && masterHeardWithin(250)) {
                 const bool missedRecently = s_m->pidMissed[pid] && (millis() - s_m->pidMissAt[pid] <= MISS_HOLD_MS);
                 if (!missedRecently) {
-                    const uint8_t r = masterObdQueryPid(pid, s_m->sess.timeoutMs);
+                    const uint8_t r = askPid(pid);
                     askedBus = true;
                     if (r == 1 || r == 2) { s_m->pidMissed[pid] = true; s_m->pidMissAt[pid] = millis(); }
                     mask = buildSupportedBitmap(pid, known);
@@ -1030,7 +1056,7 @@ static void handleMode01(OutBuf &out, const uint8_t *req, size_t reqLen) {
             if (missedRecently) {
                 hitCoalesce = true;
             } else if (diagGuardOk() && masterHeardWithin(250)) {
-                const uint8_t r = masterObdQueryPid(pid, s_m->sess.timeoutMs);
+                const uint8_t r = askPid(pid);
                 askedBus = true;
                 if (r == 0) {
                     s_m->pidMissed[pid] = false;
@@ -1303,11 +1329,14 @@ static IsoResult runCachedIso(uint32_t txId, uint32_t rxId, uint32_t fcId,
             return hit->res;
         }
     }
+    channelTurn();
     if (!diagGuardOk() || !masterHeardWithin(250)) return ISO_BUSY;
     char why[64] = "";
+    const uint32_t from = millis();
     // The app speaks 11-bit OBD-II; the car may answer on 29-bit identifiers.
     const IsoResult r = isoExchange(obdCarId(txId), obdCarId(rxId), obdCarId(fcId), req, reqLen, rsp, rspCap,
                                     got, elmWaitMs(), why, sizeof why);
+    channelDone(from, r == ISO_NO_REPLY);
     if (cacheable) putRawCache(txId, rxId, req, reqLen, r, rsp, got);
     return r;
 }

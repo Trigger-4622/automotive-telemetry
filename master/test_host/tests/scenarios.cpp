@@ -6,11 +6,15 @@
  */
 #include <ArduinoJson.h>
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <functional>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "Arduino.h"
@@ -35,9 +39,11 @@
 #include "Ssm2.h"
 #include "hal/twai_ll.h"
 #include "sim.h"
+#include "WebServer.h"
 #include "WiFi.h"
 #include "esp_wifi.h"
 #include <map>
+#include <random>
 
 /* ───────────────────────────── check plumbing ─────────────────────────── */
 
@@ -1561,6 +1567,49 @@ static void scConfigTmpOnly() {
     runUntil(3);
     check(Cfg.broadcastMs == 77, "boot recovers the interrupted save", fmt("%u", Cfg.broadcastMs));
     check(simfs::files.count("/config.json") == 1, "and commits it");
+}
+
+/**
+ * A settings file that will not read at boot: the settings before the last save
+ * stand in, the file is set aside, and no signal is lost. Factory settings used
+ * to, and the next save wrote them over the file. Short of memory to read it, it
+ * is left alone until there is.
+ */
+static void scConfigUnreadable() {
+    const std::string good = readFixture("car_config_2026-12-23.json");
+    check(!good.empty(), "the car's settings of 2026-12-23");
+    simfs::files["/config.json"] = good;
+    s_keepSettle = true;
+    wireAs(good);
+    Cfg.begin();
+    Cfg.apSsid[0] = 'X';
+    check(Cfg.save() && simfs::files.count("/config.bak") && simfs::files["/config.bak"] == good,
+          "a save keeps the file it replaces");
+    const std::string second = simfs::files["/config.json"];
+    simfs::files["/config.json"] = second.substr(0, second.size() / 2);      // half of it gone
+    Cfg.begin();
+    check(Cfg.signals.size() == 83 && Cfg.canTxPin == 4, "unreadable: the one before the last save",
+          fmt("%zu signals, CAN TX on GPIO %d", Cfg.signals.size(), (int)Cfg.canTxPin));
+    check(simfs::files["/config.bad"] == second.substr(0, second.size() / 2), "the unreadable one is kept aside");
+    JsonDocument d;
+    check(!deserializeJson(d, simfs::files["/config.json"]) && d["signals"].size() == 83, "and the settings are back in place");
+    // Memory: ArduinoJson's allocator refuses.
+    struct Poor : ArduinoJson::Allocator {
+        void *allocate(size_t n) override { return n > 64 ? nullptr : std::malloc(n); }
+        void deallocate(void *p) override { std::free(p); }
+        void *reallocate(void *p, size_t n) override { return n > 64 ? nullptr : std::realloc(p, n); }
+    } poor;
+    const std::string third = simfs::files["/config.json"];
+    Cfg.jsonAlloc = &poor;
+    Cfg.begin();
+    Cfg.jsonAlloc = nullptr;
+    Cfg.requestSave();
+    Cfg.serviceSave();
+    check(simfs::files["/config.json"] == third, "no memory to read it: nothing is saved over it",
+          fmt("%zu signals in use", Cfg.signals.size()));
+    boot();
+    runUntil(10);
+    check(Cfg.signals.size() == 83, "and the next boot has it", fmt("%zu signals", Cfg.signals.size()));
 }
 
 /** A mount that fails once at power-up (the supply sagging while the car
@@ -3620,7 +3669,9 @@ static void scDtcRead() {
     check(!std::strcmp(cs.vin, "JF1BL5KS59G000123") && !std::strcmp(cs.calId[0], "A2WC522N") &&
           !std::strcmp(cs.cvn[0], "1A2B3C4D"), "VIN, calibration ID and CVN read",
           fmt("%s %s %s", cs.vin, cs.calId[0], cs.cvn[0]));
+    sim::speedOverride = [](double) { return 0.0; };     // at the next stop (autosave_standstill)
     runUntil(25);
+    sim::speedOverride = nullptr;
     JsonDocument d;
     deserializeJson(d, simfs::files["/config.json"]);
     check(!std::strcmp(d["ecu_cal_id"] | "", "A2WC522N") && !std::strcmp(d["vin"] | "", "JF1BL5KS59G000123"),
@@ -5993,9 +6044,11 @@ static void scRawRecRoundtrip() {
     rawRecStatus(st);
     const double stopS = tNow();
     rawRecStop();
+    sim::speedOverride = [](double) { return 0.0; };
     runUntil(stopS + 1);
+    sim::speedOverride = nullptr;
     check(recState() == RR_STOPPED, "stopped");
-    check(simfs::renames > savesBefore, "the save done once it stopped");
+    check(simfs::renames > savesBefore, "the save done once it stopped, the car as well");
     const RecDecoded r = decodeRec(simfs::logsRawBytes());
     check(r.header && r.stopped && r.err.empty() && r.stops == 1 && r.sessions == 1,
           "the recording reads back", r.err.empty() ? fmt("%zu frames", r.frames.size()) : r.err);
@@ -6994,7 +7047,8 @@ static void scSsmAlertPace() {
     check(obd >= 22, "OBD-II keeps its pace (24.9 a second before)", fmt("%.1f a second", obd));
     check(bursts >= 8 && seen == bursts && worstSeen <= 2.0, "every 3 s burst of misfires is on the radio in 2 s",
           fmt("%d of %d, the slowest after %.2f s", seen, bursts, worstSeen));
-    check(ss.errors == 0 && ss.nrcs <= 1, "no request failed", fmt("%u errors, %u refusals", ss.errors, ss.nrcs));
+    // Refused: several addresses a read, and a block of them - once each.
+    check(ss.errors == 0 && ss.nrcs <= 2, "no request failed", fmt("%u errors, %u refusals", ss.errors, ss.nrcs));
     commonChecks();
 }
 
@@ -7141,6 +7195,185 @@ static void ssmSlowRun(bool obd) {
 }
 static void scSsmSlowAnswer() { ssmSlowRun(true); }
 static void scSsmSlowAnswerAlone() { ssmSlowRun(false); }
+
+/**
+ * SSM2's block read (A0), which nobody has asked the car's ECU for: the master
+ * finds out by itself, once, the car standing, against single reads of the same
+ * addresses. With it 27 single reads become 13 blocks of a frame each: values
+ * come round up to three times as often, for no more of the bus. Without it -
+ * refused, silent, other bytes - all stays as it was, one question or three
+ * later. The owner's settings and his ECU's pace; each address answers with a
+ * byte of its own.
+ */
+struct BlockSeen {
+    double alerts = 0, others = 0, obd = 0, ssm = 0;   ///< Rounds [s], and requests a second, 60 to 140 s.
+    size_t trial = 0, blocks = 0;                      ///< A0 requests up to 40 s, and from 60 s on.
+    double firstAt = 0;
+    int    mixed = 0, seen = 0;
+    Ssm2Status ss;
+};
+static BlockSeen ssmBlockRun(double (*speed)(double)) {
+    BlockSeen o;
+    const std::string text = readFixture("car_config_2026-12-23.json");
+    check(!text.empty(), "the car's settings of 2026-12-23");
+    if (text.empty()) return o;
+    simfs::files["/config.json"] = text;
+    wireAs(text);
+    ecu.ssmMaxAddrs = 1; ecu.ssmSizeNrc = 0x12; ecu.ssmPartialCaps = true;
+    ecu.replyLatencyUs = 9500; ecu.ssmLatencyUs = 19000;
+    ecu.cfFirstUs = 15000; ecu.cfGapUs = 10000;
+    ecu.ssmOverride = ssmOwnByte;
+    sim::speedOverride = speed;
+    boot();
+    runUntil(60);
+    Cfg.lock();
+    const auto rows = Cfg.ssm;
+    Cfg.unlock();
+    const uint64_t obd0 = sim::obdRequests, ssm0 = sim::ssmRequests;
+    while (tNow() < 140) { loop(); o.mixed = std::max(o.mixed, ssmMixedUp(rows)); }
+    o.obd = (sim::obdRequests - obd0) / 80.0;
+    o.ssm = (sim::ssmRequests - ssm0) / 80.0;
+    std::map<uint32_t, std::vector<double>> at;        // when each address was asked for
+    for (const auto &r : sim::transmitted) {
+        const uint8_t *d = r.msg.data;
+        const double t = tOf(r.tUs);
+        if (!isSsm(r.msg) || (d[0] & 0xF0) || (d[1] != 0xA8 && d[1] != 0xA0)) continue;
+        const uint32_t a = (uint32_t)d[3] << 16 | d[4] << 8 | d[5];
+        if (d[1] == 0xA0) {
+            if (!o.firstAt) o.firstAt = t;
+            if (t < 60) o.trial++; else o.blocks++;
+        }
+        if (t < 60) continue;
+        for (int i = 0; i < (d[1] == 0xA0 ? d[6] + 1 : 1); i++) at[a + i].push_back(t);
+    }
+    auto round = [&](uint32_t a) { const auto &t = at[a]; return t.size() > 1 ? (t.back() - t.front()) / (t.size() - 1) : 999.0; };
+    for (uint32_t a : {0x199u, 0xCEu, 0xCFu, 0xD8u, 0xD9u, 0x09u}) o.alerts = std::max(o.alerts, round(a));
+    for (const auto &e : rows) {
+        if (!e.enabled) continue;
+        o.others = std::max(o.others, round(e.address));
+        o.seen += sourceOf(e.metricId) == SRC_SSM && shown(e.metricId);
+    }
+    ssm2GetStatus(o.ss);
+    ecu.ssmOverride = nullptr;
+    sim::speedOverride = nullptr;
+    return o;
+}
+static std::string blockText(const BlockSeen &o) {
+    return fmt("alerts every %.2f s, all within %.2f s; %.1f SSM2 and %.1f OBD-II requests a second", o.alerts, o.others,
+               o.ssm, o.obd);
+}
+/** Standing at a light for the first 45 s, then driving. */
+static double lightsThenGo(double t) { return t < 45 ? 0 : 60; }
+
+static void scSsmBlockReads() {
+    ecu.ssmBlock = EcuConfig::BLOCK_YES;
+    const BlockSeen o = ssmBlockRun(lightsThenGo);
+    check(o.firstAt > 0 && o.firstAt < 45, "asked for while the car stood", fmt("at %.1f s", o.firstAt));
+    check(o.ss.block == 6 && o.blocks > 300, "in use, blocks of up to 6 bytes", fmt("%zu in 80 s", o.blocks));
+    check(o.alerts <= 0.8 && o.others <= 2.0, "every value more often (1.15 and 5.2 s one at a time)", blockText(o));
+    check(o.obd >= 23.5 && o.ssm <= 12.5, "for no more of the bus", blockText(o));
+    check(o.seen >= 20 && o.mixed == 0, "each value its own address's", fmt("%d values, %d mixed up", o.seen, o.mixed));
+    check(o.ss.errors == 0, "no request failed", fmt("%u errors", o.ss.errors));
+    commonChecks();
+}
+
+/** Refused: one question, and nothing else is different from before. */
+static void scSsmBlockRefused() {
+    const BlockSeen o = ssmBlockRun(lightsThenGo);
+    check(o.trial == 1 && o.blocks == 0 && o.ss.block == 0, "asked once, never again", fmt("%zu", o.trial + o.blocks));
+    check(o.alerts <= 1.5 && o.others <= 6.3 && o.obd >= 22, "the single reads as they were", blockText(o));
+    check(o.seen >= 20 && o.mixed == 0, "each value its own address's", fmt("%d values, %d mixed up", o.seen, o.mixed));
+    commonChecks();
+}
+
+/** No answer at all: three questions, and none of what follows takes a late one. */
+static void scSsmBlockSilent() {
+    ecu.ssmBlock = EcuConfig::BLOCK_SILENT;
+    const BlockSeen o = ssmBlockRun(lightsThenGo);
+    check(o.trial >= 1 && o.trial <= 3 && o.blocks == 0 && o.ss.block == 0, "asked three times at most", fmt("%zu", o.trial));
+    check(o.alerts <= 1.5 && o.others <= 6.3 && o.obd >= 22, "the single reads as they were", blockText(o));
+    check(o.seen >= 20 && o.mixed == 0 && o.ss.active, "each value its own address's",
+          fmt("%d values, %d mixed up", o.seen, o.mixed));
+    commonChecks();
+}
+
+/** Answered, with something else than those addresses: not believed. */
+static void scSsmBlockWrong() {
+    ecu.ssmBlock = EcuConfig::BLOCK_WRONG;
+    const BlockSeen o = ssmBlockRun(lightsThenGo);
+    check(o.trial == 1 && o.blocks == 0 && o.ss.block == 0, "caught by the first single read", fmt("%zu", o.trial));
+    check(o.seen >= 20 && o.mixed == 0, "nothing of it on the displays", fmt("%d values, %d mixed up", o.seen, o.mixed));
+    check(o.alerts <= 1.5 && o.others <= 6.3, "the single reads as they were", blockText(o));
+    commonChecks();
+}
+
+/**
+ * One value the ECU passes over in silence - a row of the owner's own, for an
+ * address it does not have. Asked again at once as the most overdue, for ever,
+ * it kept every other value from being asked at all. Three silent answers and
+ * the others go first; one of them answered, and it is dropped. In a block:
+ * what else is in it is read one at a time. @p from: silent from then on.
+ */
+static void ssmSilentRun(bool obd, bool blocks, double from) {
+    JsonDocument d;
+    check(!deserializeJson(d, readFixture("car_config_2026-12-23.json")), "the car's settings of 2026-12-23");
+    if (d.isNull()) return;
+    if (!obd) d["diag_mode"] = DIAG_MODE_SSM;
+    JsonObject own = d["ssm"].add<JsonObject>();
+    own["addr"] = 0x10; own["bytes"] = 1; own["scale"] = 1; own["offset"] = 0; own["metric"] = 0x2F01;
+    own["enabled"] = true; own["period"] = 1000; own["name"] = "my own";
+    std::string text;
+    serializeJson(d, text);
+    simfs::files["/config.json"] = text;
+    wireAs(text);
+    ecu.ssmMaxAddrs = 1; ecu.ssmSizeNrc = 0x12; ecu.ssmPartialCaps = true;
+    ecu.replyLatencyUs = 9500; ecu.ssmLatencyUs = 19000;
+    if (blocks) ecu.ssmBlock = EcuConfig::BLOCK_YES;
+    sim::speedOverride = lightsThenGo;
+    boot();
+    runUntil(from);
+    ecu.ssmIgnore = 0x10;
+    runUntil(40);
+    std::map<uint32_t, uint64_t> r0 = sim::ssmAddrReads;
+    runUntil(100);
+    uint64_t least = UINT64_MAX;
+    for (uint32_t a : {0x199u, 0xCEu, 0xCFu, 0xD8u, 0xD9u, 0x09u}) least = std::min(least, sim::ssmAddrReads[a] - r0[a]);
+    Ssm2Status ss; ssm2GetStatus(ss);
+    check(least >= (blocks ? 70u : 48u), "the engine alerts go on beside it",
+          fmt("%llu readings of the slowest in 60 s, %u errors", (unsigned long long)least, ss.errors));
+    check(ss.errors >= 3 && ss.errors <= 14, "asked for a few times, then left out", fmt("%u unanswered", ss.errors));
+    check(ss.initOk && ss.block == (blocks ? 6 : 0), "SSM2 up", fmt("block %u", ss.block));
+    ecu.ssmIgnore = 0;
+    sim::speedOverride = nullptr;
+    commonChecks();
+}
+static void scSsmSilentAddress() { ssmSilentRun(true, false, 0); }
+static void scSsmSilentAlone()   { ssmSilentRun(false, false, 20); }       // it answered at first
+static void scSsmSilentBlock()   { ssmSilentRun(true, true, 12); }         // ...while the blocks were found
+
+/** Blocks, but not across an address the ECU does not have (0x00F here), and
+ *  one answer in twelve lost: one at a time there, blocks elsewhere, and still
+ *  no value taken for another's. */
+static void scSsmBlockHole() {
+    ecu.ssmBlock = EcuConfig::BLOCK_YES;
+    ecu.ssmBlockHole = 0x0F;
+    ecu.ssmLoseEveryN = 12;
+    const BlockSeen o = ssmBlockRun(lightsThenGo);
+    check(o.ss.block == 6 && o.blocks > 200, "blocks in use around it", fmt("%zu in 80 s", o.blocks));
+    check(o.ss.nrcs == 2, "refused once, and never asked for again", fmt("%u refusals", o.ss.nrcs));
+    check(o.alerts <= 1.2 && o.others <= 2.6, "still faster than one at a time (1.4 and 5.5 s)", blockText(o));
+    check(o.seen >= 20 && o.mixed == 0, "each value its own address's", fmt("%d values, %d mixed up", o.seen, o.mixed));
+    commonChecks();
+}
+
+/** A master that starts on the move asks nothing new before the car stands. */
+static void scSsmBlockMoving() {
+    ecu.ssmBlock = EcuConfig::BLOCK_YES;
+    const BlockSeen o = ssmBlockRun([](double t) { return t < 100 ? 60.0 : 0.0; });
+    check(o.firstAt >= 100, "no block asked for while it moves", fmt("the first at %.1f s", o.firstAt));
+    check(o.ss.block == 6, "and at the first stop they are found");
+    commonChecks();
+}
 
 /**
  * ...and how the owner gets there: a file of just those settings ("ssm_gap" and
@@ -9065,6 +9298,58 @@ static void scObdMultiPidPack() {
     commonChecks();
 }
 
+/** Requests for several PIDs between two times. */
+static uint64_t packedAsked(double a, double b) {
+    return txCount([](const twai_message_t &m) {
+        return m.identifier == 0x7E0 && (m.data[0] & 0xF0) == 0 && (m.data[0] & 0x0F) >= 3 && m.data[1] == 0x01; }, a, b);
+}
+/** The first answer to several PIDs at once lost (one answer in eleven was, on
+ *  the car's drive of 2026-12-04): asked again two seconds later, not given up
+ *  for the whole drive. */
+static void scObdMultiFirstLost() {
+    sim::ecu.obdMultiPid = true;
+    sim::ecu.obdMultiLose = 2;
+    storedConfig(R"({"diag_mode":2,"learn":false,"start_delay_s":0,"signals":[]})");
+    boot();
+    runUntil(20.0);
+    check(packedAsked(0, 4.0) <= 2, "one try, then one value at a time for two seconds",
+          fmt("%llu in 4 s", (unsigned long long)packedAsked(0, 4.0)));
+    check(packedAsked(8, 20) >= 60, "then several at once, for the rest of the drive",
+          fmt("%llu in 12 s", (unsigned long long)packedAsked(8, 20)));
+    commonChecks();
+}
+/** An ECU that answers the first two PIDs of a request and passes over the rest:
+ *  two a request from then on, and none of the others left behind. */
+static void scObdMultiFew() {
+    sim::ecu.obdMultiPid = true;
+    sim::ecu.obdMultiMax = 2;
+    storedConfig(R"({"diag_mode":2,"learn":false,"start_delay_s":0,"signals":[]})");
+    boot();
+    runUntil(20.0);
+    const uint64_t more = txCount([](const twai_message_t &m) {
+        return m.identifier == 0x7E0 && (m.data[0] & 0xF0) == 0 && m.data[0] >= 4 && m.data[1] == 0x01; }, 4, 20);
+    check(packedAsked(4, 20) >= 80 && more == 0, "two a request once that is known",
+          fmt("%llu of two, %llu of more", (unsigned long long)packedAsked(4, 20), (unsigned long long)more));
+    std::string info, late;
+    int n = 0;
+    MasterStats st;
+    masterGetStats(st);
+    Cfg.lock();
+    for (const auto &p : Cfg.pids) {
+        if (!p.enabled || !masterPidSupported(p.pid)) continue;
+        double last = -1;
+        for (const auto &r : sim::transmitted)
+            if (r.msg.identifier == 0x7E0 && (r.msg.data[0] & 0xF0) == 0 && r.msg.data[1] == 0x01)
+                for (int i = 2; i <= r.msg.data[0]; i++) if (r.msg.data[i] == p.pid) last = tOf(r.tUs);
+        n++;
+        if (last < 20 - std::max(3.0, p.periodMs * 2.5 / 1000)) late += fmt(" %02X", p.pid);
+    }
+    Cfg.unlock();
+    check(n >= 10 && late.empty(), "every value still asked for", fmt("%d values; late:%s", n, late.c_str()));
+    check(st.obdMulti == 2, "and the portal says so", fmt("%u PIDs a request", st.obdMulti));
+    commonChecks();
+}
+
 /**
  * Automatic 1-shot fallback when an ECU refuses multi-PID Service 01 (7F 01 12).
  */
@@ -9232,7 +9517,8 @@ static void scConfig22Regression() {
     runUntil(8.0);
 
     Ssm2Status ss0; ssm2GetStatus(ss0);
-    check(ss0.initOk && ss0.batch == 1 && ss0.nrcs == 1,
+    // (Two refusals: several addresses a read, and a block of them.)
+    check(ss0.initOk && ss0.batch == 1 && ss0.nrcs == 2,
           "ssm_batch:8 stepped down cleanly to batch=1 after single 7F A8 12",
           fmt("init=%d batch=%u nrcs=%u", (int)ss0.initOk, ss0.batch, ss0.nrcs));
 
@@ -9243,7 +9529,7 @@ static void scConfig22Regression() {
     ecu.ssmCutEveryN = 0;
     runUntil(17.5);
     Ssm2Status ss1; ssm2GetStatus(ss1);
-    check(ss1.initOk && ss1.batch == 1 && ss1.nrcs == 1,
+    check(ss1.initOk && ss1.batch == 1 && ss1.nrcs == 2,
           "SSM2 re-init recovered within 3.5 s and remembered single-address mode (0 extra 7F A8 12)",
           fmt("init=%d batch=%u nrcs=%u", (int)ss1.initOk, ss1.batch, ss1.nrcs));
 
@@ -9795,6 +10081,984 @@ static void scDerivedPowerSlip() {
                                                            shownValue(METRIC_ID_TC_SLIP)));
 }
 
+/* ───────────────────────────── random input ───────────────────────────────
+ *
+ * What nobody would send, and what must not stop the master: garbled answers,
+ * settings files with random damage, a phone app typing nonsense, files on the
+ * flash that hold something else. Always the same in the suite; FUZZ_SEED=n
+ * makes another run of each. Best run with --asan, which sees a write past a
+ * buffer that does no visible harm.
+ */
+static std::mt19937 &fuzzGen() {
+    static std::mt19937 g(std::getenv("FUZZ_SEED") ? (unsigned)std::atoi(std::getenv("FUZZ_SEED")) : 1u);
+    return g;
+}
+static uint32_t rnd(uint32_t n) { return n ? fuzzGen()() % n : 0; }
+static std::string rndBytes(size_t n) { std::string s; while (s.size() < n) s += (char)rnd(256); return s; }
+
+/** Everything the portal's pages ask for, as they poll it. */
+static void lookAtEverything() {
+    CodesStatus cs; codesGetStatus(cs);
+    CompStatus co; compGetStatus(co);
+    static CompFound f; CompReadView rv;
+    for (size_t i = 0; i < 20; i++) { compFoundAt(i, f); compReadAt(i, rv); }
+    static BiuStatus bs; biuGetStatus(bs);
+    Ssm2Status ss; ssm2GetStatus(ss);
+    MasterStats st; masterGetStats(st);
+    DriveLogStatus ds; driveLogStatus(ds);
+    RawRecStatus rr; rawRecStatus(rr);
+    ElmStatus es; elmGetStatus(es);
+    uint8_t order[128], edges[64]; CensusView cv;
+    const size_t n = masterCensusOrder(order, sizeof order);
+    for (size_t i = 0; i < n; i++) masterCensusRow(order[i], cv, edges);
+    static MetricViewM mv[192]; masterGetMetrics(mv, 192);
+    ErrKindView ek[6]; masterErrorKinds(ek, 6);
+    MissView mi[6]; masterMissedIds(mi, 6);
+}
+
+/** One thing the driver, the portal or a phone might do, whatever goes on. */
+static void rndAction() {
+    char why[160];
+    switch (rnd(16)) {
+        case 0: codesRequestRead(rnd(2)); break;
+        case 1: compRequestScan(why, sizeof why); break;
+        case 2: compRequestLearn(why, sizeof why); break;
+        case 3: compRequestSearch(rnd(6), why, sizeof why); break;
+        case 4: compRequestDids(rnd(6), why, sizeof why); break;
+        case 5: compRequestOutputs(rnd(6), why, sizeof why); break;
+        case 6: compAdd(0x6F0 + rnd(0x110), 0x700 + rnd(0x100), why, sizeof why); break;
+        case 7: biuRequestProbe(0x750, 0x758, why, sizeof why); break;
+        case 8: biuRequestRefresh(why, sizeof why); break;
+        case 9: { const std::string b = rndBytes(1 + rnd(16));
+                  biuRequestSend(0x740 + rnd(0x40), 0x748 + rnd(0x40), (const uint8_t *)b.data(), b.size(), why, sizeof why); break; }
+        case 10: rawRecTrigger(1); break;
+        case 11: driveLogFlush(); break;
+        case 12: { LogFileInfo li[4]; driveLogList(li, 4); break; }
+        case 13: { char c[24]; std::snprintf(c, sizeof c, "%02X%02X\r", (unsigned)rnd(256), (unsigned)rnd(256)); elmFeedBytes(c, std::strlen(c)); break; }
+        case 14: rawRecBbResume(); break;
+        default: lookAtEverything(); break;
+    }
+}
+
+/** Alive and well at the end: frames, questions, the engine's own figures. */
+static void stillWell(double fromS, bool rpm) {
+    std::string info;
+    check(txCount(isObdReq, fromS, tNow()) > 20, "still asking the car",
+          fmt("%llu requests in %.0f s", (unsigned long long)txCount(isObdReq, fromS, tNow()), tNow() - fromS));
+    if (rpm) check(freshNear(METRIC_ID_RPM, sim::truth().rpm, 250, info), "engine speed right again", info);
+    // (A garbled answer may look like the start of a long one: the go-ahead for
+    // it reaches a computer that sends none. A real one takes no notice.)
+    int bugs = 0;
+    std::string bug;
+    for (const auto &l : sim::logLines)
+        if (l.find("SIM-BUG") != std::string::npos && l.find("with no reply in progress") == std::string::npos) { bugs++; bug = l; }
+    check(bugs == 0, "no misuse of RTOS/driver detected by the simulator", fmt("%d %s", bugs, bug.c_str()));
+    check(sim::espBadPackets == 0 && sim::espSeqGaps == 0, "every ESP-NOW packet valid for the displays",
+          fmt("%llu bad, %llu gaps", (unsigned long long)sim::espBadPackets, (unsigned long long)sim::espSeqGaps));
+}
+
+/**
+ * A minute in which three answers in ten arrive as something else, other
+ * computers' identifiers carry random frames, and everything is asked for at
+ * once - the codes, the scan, the blocks, a phone app. Then quiet: all as before.
+ */
+static void scFuzzBus() {
+    JsonDocument d;
+    check(!deserializeJson(d, readFixture("car_config_2026-12-23.json")), "the car's settings of 2026-12-23");
+    d["dtc_poll_s"] = 7;
+    d["start_delay_s"] = 0;
+    JsonArray rd = d["reads"].to<JsonArray>();
+    for (int i = 0; i < 6; i++) {
+        JsonObject r = rd.add<JsonObject>();
+        r["tx"] = i < 4 ? 0x750 : 0x7C0; r["rx"] = i < 4 ? 0x758 : 0x7D0; r["ms"] = 300 + 200 * i;
+        if (i & 1) r["did"] = 0x4101 + i; else r["lid"] = 0x30 + i;
+    }
+    std::string text;
+    serializeJson(d, text);
+    simfs::files["/config.json"] = text;
+    wireAs(text);
+    sim::others.enabled = true;
+    ecu.ssmBlock = rnd(3) ? EcuConfig::BLOCK_YES : EcuConfig::BLOCK_NONE;
+    ecu.ssmMaxAddrs = rnd(2) ? 1 : 0; ecu.ssmSizeNrc = 0x12;
+    ecu.obdMultiPid = rnd(2);
+    ecu.ecmStored = {0x0304, 0x0420}; ecu.tcmStored = {0x1718};
+    sim::speedOverride = [](double) { return 0.0; };
+    boot();
+    runUntil(12);
+    faults.answerGarble = 0.3;
+    while (tNow() < 72) {
+        for (uint32_t k = rnd(3); k > 0; k--) {
+            twai_message_t m = {};
+            const uint32_t w = rnd(5);
+            m.extd = w == 0;
+            m.identifier = w == 0 ? (rnd(2) ? 0x18DAF100u + rnd(256) : fuzzGen()() & 0x1FFFFFFFu)
+                         : w == 1 ? 0x7E8 + rnd(8) : w == 2 ? rnd(0x800) | 0x600 : 0x700 + rnd(0x100);
+            m.rtr = rnd(12) == 0;
+            m.data_length_code = (uint8_t)(rnd(4) ? 8 : rnd(16));
+            for (uint8_t &b : m.data) b = (uint8_t)fuzzGen()();
+            if (rnd(2)) m.data[0] = (uint8_t)(rnd(4) << 4 | rnd(16));      // looks like the transport
+            sim::injectFrame(m);
+        }
+        if (rnd(25) == 0) rndAction();
+        loop();
+    }
+    faults.answerGarble = 0;
+    runUntil(115);
+    stillWell(100, false);                 // (his signals, on the simulator's frames, are other figures)
+    lookAtEverything();
+    const sim::Shown *r = shown(METRIC_ID_SSM_ROUGH_C4);
+    check(r && simrtos::nowUs() - r->tUs < 10000000u, "the engine's SSM2 values come again");
+    sim::speedOverride = nullptr;
+}
+
+/** A settings file with random damage: values that are none, too big, of
+ *  another kind; characters gone, doubled, changed. */
+static std::string damaged(std::string s) {
+    static const char *T[] = {"-1", "0", "1", "7", "255", "256", "65535", "65536", "4294967295", "4294967296", "-2147483649",
+        "1e38", "-1e38", "1e-38", "1e400", "0.0001", "null", "true", "false", "\"\"", "\"x\"", "[]", "{}", "[[[[[1]]]]]",
+        "\"99999999999999999999\"", "\"\\u0000\"", "\"0123456789012345678901234567890123456789012345678901234567890123456789\"",
+        "[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40]",
+        "{\"a\":{\"b\":{\"c\":1}}}", "3.5", "13", "33", "64", "-0"};
+    for (uint32_t n = 1 + rnd(6); n > 0 && s.size() > 8; n--) {
+        const size_t at = rnd((uint32_t)s.size());
+        const uint32_t w = rnd(10);
+        if (w < 7) {                                   // another value for a key
+            const size_t c = s.find(':', at);
+            if (c == std::string::npos) continue;
+            size_t e = c + 1;
+            if (e < s.size() && s[e] == '"') { e = s.find('"', e + 1); e = e == std::string::npos ? s.size() : e + 1; }
+            else while (e < s.size() && s[e] != ',' && s[e] != '}' && s[e] != ']') e++;
+            s.replace(c + 1, e - c - 1, T[rnd(sizeof T / sizeof T[0])]);
+        } else if (w == 7) s.erase(at, 1 + rnd(20));
+        else if (w == 8) s.insert(at, s.substr(rnd((uint32_t)s.size()), 1 + rnd(60)));
+        else s[at] = (char)rnd(256);
+    }
+    return s;
+}
+
+/**
+ * Four hundred damaged settings files uploaded, one after the other, while the
+ * master drives with whatever each left. None may stop it, and the good file
+ * uploaded at the end must leave exactly its own settings.
+ */
+static void scFuzzSettings() {
+    const std::string good = readFixture("car_config_2026-12-23.json");
+    check(!good.empty(), "the car's settings of 2026-12-23");
+    simfs::files["/config.json"] = good;
+    wireAs(good);
+    boot();
+    runUntil(8);
+    int taken = 0;
+    for (int i = 0; i < 400; i++) {
+        taken += portalPost(damaged(good).c_str());
+        stepFor(rnd(8) ? 0.05 : 0.6);
+        if (rnd(10) == 0) lookAtEverything();
+        if (rnd(40) == 0) { Cfg.save(); stepFor(0.1); }
+        if (rnd(50) == 0) portalPost(good.c_str());
+    }
+    check(taken > 40, "some of them read as settings", fmt("%d of 400", taken));
+    std::string why;
+    check(portalPost(good.c_str(), &why), "the good file taken at the end", why);
+    JsonDocument want, have;
+    deserializeJson(want, good);
+    Cfg.toJson(have);
+    // What the learner has proposed since is its own, not a leftover.
+    JsonArray sigs = have["signals"];
+    for (size_t i = 0; i < sigs.size();) {
+        bool known = false;
+        for (JsonVariantConst w : want["signals"].as<JsonArrayConst>()) known |= w == sigs[i];
+        if (!known && (sigs[i]["learned"] | false) && (sigs[i]["mode"] | 0) == SIG_AUTO) sigs.remove(i);
+        else i++;
+    }
+    std::vector<std::string> diffs;
+    for (JsonPairConst kv : want.as<JsonObjectConst>()) {
+        const std::string k = kv.key().c_str();
+        if (k == "vin" || k.rfind("ecu_", 0) == 0) continue;       // read from the car, this one's
+        jsonDiff(kv.value(), have[kv.key()], k, diffs);
+    }
+    for (size_t i = 0; i < diffs.size() && i < 20; i++) std::printf("      %s\n", diffs[i].c_str());
+    for (JsonVariantConst h : have["signals"].as<JsonArrayConst>()) {
+        bool known = false;
+        for (JsonVariantConst w : want["signals"].as<JsonArrayConst>()) known |= w == h;
+        std::string t;
+        if (!known) { serializeJson(h, t); std::printf("      not in the file: %s\n", t.c_str()); }
+    }
+    check(diffs.empty(), "nothing of the others is left", fmt("%zu differences", diffs.size()));
+    check(simBugs() == 0, "no misuse of RTOS/driver detected by the simulator", fmt("%d", simBugs()));
+    check(sim::espBadPackets == 0, "every ESP-NOW packet valid for the displays");
+}
+
+/** What the flash holds at boot is something else: damaged settings, a damaged
+ *  evidence log, drive logs and a black box of random bytes. It starts anyway. */
+static void scFuzzStored() {
+    std::string good = readFixture("car_config_2026-12-23.json");
+    check(!good.empty(), "the car's settings of 2026-12-23");
+    // Damaged settings that still read are taken for what they say, a wrong CAN
+    // pin as well: here the pins stay the usual ones, whatever comes out.
+    auto usualPins = [](const std::string &s) {
+        JsonDocument d;
+        if (deserializeJson(d, s) || !d.is<JsonObject>()) return s;
+        for (const char *k : {"can_tx", "can_rx", "can_xcvr", "can_slnt"}) d.remove(k);
+        std::string out;
+        serializeJson(d, out);
+        return out;
+    };
+    good = usualPins(good);
+    simfs::files["/config.json"] = rnd(8) ? usualPins(damaged(good)) : rndBytes(rnd(5000));
+    if (rnd(2)) simfs::files["/config.tmp"] = rnd(2) ? usualPins(damaged(good)) : rndBytes(rnd(300));
+    if (rnd(2)) simfs::files["/config.bak"] = rnd(2) ? good : usualPins(damaged(good));
+    if (rnd(4) == 0) simfs::files["/cfg_upload.json"] = damaged(good);
+    simfs::files["/evlog.json"] = rnd(2) ? damaged(R"({"v":1,"seq":7,"ev":[1,0,3,1,5,2,1,3,0,0,900,5,2,128,1]})") : rndBytes(rnd(900));
+    simfs::logsBlank = false;
+    std::string log = rndBytes(200 + rnd(9000));
+    if (rnd(2)) std::memcpy(&log[0], "TLG1", 4);
+    simfs::files[simfs::logKey("/log/00001.tlg")] = log;
+    simfs::files[simfs::logKey("/log/00002.tlg")] = "";
+    simfs::files[simfs::logKey("/bb/blackbox.tmp")] = rndBytes(rnd(12000));
+    simfs::files[simfs::logKey("/bb/blackbox.rec")] = rndBytes(rnd(12000));
+    s_keepSettle = true;
+    wireAs(good);
+    boot();
+    runUntil(10);
+    for (int i = 0; i < 12; i++) { rndAction(); lookAtEverything(); stepFor(0.3); }
+    portalPost(good.c_str());
+    runUntil(40);
+    size_t his = 0;                        // (what the learner has proposed since is its own)
+    for (const auto &x : Cfg.signals) his += !(x.learned && x.mode == SIG_AUTO);
+    check(his == 83 && sim::espPackets > 0, "with the good file uploaded it works",
+          fmt("%zu signals, %llu packets", his, (unsigned long long)sim::espPackets));
+    check(simBugs() == 0 && sim::espBadPackets == 0, "no misuse, no bad packet", fmt("%d", simBugs()));
+}
+
+/** A save the master asks for itself waits for the car to stand still - two
+ *  minutes at most - and one from the portal does not. */
+static void scAutosaveStandstill() {
+    storedConfig(R"({"start_delay_s":0,"learn":false})");
+    sim::speedOverride = [](double t) { return t < 10 || (t >= 40 && t < 50) ? 0.0 : 60.0; };
+    boot();
+    runUntil(15);
+    auto stamp = [] { return simfs::files["/config.json"]; };
+    auto change = [](uint16_t ms) { Cfg.lock(); Cfg.metricTtlMs = ms; Cfg.unlock(); Cfg.requestSave(); };
+    const std::string a = stamp();
+    change(1111);
+    runUntil(39);
+    check(stamp() == a, "on the move: not written");
+    runUntil(42);
+    check(stamp().find("1111") != std::string::npos, "at the lights: written");
+    runUntil(55);
+    change(2222);
+    const double t0 = tNow();
+    while (tNow() < 200 && stamp().find("2222") == std::string::npos) loop();
+    check(tNow() - t0 > 110 && tNow() - t0 < 125, "no stop: written after two minutes", fmt("%.0f s", tNow() - t0));
+    std::string why;
+    check(portalPost(R"({"metric_ttl_ms":3333})", &why) && stamp().find("3333") != std::string::npos,
+          "from the portal: at once", why);
+    sim::speedOverride = nullptr;
+    commonChecks();
+}
+
+/**
+ * The engine computer's list of what it has, cut short on a re-connect: it is the
+ * computer known from before, and the list known stands - the values past the
+ * end of the short one were not asked for any more that drive.
+ */
+static void scSsmShortInit() {
+    storedConfig(R"({"diag_mode":1,"start_delay_s":0,"learn":false})");
+    ecu.ssmPartialCaps = true;
+    boot();
+    runUntil(12);
+    Ssm2Status a, b;
+    ssm2GetStatus(a);
+    const std::string kept = Cfg.ecuFlags;
+    check(a.initOk && a.flagCount == 96 && kept.size() == 192, "the whole list at first", fmt("%u bytes", a.flagCount));
+    ecu.ssmShortInit = 13;
+    ecu.ssmEnabled = false;                            // gone for a while, then back
+    runUntil(40);
+    ecu.ssmEnabled = true;
+    runUntil(75);
+    ssm2GetStatus(b);
+    check(b.initOk && b.initAtMs > a.initAtMs, "connected again, with 13 bytes of it");
+    check(b.flagCount == 96 && b.supported == a.supported && kept == Cfg.ecuFlags, "the list known stands",
+          fmt("%u bytes, %u of %u values", b.flagCount, b.supported, b.total));
+    commonChecks();
+}
+
+/** An app that asks for one thing after another the car does not answer, with
+ *  the longest wait an ELM327 has: half the channel stays the master's. */
+static void scElmFairShare() {
+    storedConfig(R"({"elm_on":true,"start_delay_s":0})");
+    ecu.ignoreIso = [](bool, uint8_t svc) { return svc == 0x22; };
+    boot();
+    runUntil(10);
+    const uint64_t alone = txCount(isObdReq, 5, 10);
+    elmSimConnect(true);
+    elmCmd("ATZ\r"); elmCmd("ATE0\r"); elmCmd("ATSH7E0\r"); elmCmd("ATSTFF\r");
+    const double t0 = tNow();
+    int asked = 0;
+    while (tNow() < t0 + 30) {
+        char q[12];
+        std::snprintf(q, sizeof q, "22F1%02X\r", (unsigned)(asked++ & 0xFF));
+        elmFeedBytes(q, std::strlen(q));
+        const double by = tNow() + 5;
+        for (std::string a; tNow() < by && a.find('>') == std::string::npos;) {
+            char c[128];
+            stepFor(0.02);
+            if (elmSimReadTx(c, sizeof c) > 0) a += c;
+        }
+    }
+    const double share = txCount(isObdReq, t0, t0 + 30) / 30.0 / (alone / 5.0);
+    check(asked >= 10, "the app keeps asking", fmt("%d questions in 30 s, none answered", asked));
+    check(share >= 0.4, "the master's own questions keep their half", fmt("%.0f %% of their usual pace", share * 100));
+    commonChecks();
+}
+
+/** A phone app typing nonsense: AT commands and hex, whole and broken, long
+ *  lines, control characters - and then a real question. */
+static void scFuzzElm() {
+    storedConfig(R"({"elm_on":true,"start_delay_s":0})");
+    boot();
+    runUntil(8);
+    elmSimConnect(true);
+    static const char *AT[] = {"ATZ", "ATI", "ATE0", "ATE1", "ATH1", "ATH0", "ATS1", "ATS0", "ATL1", "ATSP0", "ATSP6", "ATSPA6",
+        "ATDP", "ATDPN", "ATRV", "ATSH", "ATSH7E0", "ATSH18DB33F1", "ATSHDA10F1", "ATCRA", "ATCRA7E8", "ATCRA231", "ATMA", "ATST",
+        "ATST01", "ATSTFF", "ATAT1", "ATFCSH7E0", "ATFCSD300000", "ATFCSM1", "ATCAF0", "ATCAF1", "ATAL", "ATPC", "ATWS", "ATD",
+        "AT@1", "ATCEA", "ATCF", "ATCM", "ATCP18", "ATTA F1", "STI", "STDI", "0100", "010C", "010C1", "010C0D0B", "0902", "03",
+        "07", "0A", "04", "AA", "A8000000080000", "22F190", "2101", "1A90", "3E00", "10C0", "A000000007", "\r", ">", "?"};
+    for (int i = 0; i < 900; i++) {
+        std::string line = AT[rnd(sizeof AT / sizeof AT[0])];
+        const uint32_t w = rnd(10);
+        if (w == 0) line = rndBytes(rnd(60));
+        else if (w == 1) { line.clear(); for (uint32_t k = rnd(600); k > 0; k--) line += "0123456789ABCDEF"[rnd(16)]; }
+        else if (w == 2 && !line.empty()) line[rnd((uint32_t)line.size())] = (char)rnd(256);
+        else if (w == 3) { line += AT[rnd(sizeof AT / sizeof AT[0])]; }
+        if (rnd(12)) line += '\r';
+        elmFeedBytes(line.data(), line.size());
+        stepFor(0.01 * (1 + rnd(12)));
+        char out[512];
+        while (elmSimReadTx(out, sizeof out) > 0) {}
+        if (rnd(60) == 0) { elmSimConnect(false); stepFor(0.05); elmSimConnect(true); }
+    }
+    // What is still in its line is answered first, however long that takes.
+    elmFeedBytes("\r", 1);
+    for (double quiet = tNow(); tNow() < quiet + 5 && tNow() < 400;) {
+        char out[512];
+        stepFor(0.1);
+        while (elmSimReadTx(out, sizeof out) > 0) quiet = tNow();
+    }
+    elmCmd("\r");                                    // (what did not fit is gone, its end too)
+    elmCmd("ATZ\r"); elmCmd("ATE0\r"); elmCmd("ATSP0\r");
+    const std::string r = elmCmd("010C\r");
+    check(r.find("41 0C") != std::string::npos || r.find("410C") != std::string::npos, "and it still answers a real one",
+          r.substr(0, 30));
+    stillWell(tNow() - 8, true);
+}
+
+/* ─────────────────────── the portal, over HTTP ───────────────────────────
+ *
+ * The portal's own server code (WebPortal.cpp) and every handler, asked as a
+ * phone asks: a request on the wire, an answer on it (sim_http.cpp). Not one
+ * line of it was under test before 2026-12-23.
+ */
+struct Answer {
+    int code = 0;                                  ///< 0: none came.
+    std::map<std::string, std::string> head;       ///< Names in lower case.
+    std::string body;
+    bool whole = false;                            ///< As long as it said it would be.
+    double s = 0;                                  ///< Until the master closed.
+};
+static Answer readAnswer(const HttpConn &c) {
+    Answer a;
+    const size_t end = c.out.find("\r\n\r\n");
+    if (end == std::string::npos) return a;
+    a.code = std::atoi(c.out.c_str() + 9);
+    for (size_t at = c.out.find("\r\n") + 2; at < end;) {
+        const size_t e = c.out.find("\r\n", at), d = c.out.find(':', at);
+        std::string k = c.out.substr(at, d - at);
+        for (char &x : k) x = (char)std::tolower((unsigned char)x);
+        a.head[k] = c.out.substr(d + 2, e - d - 2);
+        at = e + 2;
+    }
+    a.body = c.out.substr(end + 4);
+    a.whole = a.head.count("content-length") && a.body.size() == (size_t)std::atoll(a.head["content-length"].c_str());
+    return a;
+}
+/** A phone's request: its head in a segment of its own and the body in
+ *  segments of 1436 bytes, @p everyMs apart, as a browser sends an upload. */
+static std::shared_ptr<HttpConn> phoneAsks(const std::string &head, const std::string &body = "", double everyMs = 1) {
+    auto c = std::make_shared<HttpConn>();
+    uint64_t t = simrtos::nowUs() + 1000;
+    c->segs.push_back({t, head});
+    for (size_t at = 0; at < body.size(); at += c->segs.back().bytes.size()) {
+        t += (uint64_t)(everyMs * 1000);
+        c->segs.push_back({t, body.substr(at, body.size() - at < 1460 ? std::string::npos : 1436)});
+    }
+    httpOpen(c);
+    return c;
+}
+static std::string headOf(const char *method, const std::string &uri, const std::string &type = "", size_t length = 0) {
+    std::string h = std::string(method) + " " + uri + " HTTP/1.1\r\nHost: 192.168.4.1\r\nUser-Agent: a phone\r\nAccept: */*\r\n";
+    if (!type.empty()) h += "Content-Type: " + type + "\r\n";
+    if (length || !std::strcmp(method, "POST")) h += "Content-Length: " + std::to_string(length) + "\r\n";
+    return h + "\r\n";
+}
+/** The Arduino loop, until the master has let go of @p c. @return seconds. */
+static double untilClosed(const std::shared_ptr<HttpConn> &c, double atMost = 60) {
+    const double t0 = tNow();
+    while (!c->closed && tNow() < t0 + atMost) loop();
+    return tNow() - t0;
+}
+static Answer ask(const char *method, const std::string &uri, const std::string &type = "", const std::string &body = "") {
+    auto c = phoneAsks(headOf(method, uri, type, body.size()), body);
+    const double s = untilClosed(c);
+    Answer a = readAnswer(*c);
+    a.s = s;
+    return a;
+}
+static const char BOUNDARY[] = "----WebKitFormBoundary7MA4YWxkTrZu0gW";
+/** What the page's FormData with one file in it looks like. */
+static std::string formFile(const std::string &data, const char *field = "cfg", const char *name = "config.json") {
+    return std::string("--") + BOUNDARY + "\r\nContent-Disposition: form-data; name=\"" + field + "\"; filename=\"" + name +
+           "\"\r\nContent-Type: application/json\r\n\r\n" + data + "\r\n--" + BOUNDARY + "--\r\n";
+}
+static std::string formType() { return std::string("multipart/form-data; boundary=") + BOUNDARY; }
+static Answer uploadFile(const char *uri, const std::string &data, const char *field = "cfg", const char *name = "config.json") {
+    return ask("POST", uri, formType(), formFile(data, field, name));
+}
+/** The answer to a request the portal should have an answer for: whole, and JSON. */
+static bool goodJson(const Answer &a, int code, JsonDocument &d, std::string &why) {
+    if (a.code != code) { why = fmt("%d, expected %d: %.80s", a.code, code, a.body.c_str()); return false; }
+    if (!a.whole) { why = fmt("%zu bytes, said %s", a.body.size(), a.head.count("content-length") ? a.head.at("content-length").c_str() : "nothing"); return false; }
+    const DeserializationError e = deserializeJson(d, a.body);
+    if (e) { why = std::string("not JSON: ") + e.c_str(); return false; }
+    why = fmt("%zu bytes", a.body.size());
+    return true;
+}
+
+/**
+ * Every answer the pages ask for, with the car's own settings and the car on:
+ * whole, as long as it says, JSON, and with what the page reads in it. The page
+ * itself comes compressed, once per firmware. The settings downloaded, changed
+ * in one place and uploaded as the browser does it leave everything else as it was.
+ */
+static void scPortalAnswers() {
+    const std::string cfg = readFixture("car_config_2026-12-23.json");
+    check(!cfg.empty(), "the car's settings of 2026-12-23");
+    simfs::files["/config.json"] = cfg;
+    wireAs(cfg);
+    ecu.ssmMaxAddrs = 1; ecu.ssmSizeNrc = 0x12;
+    ecu.ecmStored = {0x0304};
+    WiFi.stations = 1;
+    boot();
+    check(WiFi.apSsid == Cfg.apSsid && WiFi.apChannel == Cfg.wifiChannel, "the access point is up on the displays' channel",
+          fmt("'%s', channel %d", WiFi.apSsid.c_str(), WiFi.apChannel));
+    runUntil(30);
+
+    Answer a = ask("GET", "/");
+    check(a.code == 200 && a.whole && a.head["content-encoding"] == "gzip" && a.body.compare(0, 2, "\x1f\x8b") == 0,
+          "the page, compressed", fmt("%zu bytes in %.2f s", a.body.size(), a.s));
+    const std::string tag = a.head["etag"];
+    auto c = phoneAsks("GET / HTTP/1.1\r\nHost: 192.168.4.1\r\nIf-None-Match: " + tag + "\r\n\r\n");
+    untilClosed(c);
+    a = readAnswer(*c);
+    check(a.code == 304 && a.body.empty() && !tag.empty(), "asked for again: not sent again", tag);
+    a = ask("GET", "/generate_204");
+    check(a.code == 302 && a.head["location"] == "http://192.168.4.1/", "a phone's own question for the internet: the page");
+
+    static const struct { const char *uri; std::vector<const char *> has; } PAGES[] = {
+        {"/api/live", {"uptime", "heap", "heap_min", "stacks", "mac", "make", "vehicle", "mode", "settle", "elm", "bus", "guard",
+                       "obd", "ssm", "esp", "learn", "learn_load", "ssm_sup", "pid_sup", "metrics"}},
+        {"/api/bus", {"census"}}, {"/api/bus?e=1&m=258,269,4102", {"census", "m"}},
+        {"/api/config", {"cfg_ver", "signals", "pids", "ssm", "wifi_channel"}},
+        {"/api/evlog", {"now", "events"}}, {"/api/codes", {"read", "lists", "ecus", "codes", "ident", "service", "att"}},
+        {"/api/logs", {"on", "rec", "file", "used_kb", "files"}}, {"/api/computers", {"phase", "found", "reads"}},
+        {"/api/biu", {"conn", "blocks", "cmd", "act"}}, {"/api/rawrec", {"state", "used", "cap"}},
+        {"/api/update", {"version", "build", "slot", "allowed", "mem"}}};
+    // Every route is here, or among the downloads and the page below.
+    std::string missing;
+    for (const HttpRoute &r : httpRoutes) {
+        bool known = r.post;
+        for (const auto &p : PAGES) known |= r.uri == p.uri;
+        for (const char *u : {"/", "/api/log", "/api/rawrec/file", "/api/rawrec/bb", "/api/rawrec/bb/saved"}) known |= r.uri == u;
+        if (!known) missing += " " + r.uri;
+    }
+    check(missing.empty() && httpRoutes.size() > 50, "every GET the portal has is asked here", fmt("%zu routes%s", httpRoutes.size(), missing.c_str()));
+    for (const auto &p : PAGES) {
+        JsonDocument d;
+        std::string why;
+        a = ask("GET", p.uri);
+        bool ok = goodJson(a, 200, d, why);
+        for (const char *k : p.has) if (ok && d[k].isNull()) { ok = false; why = std::string("no \"") + k + "\""; }
+        check(ok, p.uri, why);
+    }
+    JsonDocument live, codes, logs;
+    std::string why;
+    goodJson(ask("GET", "/api/live"), 200, live, why);
+    check(live["bus"]["alive"] == true && live["obd"]["answers"] == 1 && live["metrics"].size() > 60,
+          "the car as it is", fmt("%zu values, %s", live["metrics"].size(), live["vehicle"]["name"] | "?"));
+    goodJson(ask("GET", "/api/codes"), 200, codes, why);
+    check(codes["codes"][0]["code"] == "P0304", "its trouble code", codes["codes"][0]["text"] | "none");
+
+    // The settings: down, one change, up - as the page's Upload does it.
+    a = ask("GET", "/api/config");
+    std::string text = a.body;
+    const size_t at = text.find("\"metric_ttl_ms\":");
+    check(at != std::string::npos, "the settings downloaded", fmt("%zu bytes", text.size()));
+    text.replace(at, text.find(',', at) - at, "\"metric_ttl_ms\":1234");
+    a = uploadFile("/api/config", text);
+    check(a.code == 200 && Cfg.metricTtlMs == 1234, "changed and uploaded", fmt("%d in %.2f s", a.code, a.s));
+    JsonDocument was, now;
+    deserializeJson(was, text);
+    deserializeJson(now, ask("GET", "/api/config").body);
+    std::vector<std::string> diffs;
+    for (JsonPairConst kv : was.as<JsonObjectConst>()) jsonDiff(kv.value(), now[kv.key()], kv.key().c_str(), diffs);
+    for (size_t i = 0; i < diffs.size() && i < 10; i++) std::printf("      %s\n", diffs[i].c_str());
+    check(diffs.empty() && now["signals"].size() == was["signals"].size(), "everything else as it was",
+          fmt("%zu differences, %zu signals", diffs.size(), now["signals"].size()));
+    a = ask("POST", "/api/config", "application/json", R"({"metric_ttl_ms":1000})");
+    check(a.code == 200 && Cfg.metricTtlMs == 1000, "a bare body (curl)", fmt("%.1f s", a.s));
+    auto refused = [](const Answer &x, int code, const char *what) {
+        JsonDocument d;
+        std::string w;
+        const bool ok = goodJson(x, code, d, w) && d["error"].is<const char *>();
+        check(ok, what, ok ? d["error"].as<std::string>() : w);
+    };
+    refused(uploadFile("/api/config", text.substr(0, text.size() / 2)), 400, "half a settings file: refused, and why");
+    refused(uploadFile("/api/config", "[1,2]"), 400, "a file of something else: refused");
+    refused(ask("POST", "/api/config"), 400, "nothing in it: refused");
+    refused(uploadFile("/api/config", std::string(140000, ' ') + "{}"), 400, "far too big: refused");
+    check(Cfg.signals.size() == 83 && Cfg.metricTtlMs == 1000, "and nothing changed");
+    check(!simfs::files.count("/cfg_upload.json"), "and nothing of it left on the flash");
+
+    // The drive log so far, as the page downloads it.
+    goodJson(ask("GET", "/api/logs"), 200, logs, why);
+    const std::string name = logs["files"][0]["name"] | "";
+    a = ask("GET", "/api/log?f=" + name);
+    check(a.code == 200 && a.whole && a.body.compare(0, 4, "TLG1") == 0, "a drive log", fmt("%s, %zu bytes", name.c_str(), a.body.size()));
+    refused(ask("GET", "/api/log?f=../config.json"), 404, "a file that is none of them");
+    if (Cfg.bbOn && memPsram()) {
+        a = ask("GET", "/api/rawrec/bb");
+        check(a.code == 200 && a.whole && a.body.size() > 50000, "the black box", fmt("%zu bytes in %.2f s", a.body.size(), a.s));
+    }
+    refused(ask("GET", "/api/rawrec/file"), 404, "no raw recording");
+    refused(ask("GET", "/api/rawrec/bb/saved"), 404, "no black box saved");
+    check(httpWdtBites == 0 && httpSpinMaxUs < 2500000, "the web server never kept core 0 to itself for long",
+          fmt("%.1f s at most", httpSpinMaxUs / 1e6));
+    commonChecks();
+}
+
+/** What a scenario's other phone finds: the page, at once. */
+static bool portalAnswers(std::string &info) {
+    const Answer a = ask("GET", "/api/rawrec");
+    info = fmt("%d after %.2f s", a.code, a.s);
+    return a.code == 200 && a.whole && a.s < 0.5;
+}
+
+/**
+ * The phone is gone - out of range, another Wi-Fi - in the middle of something.
+ * To the master it still looks connected. An upload was waited for until TCP's
+ * keep-alive asked after two hours, an answer cost ten seconds a piece, a drive
+ * log's download went on through the whole file, and the loop task did nothing
+ * else meanwhile; a request that had come in part kept core 0 so busy waiting
+ * that the watchdog would have restarted the master.
+ */
+static void scPortalPhoneGone() {
+    const std::string cfg = readFixture("car_config_2026-12-23.json");
+    simfs::files["/config.json"] = cfg;
+    wireAs(cfg);
+    ecu.ssmMaxAddrs = 1; ecu.ssmSizeNrc = 0x12;
+    WiFi.stations = 1;
+    boot();
+    runUntil(20);
+    std::string info;
+    check(portalAnswers(info), "the portal answers", info);
+    const std::string before = simfs::files["/config.json"];
+
+    // Uploading the settings, 1.4 KB every 10 ms.
+    std::string body = formFile(cfg);
+    auto c = phoneAsks(headOf("POST", "/api/config", formType(), body.size()), body, 10);
+    c->goneUs = simrtos::nowUs() + 150000;
+    double s = untilClosed(c, 600);
+    check(s < 16, "gone while it uploaded settings: given up within seconds", fmt("%.1f s", s));
+    check(!simfs::files.count("/cfg_upload.json") && simfs::files["/config.json"] == before, "nothing of it kept, the settings as they were");
+    check(portalAnswers(info), "the next phone is answered", info);
+
+    // A firmware update.
+    sim::speedOverride = [](double) { return 0.0; };
+    stepFor(4);
+    std::string image(300000, '\xE9');
+    body = formFile(image, "fw", "firmware.bin");
+    c = phoneAsks(headOf("POST", "/api/update", formType(), body.size()), body, 5);
+    c->goneUs = simrtos::nowUs() + 400000;
+    s = untilClosed(c, 600);
+    FwStatus fs;
+    fwStatus(fs);
+    check(s < 16 && !fs.busy && !sim::otaSwitched, "gone while it sent a firmware: dropped, and the master free again",
+          fmt("%.1f s, %u bytes had come", s, (unsigned)fs.received));
+    check(portalAnswers(info), "the next phone is answered", info);
+
+    // An answer of 40 KB, a drive log, the page.
+    for (const char *uri : {"/api/config", "/api/live", "/"}) {
+        c = phoneAsks(headOf("GET", uri));
+        c->goneAfterOut = 3000;
+        s = untilClosed(c, 900);
+        check(s < 15, fmt("gone in the middle of %s", uri).c_str(), fmt("%.1f s", s));
+        check(portalAnswers(info), "the next phone is answered", info);
+    }
+    simfs::files[simfs::logKey("/log/00001.tlg")] = "TLG1" + std::string(2000000, 'x');
+    c = phoneAsks(headOf("GET", "/api/log?f=00001.tlg"));
+    c->goneAfterOut = 100000;
+    s = untilClosed(c, 900);
+    check(s < 15 && c->out.size() < 110000, "gone in the middle of a drive log's download", fmt("%.1f s", s));
+    check(portalAnswers(info), "the next phone is answered", info);
+
+    // A request that came in part: the first line, half the headings, all of them and no body.
+    const std::string whole = headOf("POST", "/api/config", formType(), body.size());
+    for (size_t n : {(size_t)20, whole.find("\r\n") + 2, whole.find("\r\n") + 12, whole.size() - 1, whole.size()}) {
+        c = phoneAsks(whole.substr(0, n));
+        s = untilClosed(c, 60);
+        check(s < 6, fmt("%zu of a request's %zu bytes, then nothing", n, whole.size()).c_str(), fmt("let go after %.1f s", s));
+    }
+    c = phoneAsks("");                                       // connected ahead of need, says nothing
+    c->segs.clear();
+    s = 0;
+    check(portalAnswers(info) && c->closed, "one that only connected does not hold up the next", info);
+    // The rest of a request a moment later is waited for.
+    c = phoneAsks("GET /api/raw");
+    c->segs.push_back({simrtos::nowUs() + 900000, "rec HTTP/1.1\r\nHost: 192.168.4.1\r\n\r\n"});
+    s = untilClosed(c);
+    check(readAnswer(*c).code == 200, "the rest of a request 0.9 s later: answered", fmt("%.1f s", s));
+    c = phoneAsks(whole);                                    // ...an upload's body, too
+    c->segs.push_back({simrtos::nowUs() + 1500000, body});
+    s = untilClosed(c);
+    check(readAnswer(*c).code != 0, "an upload whose body begins 1.5 s later: answered", fmt("%d after %.1f s", readAnswer(*c).code, s));
+
+    check(httpWdtBites == 0 && httpSpinMaxUs < 2500000, "core 0's watchdog was never near",
+          fmt("%.1f s of waiting for a byte at most", httpSpinMaxUs / 1e6));
+    sim::speedOverride = nullptr;
+    commonChecks();
+}
+
+/**
+ * Fifteen hundred requests of every kind the portal takes and some it does not:
+ * any route, with arguments that are none, bodies damaged, cut and of the wrong
+ * kind, and phones that close or disappear on the way. Each gets an answer or is
+ * let go; the car is read all along; and the good settings come back at the end.
+ * (Not the routes that restart the master: portal_restarts.)
+ */
+static void scFuzzPortal() {
+    const std::string good = readFixture("car_config_2026-12-23.json");
+    check(!good.empty(), "the car's settings of 2026-12-23");
+    simfs::files["/config.json"] = good;
+    wireAs(good);
+    sim::others.enabled = true;
+    ecu.ssmMaxAddrs = 1; ecu.ssmSizeNrc = 0x12;
+    ecu.ecmStored = {0x0304, 0x0420};
+    sim::speedOverride = [](double t) { return std::fmod(t, 60) < 40 ? 0.0 : 40.0; };
+    WiFi.stations = 1;
+    boot();
+    runUntil(10);
+    static const char *ARG[] = {"i", "m", "f", "tx", "rx", "hex", "id", "val", "ms", "e", "all", "slot", "history", "", "plain"};
+    static const char *VAL[] = {"0", "1", "2", "7", "-1", "255", "256", "65535", "65536", "99999999999999", "0x750", "0x758", "0x7DF", "0x18DA30F1",
+        "00001.tlg", "../config.json", "/config.json", "%2e%2e%2f", "%", "%0", "%00", "+", "21 30", "2130", "10 02", "30 07 01", "xyz",
+        "269,4102", ",,,,,,,,,,,,", "1e9", "nan", "&&", "=", "%ff%fe"};
+    int answered = 0, codes[600] = {}, wrong = 0;
+    double longest = 0;
+    std::string worst, bad;
+    for (int i = 0; i < 1500; i++) {
+        const HttpRoute *r;
+        do r = &httpRoutes[rnd((uint32_t)httpRoutes.size())];
+        while (r->uri == "/api/reboot" || r->uri == "/api/defaults" || r->uri == "/api/bus_defaults" ||
+               (r->uri == "/api/rawrec/arm" && rnd(20)));
+        std::string uri = r->uri;
+        for (uint32_t n = rnd(4), k = 0; k < n; k++) {
+            uri += (k ? "&" : "?") + std::string(ARG[rnd(sizeof ARG / sizeof ARG[0])]);
+            if (rnd(12)) uri += std::string("=") + (rnd(30) ? VAL[rnd(sizeof VAL / sizeof VAL[0])] : std::string(rnd(900), 'A').c_str());
+        }
+        const char *method = rnd(25) ? r->post ? "POST" : "GET" : rnd(2) ? "PUT" : "HEAD";
+        std::string type, body;
+        if (r->post) switch (rnd(8)) {
+            case 0: type = "application/x-www-form-urlencoded"; body = "i=1&m=4102&tx=0x750&rx=0x758"; break;
+            case 1: type = "application/json"; body = damaged(good); break;
+            case 2: type = "application/octet-stream"; body = rndBytes(rnd(6000)); break;
+            case 3: type = formType(); body = formFile(rndBytes(rnd(6000)), "fw", "firmware.bin"); break;
+            case 4: type = formType(); body = rndBytes(rnd(3000)); break;
+            case 5: type = formType(); body = formFile(damaged(good)); break;
+            default: break;
+        }
+        if (body.empty()) type.clear();
+        std::string head = headOf(method, uri, type, body.size());
+        if (rnd(60) == 0) { head = rndBytes(rnd(700)); body.clear(); }             // not a request at all
+        else if (rnd(60) == 0) head[rnd((uint32_t)head.size())] = (char)rnd(256);
+        auto c = phoneAsks(head, body, rnd(4) ? 0.5 : 20);
+        const uint32_t w = rnd(12);
+        const uint64_t at = simrtos::nowUs() + rnd(200000);
+        if (w == 0) c->goneUs = at;
+        else if (w == 1) c->closeUs = at;
+        else if (w == 2) c->goneAfterOut = rnd(20000);
+        else if (w == 3) c->outBytesPerS = 20000 + rnd(400000);
+        const double s = untilClosed(c, 120);
+        if (w != 3 && s > longest) { longest = s; worst = std::string(method) + " " + uri.substr(0, 60); }
+        const Answer a = readAnswer(*c);
+        if (a.code) { answered++; if (a.code < 600) codes[a.code]++; }
+        else if (w > 2 && s < 0.05 && head.size() > 60 && !type.empty()) {}        // a body that does not read: let go
+        const bool json = a.code && a.head.count("content-type") && a.head.at("content-type") == "application/json";
+        JsonDocument d;
+        if (w > 2 && json && a.code != 304 && (!a.whole || deserializeJson(d, a.body))) {
+            wrong++;
+            bad = std::string(method) + " " + uri.substr(0, 60) + fmt(" -> %d, %zu bytes", a.code, a.body.size());
+        }
+        if (rnd(40) == 0) Cfg.save();
+        stepFor(rnd(10) ? 0.01 : 0.7);
+    }
+    std::string by;
+    for (int k = 0; k < 600; k++) if (codes[k]) by += fmt(" %d:%d", k, codes[k]);
+    check(answered > 900, "most of them answered", fmt("%d of 1500 -%s", answered, by.c_str()));
+    check(wrong == 0, "every answer in JSON is whole JSON", fmt("%d not%s%s", wrong, wrong ? ": " : "", bad.c_str()));
+    check(longest < 16, "none held the portal for long", fmt("%.1f s: %s", longest, worst.c_str()));
+    // Four waits of 0.8 s for a form that is none: the most it can come to.
+    check(httpWdtBites == 0 && httpSpinMaxUs < 3500000, "core 0's watchdog was never near", fmt("%.1f s at most", httpSpinMaxUs / 1e6));
+    rawRecStop();
+    for (int k = 0; k < 100 && (rawRecOwnsPartition() || Cfg.saveWaitsMs()); k++) { ask("POST", "/api/rawrec/release"); stepFor(0.5); }
+    Answer a = uploadFile("/api/config", good);
+    check(a.code == 200 && Cfg.signals.size() == 83, "the good settings uploaded at the end", a.body);
+    const double from = tNow() + 15;
+    sim::speedOverride = nullptr;
+    runUntil(from + 20);
+    stillWell(from, false);
+    std::string info;
+    check(portalAnswers(info), "and the portal answers", info);
+}
+
+/** The buttons that restart the master: the phone has its answer before it goes,
+ *  and what each promises is in the settings the next boot reads. */
+static void scPortalRestarts() {
+    const std::string good = readFixture("car_config_2026-12-23.json");
+    simfs::files["/config.json"] = good;
+    wireAs(good);
+    sim::restartReturns = true;
+    WiFi.stations = 1;
+    boot();
+    runUntil(15);
+    int n = 0;
+    auto restarted = [&](const Answer &a, const char *what) {
+        n++;
+        check(a.code == 200 && a.whole && sim::restarts == n, what, fmt("%d %s, %d restarts", a.code, a.body.c_str(), sim::restarts));
+    };
+    restarted(ask("POST", "/api/reboot"), "Reboot");
+    JsonDocument was, now;
+    deserializeJson(was, simfs::files["/config.json"]);
+    restarted(ask("POST", "/api/bus_defaults"), "Safe bus settings");
+    deserializeJson(now, simfs::files["/config.json"]);
+    check(now["signals"].size() == was["signals"].size() && now["tx_passive"] == true && now["can_tx"] == was["can_tx"],
+          "...the bus alone: signals and wiring kept", fmt("%zu signals, TX on GPIO %d", now["signals"].size(), now["can_tx"] | -1));
+    // A firmware of the wrong kind, and one that is right - as the page sends it,
+    // and as a bare body (curl), which used to be a null reference: a restart.
+    sim::speedOverride = [](double) { return 0.0; };
+    stepFor(5);
+    Answer a = uploadFile("/api/update", std::string(250000, 'x'), "fw", "firmware.bin");
+    check(a.code == 409 && !sim::otaSwitched && sim::restarts == n, "a file that is no firmware: refused", a.body);
+    a = ask("POST", "/api/update", "application/octet-stream", std::string(20000, 'x'));
+    check(a.code == 409 && !sim::otaSwitched && sim::restarts == n, "...as a bare body too", a.body);
+    a = ask("POST", "/api/update");
+    check(a.code == 409 && sim::restarts == n, "nothing in it: refused", a.body);
+    FwStatus fs;
+    fwStatus(fs);
+    const std::string image = "\xE9" + std::string(200000, '\x55') + fs.mark + std::string(50000, '\x55');
+    for (bool form : {true, false}) {
+        sim::otaSwitched = false;
+        a = form ? uploadFile("/api/update", image, "fw", "firmware.bin")
+                 : ask("POST", "/api/update", "application/octet-stream", image);
+        restarted(a, form ? "a firmware" : "a firmware as a bare body");
+        check(sim::otaSwitched && sim::otaImage.size() == image.size(), "...written whole, and the next boot is into it",
+              fmt("%zu bytes in %.1f s", sim::otaImage.size(), a.s));
+    }
+    restarted(ask("POST", "/api/defaults"), "Factory reset");
+    now.clear();
+    deserializeJson(now, simfs::files["/config.json"]);
+    check(now["signals"].size() == 0, "...the signals gone with it, as it says", fmt("%zu", now["signals"].size()));
+    check(sim::bugUninstallWhileWaiting == 0 && simBugs() == 0, "no misuse of RTOS/driver detected by the simulator", fmt("%d", simBugs()));
+    sim::speedOverride = nullptr;
+}
+
+/**
+ * A day with the car, half an hour of it on the clock. The key off and on again
+ * at random moments - for a crank's dip or for minutes - the engine computer or
+ * the gearbox's away, bus errors, a bus-off, a phone on the portal, an upload
+ * cut off, a recording, an app, codes and scans. Every time the car has then
+ * been on and left alone for a while, all must be as on the first drive; and
+ * nothing is ever sent into a car that is off.
+ */
+static void scFuzzDay() {
+    storedConfig(R"({"start_delay_s":3,"dtc_poll_s":20,"elm_on":true})");
+    ecu.ecmStored = {0x0420};
+    ecu.obdMultiPid = rnd(2);
+    ecu.ssmMaxAddrs = rnd(2) ? 1 : 0;
+    ecu.ssmBlock = rnd(2) ? EcuConfig::BLOCK_YES : EcuConfig::BLOCK_NONE;
+    sim::others.enabled = true;
+    static double s_speed = 0;
+    sim::speedOverride = [](double) { return s_speed; };
+    WiFi.stations = 1;
+    boot();
+    runUntil(45);
+    const double usual = txCount(isObdReq, 35, 45) / 10.0;
+    std::string story, info;
+    int bad = 0, days = 0, offs = 0;
+    uint64_t intoOff = 0;
+    auto note = [&](const std::string &t) { story += " " + t; };
+    auto fail = [&](const std::string &t) {
+        if (bad++ < 6) std::printf("      at %.0f s: %s | after%s\n", tNow(), t.c_str(), story.size() > 700 ? story.substr(story.size() - 700).c_str() : story.c_str());
+    };
+    check(usual > 15 && freshNear(METRIC_ID_RPM, sim::truth().rpm, 250, info), "the first drive", fmt("%.0f requests a second, %s", usual, info.c_str()));
+    while (tNow() < 1800) {
+        for (uint32_t n = 1 + rnd(4); n > 0; n--) {
+            const double wait = 0.1 + rnd(1000) / 1000.0 * (rnd(3) ? 3 : 20);
+            const uint32_t w = rnd(14);
+            char why[160];
+            switch (w) {
+                case 0: case 1: case 2: {                          // the key
+                    const double off = rnd(3) == 0 ? 0.05 + rnd(600) / 1000.0 : rnd(3) ? 1 + rnd(40) : 60 + rnd(180);
+                    note(fmt("off %.2f s,", off));
+                    offs++;
+                    carOff();
+                    const double t = tNow();
+                    stepFor(off);
+                    if (off > 0.4) intoOff += txCount(anyFrame, t + 0.35, tNow());
+                    carOn();
+                    break;
+                }
+                case 3: note("engine computer away,"); ecu.obdEnabled = ecu.ssmEnabled = false; stepFor(wait); ecu.obdEnabled = ecu.ssmEnabled = true; break;
+                case 4: note("no SSM2,"); ecu.ssmEnabled = false; stepFor(wait * 3); ecu.ssmEnabled = true; break;
+                case 5: note("gearbox away,"); ecu.tcmEnabled = false; stepFor(wait); ecu.tcmEnabled = true; break;
+                case 6: note("errors,"); faults.errorPerOwnFrame = 0.02 + rnd(40) / 100.0; stepFor(wait); faults.errorPerOwnFrame = 0; break;
+                case 7: note("bus-off,"); faults.busOffNow = true; break;
+                case 8: note("answers lost,"); ecu.dropReplyEveryN = 2 + rnd(4); ecu.ssmLoseEveryN = 2 + rnd(4); stepFor(wait); ecu.dropReplyEveryN = ecu.ssmLoseEveryN = 0; break;
+                case 9: s_speed = rnd(3) ? 0 : 10 + rnd(100); note(fmt("%.0f km/h,", s_speed)); break;
+                case 10: {
+                    static const char *U[] = {"/api/live", "/api/config", "/api/codes", "/api/bus?e=1", "/api/computers", "/api/logs", "/api/rawrec", "/"};
+                    note("the page,");
+                    for (int k = 0; k < 6; k++) {
+                        auto c = phoneAsks(headOf("GET", U[rnd(8)]));
+                        if (rnd(6) == 0) c->goneAfterOut = rnd(9000);
+                        untilClosed(c);
+                    }
+                    break;
+                }
+                case 11: {
+                    note("a recording,");
+                    ask("POST", "/api/rawrec/arm?history=" + std::to_string(rnd(2)));
+                    stepFor(wait);
+                    ask("POST", "/api/rawrec/stop");
+                    stepFor(1);
+                    ask("POST", "/api/rawrec/release");
+                    break;
+                }
+                case 12: note("scans,"); for (int k = 0; k < 3; k++) rndAction(); break;
+                default:
+                    note("codes and an app,");
+                    codesRequestRead(rnd(2));
+                    elmSimConnect(true);
+                    for (const char *q : {"ATZ\r", "0100\r", "010C\r", "0902\r"}) { elmFeedBytes(q, std::strlen(q)); stepFor(0.2); }
+                    if (rnd(2)) codesRequestClearModule(-1, why, sizeof why);
+                    elmSimConnect(false);
+                    break;
+            }
+            stepFor(rnd(2) ? 0.1 : wait);
+        }
+        // Left alone: as on the first drive again. (A guard that has latched
+        // listen-only waits for Resume on the portal, as it says there.)
+        MasterStats st;
+        masterGetStats(st);
+        if (st.guardSilent || st.rxGuardSilent || st.busOffStorm) { note("Resume,"); ask("POST", "/api/guard/reset"); }
+        s_speed = rnd(2) ? 0 : 20 + rnd(80);
+        stepFor(60);
+        days++;
+        const double from = tNow() - 10;
+        const double rate = txCount(isObdReq, from, tNow()) / 10.0;
+        if (rate < usual * 0.5) fail(fmt("%.1f requests a second, not %.0f", rate, usual));
+        if (!freshNear(METRIC_ID_RPM, sim::truth().rpm, 250, info)) fail("engine speed " + info);
+        if (!freshNear(METRIC_ID_COOLANT_TEMP, sim::truth().coolant, 4, info)) fail("coolant " + info);
+        Ssm2Status ss;
+        ssm2GetStatus(ss);
+        if (!ss.active) fail(fmt("SSM2 silent: %s", ss.lastErr));
+        const Answer a = ask("GET", "/api/live");
+        if (a.code != 200 || !a.whole || a.s > 0.5) fail(fmt("the portal: %d after %.1f s", a.code, a.s));
+        if (bad > 6) break;
+        story.clear();
+    }
+    check(bad == 0, "left alone, everything comes back every time", fmt("%d times, the key off %d times, %d wrong", days, offs, bad));
+    check(intoOff == 0, "nothing sent into a car that is off", fmt("%llu frames", (unsigned long long)intoOff));
+    int bugs = 0;
+    std::string bug;
+    for (const auto &l : sim::logLines) if (l.find("SIM-BUG") != std::string::npos) { bugs++; bug = l; }
+    check(bugs == 0, "no misuse of RTOS/driver detected by the simulator", fmt("%d %s", bugs, bug.c_str()));
+    check(sim::espBadPackets == 0 && sim::espSeqGaps == 0, "every ESP-NOW packet valid for the displays");
+    sim::speedOverride = nullptr;
+}
+
+/**
+ * The portal for a real browser (portal_live.py; not a test, so not in the
+ * list): requests come on stdin as the browser sent them, the master's answers
+ * go to stdout as it gave them - each behind its length - and the simulated car
+ * drives on in step with the clock on the wall.
+ */
+static void scPortalServe() {
+    const std::string cfg = [] {
+        const char *path = std::getenv("PORTAL_CFG");
+        if (!path) return readFixture("car_config_2026-12-23.json");
+        std::string t;
+        if (FILE *f = std::fopen(path, "rb")) {
+            char b[4096];
+            for (size_t n; (n = std::fread(b, 1, sizeof b, f)) > 0;) t.append(b, n);
+            std::fclose(f);
+        }
+        return t;
+    }();
+    if (!cfg.empty()) { simfs::files["/config.json"] = cfg; wireAs(cfg); }
+    sim::others.enabled = true;
+    ecu.ssmMaxAddrs = 1; ecu.ssmSizeNrc = 0x12;
+    ecu.ssmBlock = EcuConfig::BLOCK_YES;
+    WiFi.stations = 1;
+    boot();
+    static std::mutex m;
+    static std::deque<std::string> asked;
+    static bool over = false;
+    std::thread([] {
+        char line[32];
+        while (std::fgets(line, sizeof line, stdin)) {
+            std::string r((size_t)std::atoll(line), '\0');
+            if (!r.empty() && std::fread(&r[0], 1, r.size(), stdin) != r.size()) break;
+            std::lock_guard<std::mutex> l(m);
+            asked.push_back(std::move(r));
+        }
+        std::lock_guard<std::mutex> l(m);
+        over = true;
+    }).detach();
+    runUntil(12);                                  // the car is on already
+    const auto wall0 = std::chrono::steady_clock::now();
+    const double sim0 = tNow();
+    for (;;) {
+        std::string r;
+        {
+            std::lock_guard<std::mutex> l(m);
+            if (over) return;
+            if (!asked.empty()) { r = std::move(asked.front()); asked.pop_front(); }
+        }
+        if (!r.empty()) {
+            const size_t end = r.find("\r\n\r\n");
+            const size_t n = end == std::string::npos ? r.size() : end + 4;
+            auto c = phoneAsks(r.substr(0, n), r.substr(n));
+            untilClosed(c, 120);
+            std::printf("%zu\n", c->out.size());
+            std::fwrite(c->out.data(), 1, c->out.size(), stdout);
+            std::fflush(stdout);
+            continue;
+        }
+        const double due = sim0 + std::chrono::duration<double>(std::chrono::steady_clock::now() - wall0).count();
+        if (tNow() < due) runUntil(std::min(due, tNow() + 0.25));
+        else { std::this_thread::sleep_for(std::chrono::milliseconds(3)); loop(); }
+    }
+}
+
 static const Scenario SCENARIOS[] = {
     {"auto", scAuto, 0}, {"silent", scSilent, 0}, {"mode_switch", scModeSwitch, 0},
     {"guard", scGuard, 0}, {"guard_off", scGuardOff, 0}, {"idle_errors", scIdleErrors, 0},
@@ -9819,7 +11083,8 @@ static const Scenario SCENARIOS[] = {
     {"chip_rules", scChipRules, 0}, {"gateway_settle_wait", scGatewaySettleWait, 0},
     {"obd_drops", scObdDrops, 0}, {"config_migration", scConfigMigration, 0},
     {"config_faults", scConfigFaults, 0}, {"config_tmp_only", scConfigTmpOnly, 0},
-    {"config_mount_glitch", scConfigMountGlitch, 0}, {"config_save_out_of_memory", scConfigSaveOutOfMemory, 0},
+    {"config_mount_glitch", scConfigMountGlitch, 0}, {"config_unreadable", scConfigUnreadable, 0},
+    {"autosave_standstill", scAutosaveStandstill, 0}, {"config_save_out_of_memory", scConfigSaveOutOfMemory, 0},
     {"config_upload_file", scConfigUploadFile, 0},
     {"config_doc_snapshot", scConfigDocSnapshot, 0},
     {"learner_sizes_last", scLearnerSizesLast, 0}, {"config_first_mount", scConfigFirstMount, 0},
@@ -9929,6 +11194,10 @@ static const Scenario SCENARIOS[] = {
     {"blackbox_tidy_at_boot", scBlackBoxTidyAtBoot, 0}, {"restart_answers_first", scRestartAnswersFirst, 0},
     {"ssm_nrc12_batch1", scSsmNrc12Batch1, 0}, {"ssm_alert_pace", scSsmAlertPace, 0}, {"ssm_alert_upload", scSsmAlertUpload, 0},
     {"ssm_switch_room", scSsmSwitchRoom, 0},
+    {"ssm_block_reads", scSsmBlockReads, 0}, {"ssm_block_refused", scSsmBlockRefused, 0},
+    {"ssm_silent_address", scSsmSilentAddress, 0}, {"ssm_silent_alone", scSsmSilentAlone, 0},
+    {"ssm_silent_block", scSsmSilentBlock, 0}, {"ssm_block_silent", scSsmBlockSilent, 0}, {"ssm_block_wrong", scSsmBlockWrong, 0},
+    {"ssm_block_hole", scSsmBlockHole, 0}, {"ssm_block_moving", scSsmBlockMoving, 0},
     {"ssm_lost_answers", scSsmLostAnswers, 0}, {"ssm_slow_answer", scSsmSlowAnswer, 0},
     {"ssm_slow_answer_alone", scSsmSlowAnswerAlone, 0},
     {"comp_scan_dedup", scCompScanDedup, 0},
@@ -9951,6 +11220,7 @@ static const Scenario SCENARIOS[] = {
     {"elm_hc05_state", scElmHc05State, 0},
     {"obd_multi_pid_pack", scObdMultiPidPack, 0},
     {"obd_multi_pid_fallback", scObdMultiPidFallback, 0},
+    {"obd_multi_first_lost", scObdMultiFirstLost, 0}, {"obd_multi_few", scObdMultiFew, 0},
     {"broadcast_instant_state", scBroadcastInstantState, 0},
     {"census_hash_edges", scCensusHashEdges, 0},
     {"config22_regression", scConfig22Regression, 0},
@@ -9962,6 +11232,12 @@ static const Scenario SCENARIOS[] = {
     {"road_attitude", scRoadAttitude, 0}, {"signal_na", scSignalNa, 0},
     {"learn_flag_off", scLearnFlagOff, 0}, {"ssm_switch_removed", scSsmSwitchRemoved, 0},
     {"derived_power_slip", scDerivedPowerSlip, 0},
+    {"fuzz_bus", scFuzzBus, 0}, {"fuzz_settings", scFuzzSettings, 0}, {"fuzz_stored", scFuzzStored, 0},
+    {"fuzz_elm", scFuzzElm, 0}, {"elm_fair_share", scElmFairShare, 0},
+    {"ssm_short_init", scSsmShortInit, 0},
+    {"portal_answers", scPortalAnswers, 0}, {"portal_phone_gone", scPortalPhoneGone, 0},
+    {"portal_restarts", scPortalRestarts, 0}, {"fuzz_portal", scFuzzPortal, 0}, {"fuzz_day", scFuzzDay, 0},
+    {"_portal_serve", scPortalServe, 0},           // (_: run by portal_live.py, not by run.py)
 };
 
 static const Scenario *s_sc = nullptr;
@@ -9982,7 +11258,7 @@ static void mainTask() {
 int main(int argc, char **argv) {
     if (argc < 2) {
         std::printf("usage: sim <scenario> [-v]\n");
-        for (const auto &s : SCENARIOS) std::printf("  %s\n", s.name);
+        for (const auto &s : SCENARIOS) if (s.name[0] != '_') std::printf("  %s\n", s.name);
         return 2;
     }
     for (const auto &s : SCENARIOS) if (!std::strcmp(s.name, argv[1])) s_sc = &s;

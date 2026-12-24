@@ -67,6 +67,7 @@ struct Ssm2Status {
     uint32_t nrcs;           /**< Negative responses from the ECU.          */
     uint8_t  lastNrc;        /**< Code of the last negative response.       */
     uint8_t  batch;          /**< Addresses per request right now.          */
+    uint8_t  block;          /**< Most bytes a block read (0xA0), 0: none.  */
     uint16_t supported;      /**< Seeded parameters the ECU supports.       */
     uint16_t total;          /**< Seeded parameters with a support bit.     */
     float    exchPerSec;     /**< Exchange rate over the last second.       */

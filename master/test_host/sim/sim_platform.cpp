@@ -23,7 +23,6 @@
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "MasterPacket.h"
-#include "WebPortal.h"
 #include "WiFi.h"
 #include "driver/gpio.h"
 #include "esp_now.h"
@@ -787,13 +786,6 @@ void esp_deep_sleep_start() {
     simLog('I', "SIM: deep sleep entered");
     for (;;) simrtos::block(nullptr, simrtos::FOREVER / 2);   // the chip stops here
 }
-
-/* The portal is not part of the host build; the tests act on the same
- * functions its handlers call. */
-WebPortal Portal;
-void WebPortal::begin() { _running = true; }
-void WebPortal::loop() {}
-void WebPortal::setupRoutes() {}
 
 /* ═══════════════════════ raw partition access ═══════════════════════════ */
 

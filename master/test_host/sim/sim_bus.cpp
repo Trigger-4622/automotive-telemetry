@@ -326,7 +326,19 @@ void flashStall(uint64_t us) {
     flashStalls++;
 }
 }
-static void deliver(const twai_message_t &m) {
+static void deliver(const twai_message_t &sent) {
+    twai_message_t m = sent;
+    if (s_isReply && faults.answerGarble > 0 && urand() < faults.answerGarble) {
+        switch (rng() % 7) {
+            case 0: m.data[rng() % 8] ^= (uint8_t)(1u << (rng() % 8)); break;
+            case 1: for (uint8_t &b : m.data) b = (uint8_t)rng(); break;
+            case 2: m.data_length_code = (uint8_t)(rng() % 16); break;
+            case 3: m.data[0] = (uint8_t)rng(); break;
+            case 4: m.data[1] = (uint8_t)rng(); break;
+            case 5: m.data[2] = (uint8_t)rng(); m.data[3] = (uint8_t)rng(); break;
+            default: m.rtr = 1; break;
+        }
+    }
     if (ecu.gateway && !s_isReply) return;              // behind the gateway: never on the port
     if (!C.installed || C.state != TWAI_STATE_RUNNING || C.inReset) return;
     if ((int)C.rateKbps != sim::busKbps) {             // the wrong bitrate: errors, no frames
@@ -1047,7 +1059,19 @@ static void nodeSend(IsoNode &n, const std::vector<uint8_t> &msg, uint64_t at) {
     n.tx.msg = msg; n.tx.off = 6; n.tx.sn = 1; n.tx.waitingFc = true;   // CFs follow our flow control
 }
 
-uint32_t sim::ssmLost = 0, sim::ssmSlowed = 0;
+uint32_t sim::ssmLost = 0, sim::ssmSlowed = 0, sim::ssmBlocks = 0;
+/** @return false when the answer to this read never comes (ecu.ssmLoseEveryN);
+ *          else @p at put off if it is a slow one (ecu.ssmSlow). */
+static bool ssmReadGoes(uint32_t addr, uint32_t n, uint64_t &at) {
+    static int lose = 0;
+    if (ecu.ssmIgnore && addr <= ecu.ssmIgnore && ecu.ssmIgnore < addr + n) return false;
+    if (ecu.ssmLoseEveryN && ++lose % ecu.ssmLoseEveryN == 0) { sim::ssmLost++; return false; }
+    if (const uint32_t us = ecu.ssmSlow ? ecu.ssmSlow(addr) : 0) {
+        sim::ssmSlowed++;
+        at = s_ecmBusyUntil = std::max(simrtos::nowUs(), s_ecmBusyUntil) + us;
+    }
+    return true;
+}
 static void ssmHandle(const std::vector<uint8_t> &req) {
     ssmRequests++;
     uint64_t at = std::max(simrtos::nowUs(), s_ecmBusyUntil) + (ecu.ssmLatencyUs ? ecu.ssmLatencyUs : ecu.replyLatencyUs);
@@ -1068,6 +1092,7 @@ static void ssmHandle(const std::vector<uint8_t> &req) {
         } else {
             for (int i = 0; i < 96; i++) r.push_back(0xFF);   // every parameter supported
         }
+        if (ecu.ssmShortInit) r.resize(9 + ecu.ssmShortInit);
         nodeSend(s_ecmNode, r, at);
         return;
     }
@@ -1087,14 +1112,27 @@ static void ssmHandle(const std::vector<uint8_t> &req) {
             nodeSend(s_ecmNode, {0x7F, 0xA8, nrc}, at);
             return;
         }
-        static int lose = 0;
-        if (ecu.ssmLoseEveryN && ++lose % ecu.ssmLoseEveryN == 0) { sim::ssmLost++; return; }
-        if (const uint32_t us = ecu.ssmSlow ? ecu.ssmSlow((uint32_t)req[2] << 16 | req[3] << 8 | req[4]) : 0) {
-            sim::ssmSlowed++;
-            at = s_ecmBusyUntil = std::max(simrtos::nowUs(), s_ecmBusyUntil) + us;
-        }
-        nodeSend(s_ecmNode, r, at);
+        if (ssmReadGoes((uint32_t)req[2] << 16 | req[3] << 8 | req[4], 1, at)) nodeSend(s_ecmNode, r, at);
         return;
+    }
+    if (req[0] == 0xA0) {
+        sim::ssmBlocks++;
+        if (ecu.ssmBlock == EcuConfig::BLOCK_SILENT) return;
+        if (ecu.ssmBlock != EcuConfig::BLOCK_NONE && req.size() == 6) {
+            const uint32_t a = (uint32_t)req[2] << 16 | req[3] << 8 | req[4];
+            const int n = req[5] + 1;
+            if (ecu.ssmBlockHole && a <= ecu.ssmBlockHole && ecu.ssmBlockHole < a + n) {
+                nodeSend(s_ecmNode, {0x7F, 0xA0, 0x31}, at);
+                return;
+            }
+            std::vector<uint8_t> r = {0xE0};
+            for (int i = 0; i < n; i++) {
+                sim::ssmAddrReads[a + i]++;
+                r.push_back(ecu.ssmBlock == EcuConfig::BLOCK_WRONG ? (uint8_t)(0x0C + 29 * i) : ssmByte(a + i));
+            }
+            if (ssmReadGoes(a, (uint32_t)n, at)) nodeSend(s_ecmNode, r, at);
+            return;
+        }
     }
     nodeSend(s_ecmNode, {0x7F, req[0], 0x11}, at);       // service not supported
 }
@@ -1132,8 +1170,9 @@ static void obdIsoHandle(IsoNode &n, const std::vector<uint8_t> &req, bool funct
         if (!ecu.obdMultiPid) { refuse(0x12); return; }
         static int dropMulti = 0;
         if (ecu.dropReplyEveryN && ++dropMulti % ecu.dropReplyEveryN == 0) return;
+        if (ecu.obdMultiLose > 0) { ecu.obdMultiLose--; return; }
         std::vector<uint8_t> r = {0x41};
-        for (size_t i = 1; i < req.size(); i++) {
+        for (size_t i = 1; i < req.size() && (int)i <= ecu.obdMultiMax; i++) {
             const uint8_t pid = req[i];
             uint8_t d[4];
             if ((pid & 0x1F) == 0 && pid <= 0xC0) {
@@ -1457,7 +1496,7 @@ static void nodeHandle(IsoNode &n, const std::vector<uint8_t> &req, bool functio
         return;
     }
     const bool tcm = &n == &s_tcmNode;
-    if (!tcm && (req[0] == 0xAA || req[0] == 0xA8)) {
+    if (!tcm && (req[0] == 0xAA || req[0] == 0xA8 || req[0] == 0xA0)) {
         if (!functional && ecu.ssmEnabled) ssmHandle(req);
         else if (!functional && ecu.ssmRefuse)
             nodeSend(n, {0x7F, req[0], 0x11}, simrtos::nowUs() + ecu.replyLatencyUs);
@@ -1478,7 +1517,8 @@ static void nodeFrame(IsoNode &n, const twai_message_t &m, bool functional) {
         if (!n.tx.waitingFc) { simLog('E', "SIM-BUG: flow control to the %s with no reply in progress", n.name); return; }
         if ((m.data[0] & 0x0F) == 2) { n.tx.waitingFc = false; return; }   // overflow: abort
         n.tx.waitingFc = false;
-        uint64_t t = now + 500;
+        const bool ecm = &n == &s_ecmNode;
+        uint64_t t = now + (ecm ? ecu.cfFirstUs : 500);
         static int replies = 0;
         size_t end = n.tx.msg.size();
         // Cut: after its first consecutive frame - or, for a reply that would
@@ -1493,7 +1533,7 @@ static void nodeFrame(IsoNode &n, const twai_message_t &m, bool functional) {
             std::memcpy(&cf.data[1], &n.tx.msg[n.tx.off], k);
             n.tx.off += k;
             schedule(t, cf);
-            t += 600;
+            t += ecm ? ecu.cfGapUs : 600;
         }
         return;
     }

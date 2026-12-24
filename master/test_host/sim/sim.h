@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -20,6 +21,8 @@ struct EcuConfig {
     bool     obdEnabled      = true;   ///< Engine ECU answers Service 01.
     bool     obdPhysical     = true;   ///< ...on 0x7E0 (else only 0x7DF).
     bool     obdMultiPid     = false;  ///< Engine ECU answers packed multi-PID Mode 01 on 0x7E0 (else NRC 0x12).
+    int      obdMultiMax     = 6;      ///< ...the first so many PIDs of a request.
+    int      obdMultiLose    = 0;      ///< Its first so many packed answers never come.
     bool     obdNrcUnsupported = true; ///< Physical request for an unsupported PID: NRC 0x31.
     bool     tcmEnabled      = true;   ///< Transmission ECU answers functional requests.
     bool     ssmEnabled      = true;   ///< Engine ECU speaks SSM2.
@@ -39,6 +42,15 @@ struct EcuConfig {
     int      dropReplyEveryN = 0;      ///< Drop every Nth OBD reply (0 = never).
     int      ssmCutEveryN    = 0;      ///< Stop every Nth multi-frame SSM reply half-way.
     int      ssmLoseEveryN   = 0;      ///< Every Nth answer to an SSM2 read never comes (a bus error).
+    int      ssmShortInit    = 0;      ///< The init answer with so many capability bytes only (0: all).
+    uint32_t ssmIgnore       = 0;      ///< A read with this address in it is passed over in silence (0: none).
+    /** SSM2's block read (A0 00 <address> <n - 1>): not there (7F A0 11), there,
+     *  not answered at all, or answered with other bytes than were asked for. */
+    enum : uint8_t { BLOCK_NONE, BLOCK_YES, BLOCK_SILENT, BLOCK_WRONG } ssmBlock = BLOCK_NONE;
+    uint32_t ssmBlockHole    = 0;      ///< A block with this address in it is refused, 7F A0 31 (0: none).
+    /** A long answer's frames after our flow control: the first, and between
+     *  them [us]. The car's engine computer: 10 to 20 ms, and 10. */
+    uint32_t cfFirstUs = 500, cfGapUs = 600;
     /** An answer to an SSM2 read that takes this long [us] instead (0: as ever),
      *  by the first address read - and the ECU, which answers one question at a
      *  time, keeps the ones after it waiting as long. */
@@ -216,6 +228,10 @@ struct BusFaults {
      * misreads this fraction of the frames on the bus (whoever sent them).
      */
     double   radioCorruptRate = 0;
+    /** This fraction of the computers' answers arrives as something else: a bit
+     *  or all of it changed, another length, another transport byte, a remote
+     *  frame - what no bus does, and a master must live through (`fuzz_bus`). */
+    double   answerGarble = 0;
     /** The next this many twai_driver_install() calls fail (ESP_ERR_NO_MEM). */
     int      installFailures = 0;
     /**
@@ -475,6 +491,7 @@ struct OthersSim {
 };
 extern OthersSim others;
 extern uint32_t ssmLost, ssmSlowed; ///< Answers ecu.ssmLoseEveryN and ecu.ssmSlow took.
+extern uint32_t ssmBlocks;          ///< Block reads asked for (A0).
 /**
  * A flash erase (simfs::timed): the CAN interrupt cannot run until @p us from
  * now. The controller's own FIFO takes five frames; what comes after them is
@@ -568,6 +585,38 @@ extern Vdc vdc;
  */
 struct OtherCar { bool enabled = false; int rpmBits = 13; };
 extern OtherCar otherCar;
+
+/**
+ * A phone's connection to the portal (sim_http.cpp). What it sends arrives in
+ * TCP segments, each at its time; what it was sent is in @ref out. The ways it
+ * goes wrong are the ones that matter in a car: it closes, or it is out of
+ * range from one moment to the next - then nothing arrives, nothing is
+ * acknowledged, and to the master it looks connected until TCP gives up.
+ */
+struct HttpConn {
+    struct Seg { uint64_t atUs; std::string bytes; };
+    std::vector<Seg> segs;
+    std::string out;                      ///< What the phone has received.
+    uint64_t goneUs       = UINT64_MAX;   ///< Out of range from then on...
+    size_t   goneAfterOut = SIZE_MAX;     ///< ...or once it has received so much.
+    uint64_t closeUs      = UINT64_MAX;   ///< The phone closes the connection.
+    double   outBytesPerS = 0;            ///< How fast it takes an answer (0 = at once).
+    // The master's end:
+    bool     accepted = false, closed = false;
+    uint64_t closedUs = 0;
+    int      keepIdleS = 7200, keepIntvlS = 75, keepCnt = 9;   ///< lwIP's defaults.
+    size_t   seg = 0, pos = 0;            ///< Read up to here.
+    size_t   sendBuf = 0;                 ///< Handed over, not acknowledged.
+    uint64_t drainUs = 0;
+    int      fd = 0;
+};
+/** Put a connection in the portal's queue. */
+void httpOpen(std::shared_ptr<HttpConn> c);
+/** What keeps core 0's idle task from running: a read that spins for the next
+ *  byte (Stream::timedRead) and never blocks. The longest run of it [us]; 5 s
+ *  and the task watchdog restarts the master (counted in httpWdtBites). */
+extern uint64_t httpSpinMaxUs;
+extern int httpWdtBites;
 
 /** The left turn lamp as the car sends it now (for counting its flashes). */
 bool turnLampLit();
