@@ -26,6 +26,7 @@
 
 #include "HardwareConfig.h"
 #include "ButtonManager.h"
+#include "CarBook.h"
 #include "ConfigManager.h"
 #include "DisplayManager.h"
 #include "NetworkManager.h"
@@ -49,6 +50,7 @@ static void onSwipeDown()  { UI.resetPeaksWithToast(); }
  *
  * While an alert is up a tap acknowledges it; otherwise it routes the mapped
  * touch coordinates to UIBuilder (tapping a tile cycles LIVE/MAX/MIN, tapping
+ * the engine map turns to its next layer, tapping
  * the page-dot strip jumps to a page, tapping Diagnostics cycles themes, or
  * tapping elsewhere toggles peak readouts).
  */
@@ -85,6 +87,7 @@ static void onHold() {
     if (!Config.inConfigMode()) {
         // Radio handover: firehose listener out, Gauge Studio AP in.
         Net.stop();
+        Book.flush();           // the next hold restarts the display
         Config.enterConfigMode();
         UI.showConfigScreen(Config.apSsid(), Config.apIP().c_str());
     } else {

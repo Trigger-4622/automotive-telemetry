@@ -294,6 +294,7 @@
   "lamps": {
    "mil": false,
    "codes": false,
+   "silent": false,
    "service": false,
    "oil": false,
    "charging": false,

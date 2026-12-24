@@ -39,6 +39,20 @@ automation:
           title: "Trouble code {{ trigger.to_state.attributes.code }}"
           message: "{{ trigger.to_state.attributes.name }} ({{ trigger.to_state.attributes.computer }}, {{ trigger.to_state.attributes.kind }})"
 
+  - id: car_self_tests_done
+    alias: "Car: ready for the inspection"
+    triggers:
+      - trigger: state
+        entity_id: event.car_event
+    conditions:
+      - condition: template
+        value_template: "{{ trigger.to_state.attributes.event_type == 'self_tests_done' }}"
+    actions:
+      - action: notify.notify
+        data:
+          title: "The car has finished its self-tests"
+          message: "All {{ trigger.to_state.attributes.tests }} are done: an inspection will find nothing open."
+
   - id: car_overheating
     alias: "Car: overheating"
     triggers:

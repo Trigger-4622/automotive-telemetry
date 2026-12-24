@@ -16,9 +16,10 @@ the car, and it needs no Wi-Fi out there.
   - where the car is, when it left and came back, since when it is parked;
   - every drive: when, how far, how long, moving and standing, litres, average, cost, top speed, hardest braking, starts and corners, warm-up, coasting, lowest voltage, hottest coolant and gearbox, misfires, timing pulled - and a picture of its route and speed;
   - totals (days and months in Home Assistant's own statistics), engine hours, CO2;
+  - the car's self-tests in words ("7 of 8 done, open: Catalyst"): what an inspection asks for;
   - the tank: litres left, range, average, this one and the one before, fill-ups;
   - a trip meter with a reset button.
-- **Events** to act on: drive finished, filled up, new trouble code (with its name), codes cleared, check-engine light, misfire, overheating.
+- **Events** to act on: drive finished, filled up, new trouble code (with its name), codes cleared, self-tests all done, check-engine light, misfire, overheating.
 - **A dashboard and messages for your phone** to paste in: the node's page hands them out.
 
 ## Setting it up

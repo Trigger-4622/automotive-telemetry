@@ -96,6 +96,7 @@ const Row CATALOGUE[] = {
     {0x0406, Kind::Hidden, Group::Car, Pace::Slow, 0, 0, 0, 0.0f, "", "", "", "", "", nullptr},
     {0x0407, Kind::Hidden, Group::Car, Pace::Slow, 0, 0, 0, 0.0f, "", "", "", "", "", nullptr},
     {0x0408, Kind::Hidden, Group::Car, Pace::Slow, 0, 0, 0, 0.0f, "", "", "", "", "", nullptr},
+    {0x0501, Kind::Hidden, Group::Car, Pace::Slow, 0, 0, 0, 0.0f, "", "", "", "", "", nullptr},
     {0x1001, Kind::Number, Group::Engine, Pace::Fast, 2, 0, 'm', 0.02f, "boost", "Boost", "bar", "pressure", "", nullptr},
     {0x1002, Kind::Number, Group::Engine, Pace::Mid, 1, 0, 'm', 0.2f, "afr", "Air/fuel ratio", "", "", "", nullptr},
     {0x1003, Kind::Number, Group::Engine, Pace::Mid, 1, 0, 'm', 0.1f, "oil_pressure", "Oil pressure", "bar", "pressure", "mdi:oil", nullptr},

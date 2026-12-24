@@ -1,5 +1,5 @@
 {
- "_doc": "DAILY (480x272) for the 2010 Legacy BM 2.0 CVT, for a rectangle on its own (in the owner's car the rectangle runs race.json beside two round screens). Swipe: the BM's digital dash (coolant, CVT fluid, outside, battery; this km and the last, knock, fuel), the analog dash, economy and trip, engine, the CVT, attitude, G-meter, timers, diagnostics. By themselves: the CVT screen in the manual gate or with its fluid at 110 C, the engine figures on knock, the drive's misfires by cylinder on a single one (not in the swipe order), the attitude on a 10 % road, the car with its path in R, the car from above in P or with a door open. Cards: the car's lamps, ICE RISK, CVT HOT, VOLTAGE HIGH, the watchdog's coolant and CVT fluid.",
+ "_doc": "DAILY (480x272) for the 2010 Legacy BM 2.0 CVT, for a rectangle on its own (in the owner's car the rectangle runs race.json beside two round screens). Swipe: the BM's digital dash (coolant, CVT fluid, outside, battery; this km and the last, knock, fuel), the analog dash, economy and trip, engine, the CVT, attitude, G-meter, timers, the engine map, the battery, the fuel test, the inspection check, the car's computers, diagnostics. By themselves: the car's computers when one stops talking, the CVT screen in the manual gate or with its fluid at 110 C, the engine figures on knock, the drive's misfires by cylinder on a single one (not in the swipe order), the attitude on a 10 % road, the car with its path in R, the car from above in P or with a door open. Cards: the car's lamps, ICE RISK, CVT HOT, VOLTAGE HIGH, the watchdog's coolant and CVT fluid.",
  "version": 7,
  "global": {
   "smoothing_alpha": 0.35,
@@ -573,6 +573,88 @@
    "id": "perf",
    "type": "perf",
    "label": "TIMERS"
+  },
+  {
+   "id": "map",
+   "type": "engine_map",
+   "label": "ENGINE MAP",
+   "load_metric": "0x1013",
+   "load_step": 30
+  },
+  {
+   "id": "battery",
+   "type": "battery",
+   "label": "BATTERY"
+  },
+  {
+   "id": "tanks",
+   "type": "fuel_test",
+   "label": "FUEL TEST",
+   "fill_pct": 12
+  },
+  {
+   "id": "inspection",
+   "type": "inspection",
+   "label": "INSPECTION CHECK"
+  },
+  {
+   "id": "computers",
+   "type": "computers",
+   "label": "COMPUTERS",
+   "computers": [
+    {
+     "label": "Engine",
+     "metric_id": "0x1013",
+     "metric_id_2": "0x1014",
+     "metric_id_3": "0x1219",
+     "ignition": true
+    },
+    {
+     "label": "Gearbox",
+     "metric_id": "0x1012",
+     "metric_id_2": "0x1018",
+     "metric_id_3": "0x1011",
+     "ignition": true
+    },
+    {
+     "label": "Brakes",
+     "metric_id": "0x1008",
+     "metric_id_2": "0x100B",
+     "metric_id_3": "0x100E"
+    },
+    {
+     "label": "Handbrake",
+     "metric_id": "0x101C",
+     "metric_id_2": "0x1205"
+    },
+    {
+     "label": "Dash",
+     "metric_id": "0x1020",
+     "metric_id_2": "0x01A6"
+    },
+    {
+     "label": "Body",
+     "metric_id": "0x1210",
+     "metric_id_2": "0x1211",
+     "metric_id_3": "0x1214"
+    },
+    {
+     "label": "Steering",
+     "metric_id": "0x3027",
+     "ignition": true
+    }
+   ],
+   "show_telltales": false,
+   "hold_ms": 0,
+   "max_s": 30,
+   "back_after_s": 15,
+   "show_when": [
+    {
+     "metric_id": "0xE001",
+     "op": ">=",
+     "value": 1
+    }
+   ]
   },
   {
    "id": "rough",

@@ -1,5 +1,5 @@
 {
- "_doc": "GENERIC round (240x240) for any car with CAN OBD-II (vehicles/generic): one display that shows what every such car's master can give - standard OBD-II PIDs, where the car supports them. Home: the dash (speed, RPM, fuel, coolant). Swipe: coolant (big), vitals (coolant, oil, battery, intake air), engine (load, timing, the bank 1 fuel trims), air (throttle, MAP, MAF, boost), fuel (level, rate, outside, trouble codes), the timers, trip (odometer, oil change due, outside, codes), diagnostics. By itself: the coolant gauge at 105 C (held 3 s), the vitals when the battery reads 12.8 V or less above 1500 rpm for 10 s, the fuel at 10 % (10 s, once). No redline or shift light - set them in the Gauge Studio for the car.",
+ "_doc": "GENERIC round (240x240) for any car with CAN OBD-II (vehicles/generic): one display that shows what every such car's master can give - standard OBD-II PIDs, where the car supports them. Home: the dash (speed, RPM, fuel, coolant). Swipe: coolant (big), vitals (coolant, oil, battery, intake air), engine (load, timing, the bank 1 fuel trims), air (throttle, MAP, MAF, boost), fuel (level, rate, outside, trouble codes), the timers, trip (odometer, oil change due, outside, codes), the inspection check (the car's self-tests), diagnostics. By itself: the coolant gauge at 105 C (held 3 s), the vitals when the battery reads 12.8 V or less above 1500 rpm for 10 s, the fuel at 10 % (10 s, once). No redline or shift light - set them in the Gauge Studio for the car.",
  "version": 7,
  "global": {
   "smoothing_alpha": 0.35,
@@ -454,6 +454,11 @@
    ],
    "dial_face": false,
    "texture": "gt"
+  },
+  {
+   "id": "inspection",
+   "type": "inspection",
+   "label": "INSPECTION"
   },
   {
    "id": "diag",

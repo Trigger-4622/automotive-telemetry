@@ -9,6 +9,8 @@
 
 #include <new>
 
+#include "SelfTests.h"
+
 namespace {
 constexpr uint32_t FRESH_MS = 2500;      ///< A value older than this is not integrated on.
 constexpr float    BRAKE_G = 0.35f, START_G = 0.35f, CORNER_G = 0.45f, G_REARM = 0.20f;
@@ -260,6 +262,11 @@ void LogBook::codes(const TelemetryListener &car, uint32_t now) {
         if (_s.milKnown && on != _s.mil) event(on ? EV_MIL_ON : EV_MIL_OFF, now);
         _s.mil = on;
         _s.milKnown = 1;
+    }
+    if (car.get(METRIC_ID_SELF_TESTS, v, now, 5000) && v > 0) {
+        const uint32_t tests = (uint32_t)(v + 0.5f);
+        if (selfTestsOpen(_s.tests) && selfTestsThere(tests) && !selfTestsOpen(tests)) event(EV_TESTS_DONE, now, selfTestsThere(tests));
+        if (selfTestsThere(tests)) _s.tests = tests;
     }
     if (!car.get(METRIC_ID_DTC_TOTAL, v, now, 5000)) return;
     const int total = (int)(v + 0.5f);

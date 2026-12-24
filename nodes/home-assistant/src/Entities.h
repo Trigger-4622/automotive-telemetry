@@ -64,6 +64,8 @@ bool eventText(const BookEvent &e, char *out, size_t cap);
 void codesText(const BookState &s, char *out, size_t cap);
 /** {"codes":[{"code":"P0304","name":"...","computer":"engine","kind":"stored"}]} */
 bool codesAttributes(const BookState &s, char *out, size_t cap);
+/** "7 of 8 done, open: Catalyst" (SelfTests.h). */
+void testsText(uint32_t tests, char *out, size_t cap);
 /** One of the last drives as JSON, for {"drives":[...]}. */
 bool driveJson(const Drive &d, char *out, size_t cap);
 

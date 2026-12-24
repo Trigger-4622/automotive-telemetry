@@ -77,6 +77,8 @@ struct EcuConfig {
     /** The engine ECU's PID 01 says "lamp on, one code"; the TCM's own PID 01
      *  always says "no lamp, no codes". */
     bool     ecmMilOn        = false;
+    /** The other three bytes of the engine ECU's PID 01: its self-tests, there and still open. */
+    uint32_t selfTests       = 0x076504;
     /** The engine ECU answers this PID with "still working" (7F 01 78) first
      *  and the value this long after it (0 = answers normally). */
     uint8_t  pendingPid      = 0;

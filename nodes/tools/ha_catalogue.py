@@ -119,6 +119,7 @@ ROWS = """
 0x0334|H|wb1_current|Wideband 1 current|mA|current|m|2|0.05|M||
 0x0338|H|wb2_current|Wideband 2 current|mA|current|m|2|0.05|M||
 0x0400|C|codes|Trouble codes|||m|0|1|S|k|car-wrench
+0x0501|C||||||0|0|S|hide|
 0x0401|C||||||0|0|S|hide|
 0x0402|C||||||0|0|S|hide|
 0x0403|C||||||0|0|S|hide|

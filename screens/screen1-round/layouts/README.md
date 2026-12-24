@@ -13,6 +13,10 @@ pressure (it has none of them), knock from the fine knock correction (0x2002 -
 the ECU does not answer the coarse one the knock lamp watched), consumption
 from the cluster's own figures over each kilometre (0x1024 this km, 0x1025 the
 last), power and converter slip worked out on the master (0x1026, 0x1027).
+The computers' page knows each of them by values only it sends: the engine's
+torque, the gearbox's turbine speed, the brakes' wheel speeds, the handbrake,
+the dash's fuel flow, the body's belt and lights, the steering sensor (0x3027).
+On the three recorded drives (Dec 2 and 4, two key-offs) it names nobody.
 
 ## The three in the car
 
@@ -32,6 +36,7 @@ kind of event:
 | fuel at 12 %, held 10 s | fuel and economy, for 10 s | - | - |
 | 12.8 V or less above 1500 rpm, held 10 s | the vitals; CHARGING at 20 s | - | - |
 | over 15.2 V | VOLTAGE HIGH card | - | its lamp |
+| one of the car's computers stops talking while the others go on, some 13 s after its last word | the car's computers, the silent one red, for up to 30 s | - | its lamp (its page to swipe to) |
 | R | the car with its path | - | - |
 | P, a door open | the car from above, 8 s | - | car info, while in P |
 | 0.45 g across or braking, 0.25 s | - | the G-meter | - |
@@ -57,13 +62,13 @@ reading stops at 44 % with the pedal down, so a launch is the throttle's 60 %
 
 | File | For | What it does |
 |---|---|---|
-| `daily.json` | the regular round | Home: the **dash**. Swipe: **coolant** (the big gauge), **vitals** (coolant, CVT fluid, battery, intake air), **fuel** (this km, last km, level, flow), the **CVT** (gear and step, ratio, converter, CVT fluid), **engine** (knock, timing, A/F learning, load), the **trip** (odometer, oil change due, outside, trouble codes), diagnostics; the misfire screen, the reversing path and the car from above come up only by themselves. The only one of the three that pops a card: the car's lamps (check engine, belt, doors, parking brake, low fuel, charging), the watchdog's coolant (103 / 108) and CVT fluid (110 / 120), **ICE RISK** at 3 °C, **VOLTAGE HIGH**. The knock lamp waits for three readings and shows no card. No shift light (the race round's) and no indicator arrows (this car's bus has none). No network block. |
+| `daily.json` | the regular round | Home: the **dash**. Swipe: **coolant** (the big gauge), **vitals** (coolant, CVT fluid, battery, intake air), **fuel** (this km, last km, level, flow), the **CVT** (gear and step, ratio, converter, CVT fluid), **engine** (knock, timing, A/F learning, load), the **trip** (odometer, oil change due, outside, trouble codes), diagnostics; the misfire screen, the car's computers, the reversing path and the car from above come up only by themselves. The only one of the three that pops a card: the car's lamps (check engine, belt, doors, parking brake, low fuel, charging), the watchdog's coolant (103 / 108) and CVT fluid (110 / 120), **ICE RISK** at 3 °C, **VOLTAGE HIGH**. The knock lamp waits for three readings and shows no card. No shift light (the race round's) and no indicator arrows (this car's bus has none). No network block. |
 | `race.json` | the race round | Home: the **RPM tach** (to 7000, amber at 6200, OVER-REV at 6500). Swipe: the **G-meter** (rim 0.8 g), the **timers**, the **race dash** (speed, gear with the manual gate's arrows, shift light 4700-6200), **power** (torque, power, throttle, brake), the **four wheels**, attitude, the CVT, diagnostics. By itself only for the road and the driving, as above; a launch's acceleration does not bring up the G-meter over the timers. Only SHIFT and OVER-REV light, under whatever screen is up; no card, no watchdog. Its AP is named `Telemetry-Gauge-Race`. |
 
 The screen harness boots both (`layout_daily`, `layout_race`) and drives every
 rule above, the everyday cases that must bring up nothing included, and draws
 every screen of each while cruising (`layout_tour_daily`, `layout_tour_race`:
-`test_host/shots/tour_*.png`). LVGL heap: ~48.5 and ~39.3 KB of 56 KB.
+`test_host/shots/tour_*.png`). LVGL heap: ~47.8 and ~39.7 KB of 56 KB.
 
 The trip's OIL DUE reads "--" until the master knows the last oil change: the
 master's portal, Car tab, "Oil changed now" (or `oil_at_km` in its settings).

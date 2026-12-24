@@ -12,6 +12,7 @@
 #include <LittleFS.h>
 #include <WiFi.h>
 
+#include "CarBook.h"
 #include "DisplayManager.h"
 #include "HardwareConfig.h"
 #include "MasterPacket.h"
@@ -655,6 +656,28 @@ void ConfigManager::setupRoutes() {
     // ---- actions ----------------------------------------------------------
     _server.on("/api/peaks/reset", HTTP_POST, [this]() {
         Telemetry.resetPeaks();
+        sendJsonOk();
+    });
+
+    // What the display remembers of the car (CarBook.h): to look at, to keep
+    // as a file, to begin anew - after a repair, say.
+    _server.on("/api/book", HTTP_GET, [this]() {
+        JsonDocument doc;
+        Book.toJson(doc.to<JsonObject>());
+        String out;
+        serializeJson(doc, out);
+        _server.send(200, "application/json", out);
+    });
+    _server.on("/api/book/clear", HTTP_POST, [this]() {
+        JsonDocument body;
+        const char *what = deserializeJson(body, _server.arg("plain")) ? "" : (body["what"] | "");
+        const uint8_t parts = !strcmp(what, "map") ? CarBook::MAP : !strcmp(what, "tanks") ? CarBook::TANK
+                            : !strcmp(what, "computers") ? CarBook::COMPUTERS : !strcmp(what, "all") ? CarBook::ALL : 0;
+        if (!parts) {
+            _server.send(400, "application/json", "{\"error\":\"what to clear: map, tanks, computers or all\"}");
+            return;
+        }
+        Book.clear(parts);
         sendJsonOk();
     });
 

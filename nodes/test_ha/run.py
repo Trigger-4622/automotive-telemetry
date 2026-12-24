@@ -354,6 +354,8 @@ def made_up(h, node, speed):
     check(s["sensor.car_codes"]["state"] == "1" and s["sensor.car_codes"]["attributes"]["codes"][0]["code"] == "P0304" and
           value(s, "sensor.car_codes_list") == "P0304" and value(s, "binary_sensor.car_mil") == "on", "the trouble code with its name",
           s["sensor.car_codes"]["attributes"]["codes"][0]["name"])
+    check(value(s, "sensor.car_self_tests") == "7 of 8 done, open: Catalyst" and value(s, "sensor.car_self_tests_left") == "1",
+          "the car's self-tests in words", value(s, "sensor.car_self_tests"))
     check(25 < number(s, "sensor.car_filled_litres") < 42 and value(s, "sensor.car_filled_at") != "unknown", "the fill-up on the way",
           value(s, "sensor.car_filled_litres"))
     check(value(s, "sensor.car_drive_misfires") == "3" and value(s, "sensor.car_drive_knock") == "2.5", "misfires and knock of the drive")

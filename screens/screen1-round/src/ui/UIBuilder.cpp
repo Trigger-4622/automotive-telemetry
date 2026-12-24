@@ -31,6 +31,7 @@ size_t UIBuilder::screenRoom(const char *type) {
     // quarter to spare.
     static const struct { const char *type; uint16_t bytes; } ROOM[] = {
         {"dash", 6144}, {"meter_gauge", 5632}, {"arc_gauge", 5632}, {"quad", 8192}, {"split", 8192}, {"text_list", 6656}, {"chart", 3072}, {"gmeter", 3840}, {"perf", 4352}, {"park", 4352}, {"car", 4352}, {"horizon", 3072}, {"cvt", 4096}, {"diag", 4608},
+        {"engine_map", 1024}, {"battery", 1024}, {"fuel_test", 1024}, {"inspection", 1024}, {"computers", 1024},
     };
     for (const auto &r : ROOM)
         if (!strcmp(r.type, type)) return r.bytes;
@@ -309,6 +310,7 @@ void UIBuilder::begin() {
         buildScreen(d.as<JsonObject>());
     }
 
+    Book.begin();                                // what the pages asked for, from the flash
     addPageDots();
     parseWatchdog();
     // The strip goes onto lv_layer_top before the card: later children draw
@@ -360,7 +362,9 @@ void UIBuilder::buildScreen(JsonObject cfg) {
                           !strcmp(type, "dash") || !strcmp(type, "gmeter") ||
                           !strcmp(type, "perf") || !strcmp(type, "park") ||
                           !strcmp(type, "car") || !strcmp(type, "horizon") ||
-                          !strcmp(type, "cvt");
+                          !strcmp(type, "cvt") || !strcmp(type, "engine_map") ||
+                          !strcmp(type, "battery") || !strcmp(type, "fuel_test") ||
+                          !strcmp(type, "inspection") || !strcmp(type, "computers");
     if (cfg["dial_face"] | !listLike) addDialFace(sd.root);
 
     if      (!strcmp(type, "arc_gauge"))   buildArcGauge(sd, cfg);
@@ -376,6 +380,11 @@ void UIBuilder::buildScreen(JsonObject cfg) {
     else if (!strcmp(type, "car"))         buildCar(sd, cfg);
     else if (!strcmp(type, "horizon"))     buildHorizon(sd, cfg);
     else if (!strcmp(type, "cvt"))         buildCvt(sd, cfg);
+    else if (!strcmp(type, "engine_map"))  buildEngineMap(sd, cfg);
+    else if (!strcmp(type, "battery"))     buildBattery(sd, cfg);
+    else if (!strcmp(type, "fuel_test"))   buildFuelTest(sd, cfg);
+    else if (!strcmp(type, "inspection"))  buildInspection(sd, cfg);
+    else if (!strcmp(type, "computers"))   buildComputers(sd, cfg);
     else if (!strcmp(type, "diag"))      { buildDiag(sd); _diagIndex = _screens.size() - 1; }
     else                                   buildArcGauge(sd, cfg);   // fallback
 
@@ -1206,6 +1215,60 @@ void UIBuilder::buildCvt(ScreenDef &sd, JsonObject) {
     cvtBuild(_cvts.back(), sd.root, LCD_WIDTH, LCD_HEIGHT);
 }
 
+/* ═══════════════════════════ the car's health ════════════════════════════ */
+
+void UIBuilder::addHealth(ScreenDef &sd, HealthPage page, const char *title, MapLayer layer) {
+    _healths.emplace_back();
+    sd.health = (int)_healths.size() - 1;
+    healthBuild(_healths.back(), page, sd.root, LCD_WIDTH, LCD_HEIGHT, title, layer);
+}
+
+void UIBuilder::buildEngineMap(ScreenDef &sd, JsonObject cfg) {
+    Book.want(CarBook::MAP);
+    Book.loadBands(cfg["load_metric"].isNull() ? (uint16_t)METRIC_ID_TORQUE_NM : parseMetricId(cfg["load_metric"]),
+                   cfg["load_step"] | 30.0f);
+    const char *layer = cfg["layer"] | "fuel";
+    const char *title = cfg["label"] | "ENGINE MAP";
+    addHealth(sd, HealthPage::Map, title, !strcmp(layer, "knock") ? MapLayer::Knock
+                                       : !strcmp(layer, "misfires") ? MapLayer::Misfires : MapLayer::Fuel);
+}
+
+void UIBuilder::buildBattery(ScreenDef &sd, JsonObject cfg) {
+    Book.want(CarBook::BATTERY);
+    const char *title = cfg["label"] | "BATTERY";
+    addHealth(sd, HealthPage::Battery, title);
+}
+
+void UIBuilder::buildFuelTest(ScreenDef &sd, JsonObject cfg) {
+    Book.want(CarBook::TANK);
+    Book.fillPercent(cfg["fill_pct"] | 12.0f);
+    const char *title = cfg["label"] | "FUEL TEST";
+    addHealth(sd, HealthPage::Fuel, title);
+}
+
+void UIBuilder::buildInspection(ScreenDef &sd, JsonObject cfg) {
+    const char *title = cfg["label"] | "INSPECTION";
+    addHealth(sd, HealthPage::Tests, title);
+}
+
+void UIBuilder::buildComputers(ScreenDef &sd, JsonObject cfg) {
+    // The first such page names them; a second shows the same.
+    if (!(Book.wanted() & CarBook::COMPUTERS)) {
+        Book.want(CarBook::COMPUTERS);
+        JsonArray computers = cfg["computers"].as<JsonArray>();
+        const size_t n = min((size_t)computers.size(), (size_t)COMPUTERS_MAX);
+        for (size_t i = 0; i < n; i++) {
+            JsonObject c = computers[i];
+            const uint16_t ids[COMPUTER_IDS] = {parseMetricId(c["metric_id"]), parseMetricId(c["metric_id_2"]),
+                                                parseMetricId(c["metric_id_3"])};
+            Book.addComputer(c["label"] | "?", ids, COMPUTER_IDS, c["ignition"] | false);
+        }
+        if (!n) Book.usualComputers();
+    }
+    const char *title = cfg["label"] | "COMPUTERS";
+    addHealth(sd, HealthPage::Computers, title);
+}
+
 CvtState UIBuilder::cvtState() {
     CvtState s;
     auto get = [](uint16_t id, float &out) {
@@ -1356,6 +1419,12 @@ void UIBuilder::updateDrive(uint32_t now, float lerp) {
         horizonUpdate(_horizons[sd.horizon], p.value, pOk, r.value, rOk, g.value, gOk);
     }
     if (sd.cvt >= 0) cvtUpdate(_cvts[sd.cvt], cvtState());
+    if (sd.health >= 0) {
+        healthUpdate(_healths[sd.health], now);
+        // The computers' page says itself what a silent one's card would.
+        const int quiet = _healths[sd.health].page == HealthPage::Computers ? _lamps.find("silent") : -1;
+        if (quiet >= 0 && _lamps[(size_t)quiet].on) _lamps.acknowledge((size_t)quiet, now);
+    }
 }
 
 /* ═══════════════════════════════ runtime ═════════════════════════════════ */
@@ -1427,6 +1496,7 @@ void UIBuilder::tick() {
         }
     }
 
+    Book.tick(now);                            // before the lamps: one reads what it finds
     _lamps.update(Telemetry, now);
     const int dash = _screens[_active].dash;
     if (dash >= 0) updateDash(_dash[dash], lerp, now);
@@ -2021,6 +2091,13 @@ void UIBuilder::manageAlert() {
             v.detail = detail;
             v.scrollDetail = true;
         }
+        // A computer gone silent: which one, and for how long.
+        if (l.metric == LOCAL_ID_SILENT &&
+            Book.silentText(now, codeLine, sizeof(codeLine), detail, sizeof(detail))) {
+            v.name   = codeLine;
+            value[0] = '\0';
+            v.detail = detail;
+        }
         _lamps.shown((size_t)bl, now);
     } else {
         const WatchItem &w = *bw;
@@ -2398,6 +2475,11 @@ void UIBuilder::loadScreen(size_t idx, bool forward) {
     // new screen: the tick is suspended for the length of the slide.
     if (_screens[idx].dash >= 0)
         updateDash(_dash[_screens[idx].dash], Config.lerpSpeed(), millis());
+    if (_screens[idx].health >= 0) {
+        HealthView &hv = _healths[_screens[idx].health];
+        hv.lastMs = 0;
+        healthUpdate(hv, millis());
+    }
     updateTelltaleStrip();
     _busySinceMs = millis();
     _busyMs      = (anim == LV_SCR_LOAD_ANIM_NONE) ? 0 : ms + 40;
@@ -2448,6 +2530,12 @@ void UIBuilder::prevScreen() {
     if (to == _active) return;
     _auto.swiped();
     loadScreen(to, false);
+}
+
+bool UIBuilder::tapPage() {
+    if (_configActive || _screens.empty()) return false;
+    const int h = _screens[_active].health;
+    return h >= 0 && healthTap(_healths[h]);
 }
 
 void UIBuilder::togglePeaks() {

@@ -54,8 +54,10 @@ published".
 `scripts/make_layouts.py`: standard OBD-II values only - the dash, coolant,
 vitals (coolant, oil, battery, intake air), engine (load, timing, fuel trims),
 air (throttle, MAP, MAF, boost), fuel and trip (level, rate, odometer, oil
-change due, codes), the timers. By themselves: the coolant at 105 C (held
-3 s), the fuel at 10 %, the battery not charging (round). No redline or shift
+change due, codes), the timers, the inspection check (the car's self-tests),
+and on the rectangle the engine map (by load in %) and the fuel test. By
+themselves: the coolant at 105 C (held 3 s), the fuel at 10 %, the battery not
+charging (round). No redline or shift
 light: a car type's fork, or the Gauge Studio, sets those. Upload with the
 studio's Device tab, "Upload to the display". The screens' tests
 (`layout_generic`, `layout_tour_generic`) boot them on both boards and draw

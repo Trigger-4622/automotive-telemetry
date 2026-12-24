@@ -2230,6 +2230,18 @@ static void jsonDiff(JsonVariantConst a, JsonVariantConst b, const std::string &
     } else if (a.is<JsonArrayConst>()) {
         if (!b.is<JsonArrayConst>()) { diffs.push_back(path + ": no longer a list"); return; }
         const size_t na = a.size(), nb = b.size();
+        // Which values a PID gives is the firmware's own list, for the portal and never read back
+        // (MasterConfig::toJson): a newer one may know more of them, not fewer.
+        static const std::string OWN = "].metrics";
+        if (path.find("pids[") != std::string::npos && path.size() > OWN.size() &&
+            !path.compare(path.size() - OWN.size(), OWN.size(), OWN)) {
+            for (JsonVariantConst x : a.as<JsonArrayConst>()) {
+                bool still = false;
+                for (JsonVariantConst y : b.as<JsonArrayConst>()) still |= x == y;
+                if (!still) diffs.push_back(path + ": a value it gave is gone");
+            }
+            return;
+        }
         if (na != nb) diffs.push_back(path + fmt(": %u entries stored, %u loaded", (unsigned)na, (unsigned)nb));
         for (size_t i = 0; i < na && i < nb; i++)
             jsonDiff(a[i], b[i], path + fmt("[%u]", (unsigned)i), diffs);
@@ -3808,6 +3820,37 @@ static void scObdTwoEcus() {
     check(txCount(isObdReq, 8, 30) > 200, "polling keeps going", fmt("%llu requests", (unsigned long long)txCount(isObdReq, 8, 30)));
     // The engine ECU stops answering PID 01: the TCM's reading is better than none.
     ecu.ecmMilOn = false;
+    commonChecks();
+}
+
+/**
+ * The car's self-tests: PID 01's other three bytes, passed on as they came
+ * (what they mean is for the displays and the node at home to say), from the
+ * engine ECU only and with the lamp and the count out of the same answer. The
+ * learner does not look for them on the bus.
+ */
+static void scObdSelfTests() {
+    storedConfig(R"({"diag_mode":2,"obd_addr":2,"dtc_poll_s":0})");
+    ecu.selfTests = 0x07E921;                       // the car's on Dec 2: 6 of 8 done
+    boot();
+    runUntil(8);
+    check(shownValue(METRIC_ID_SELF_TESTS) == 0x07E921, "the three bytes as the car sent them", fmt("%.0f", shownValue(METRIC_ID_SELF_TESTS)));
+    ecu.selfTests = 0x07E901;                       // the oxygen sensor's is done
+    ecu.ecmMilOn = true;
+    runUntil(30);
+    int wrong = 0;
+    for (double t = 30; t <= 60; t += 0.05) {
+        runUntil(t);
+        wrong += shownValue(METRIC_ID_SELF_TESTS) != 0x07E901;
+    }
+    check(!wrong, "...as they change; the gearbox computer's never over them", fmt("%d wrong", wrong));
+    check(shownValue(METRIC_ID_MIL) == 1 && shownValue(METRIC_ID_DTC_COUNT) == 1, "the lamp and the count from the same answer");
+    bool looked = false;
+    for (size_t i = 0; i < learnerStatusRows(); i++) {
+        LearnView v;
+        looked = looked || (learnerStatusRow(i, v) && v.metric == METRIC_ID_SELF_TESTS);
+    }
+    check(!looked, "nobody looks for them on the bus");
     commonChecks();
 }
 
@@ -11657,7 +11700,7 @@ static const Scenario SCENARIOS[] = {
     {"dtc_partial_read", scDtcPartialRead, 0},
     {"dtc_poll_resume", scDtcPollResume, 0},
     {"dtc_ident_refused", scDtcIdentRefused, 0},
-    {"obd_two_ecus", scObdTwoEcus, 0}, {"obd_pending", scObdPending, 0},
+    {"obd_two_ecus", scObdTwoEcus, 0}, {"obd_self_tests", scObdSelfTests, 0}, {"obd_pending", scObdPending, 0},
     {"dtc_functional_fc", scDtcFunctionalFlowControl, 0}, {"dtc_tcm_silent", scDtcTcmSilent, 0},
     {"obd_poll_order", scObdPollOrder, 0}, {"obd_poll_all", scObdPollAll, 0},
     {"obd_resume_old_clock", scObdResumeOldClock, 0},

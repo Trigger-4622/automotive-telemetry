@@ -1,5 +1,5 @@
 {
- "_doc": "GENERIC rectangle (480x272) for any car with CAN OBD-II (vehicles/generic): standard OBD-II PIDs only, where the car supports them. Swipe: the dash (speed, RPM; coolant, oil, intake air, battery; load, timing, throttle, fuel), engine (load, timing, fuel trims, MAF, MAP, boost, lambda), vitals as bars, trip (fuel level and rate, outside, barometer, odometer, oil change due, codes, catalyst), inputs over 30 s, the timers, diagnostics. By itself: the vitals at 105 C coolant (held 3 s), the trip at 10 % fuel; a battery not charging lights the strip's lamp. No redline or shift light - set them in the Gauge Studio for the car.",
+ "_doc": "GENERIC rectangle (480x272) for any car with CAN OBD-II (vehicles/generic): standard OBD-II PIDs only, where the car supports them. Swipe: the dash (speed, RPM; coolant, oil, intake air, battery; load, timing, throttle, fuel), engine (load, timing, fuel trims, MAF, MAP, boost, lambda), vitals as bars, trip (fuel level and rate, outside, barometer, odometer, oil change due, codes, catalyst), inputs over 30 s, the timers, the engine map (the long-term fuel trim by revs and load), the fuel test (this tank against the ones before), the inspection check (the car's self-tests), diagnostics. By itself: the vitals at 105 C coolant (held 3 s), the trip at 10 % fuel; a battery not charging lights the strip's lamp. No redline or shift light - set them in the Gauge Studio for the car.",
  "version": 7,
  "global": {
   "smoothing_alpha": 0.5,
@@ -567,6 +567,24 @@
    "id": "perf",
    "type": "perf",
    "label": "TIMERS"
+  },
+  {
+   "id": "map",
+   "type": "engine_map",
+   "label": "ENGINE MAP",
+   "load_metric": "0x0104",
+   "load_step": 15
+  },
+  {
+   "id": "tanks",
+   "type": "fuel_test",
+   "label": "FUEL TEST",
+   "fill_pct": 12
+  },
+  {
+   "id": "inspection",
+   "type": "inspection",
+   "label": "INSPECTION CHECK"
   },
   {
    "id": "diag",

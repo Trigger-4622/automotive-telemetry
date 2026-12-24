@@ -50,6 +50,11 @@ views:
             name: Check engine light
             visibility: [{condition: state, entity: binary_sensor.car_mil, state_not: [unavailable, unknown]}]
           - type: tile
+            entity: sensor.car_self_tests
+            name: Self-tests
+            visibility: [{condition: state, entity: sensor.car_self_tests, state_not: [unavailable, unknown]}]
+            grid_options: {columns: full}
+          - type: tile
             entity: sensor.car_battery
             name: Battery
             visibility: [{condition: state, entity: sensor.car_battery, state_not: [unavailable, unknown]}]

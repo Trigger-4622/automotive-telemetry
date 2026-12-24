@@ -23,6 +23,12 @@
  *   "cvt"        — the Lineartronic CVT: the gear with its step and the shifts
  *                  allowed, the mode, the pulley ratio from LOW to OD, the
  *                  torque converter (OPEN / SLIP / LOCK), the CVT fluid
+ *   "engine_map" — by revs and load: the fuel correction, timing pulled for
+ *                  knock and misfires, over all drives (a tap: the next one)
+ *   "battery"    — current in and out, voltage, temperature, since the start
+ *   "fuel_test"  — this tank of fuel against the ones before
+ *   "inspection" — the car's self-tests: which are done, and the codes
+ *   "computers"  — which of the car's computers talk, and which went silent
  *
  * Any screen can come up by itself on conditions of its own (show_when, on the
  * gear, the speed or any metric) - see AutoScreen.h.
@@ -65,7 +71,9 @@
 #include <vector>
 
 #include "AutoScreen.h"
+#include "CarBook.h"
 #include "DriveViews.h"
+#include "HealthViews.h"
 #include "PerfTimer.h"
 #include "TelemetryStore.h"
 #include "Telltales.h"
@@ -228,6 +236,7 @@ struct ScreenDef {
     int       car      = -1;       /**< Index into the car-view list, or -1. */
     int       horizon  = -1;       /**< Index into the attitude list, or -1. */
     int       cvt      = -1;       /**< Index into the CVT list, or -1.      */
+    int       health   = -1;       /**< Index into the health pages, or -1.  */
     std::vector<GaugeBinding> bindings;  /**< Metrics rendered here.         */
 };
 
@@ -341,6 +350,9 @@ public:
     void nextScreen();
     /** @brief Go back one screen (swipe right). */
     void prevScreen();
+    /** @brief A tap for the page itself: the engine map turns to its next
+     *         layer. @return false: this page does nothing with one. */
+    bool tapPage();
     /** @brief Show or hide the peak readouts (tap, when no alert is up). */
     void togglePeaks();
     /** @brief Swipe up: day/night override — AUTO → DAY → NIGHT → AUTO. */
@@ -454,6 +466,18 @@ private:
     void buildCar(ScreenDef &sd, JsonObject cfg);
     void buildHorizon(ScreenDef &sd, JsonObject cfg);
     void buildCvt(ScreenDef &sd, JsonObject cfg);
+    /** @name The pages about the car's health (HealthViews.h, CarBook.h)
+     *  @{ */
+    /** @brief `"load_metric"`, `"load_step"`: the load bands; `"layer"`: shown first. */
+    void buildEngineMap(ScreenDef &sd, JsonObject cfg);
+    void buildBattery(ScreenDef &sd, JsonObject cfg);
+    /** @brief `"fill_pct"`: the fuel level's rise that is a fill-up. */
+    void buildFuelTest(ScreenDef &sd, JsonObject cfg);
+    void buildInspection(ScreenDef &sd, JsonObject cfg);
+    /** @brief `"computers"`: each with a label and up to three values only it sends. */
+    void buildComputers(ScreenDef &sd, JsonObject cfg);
+    void addHealth(ScreenDef &sd, HealthPage page, const char *title, MapLayer layer = MapLayer::Fuel);
+    /** @} */
     /** @brief What the car from above shows now: doors, lamps, gear. */
     CarState carState();
     /** @return The CVT as the gearbox reports it, for the CVT screen. */
@@ -684,6 +708,7 @@ private:
     std::vector<CarScreenView> _cars;   /**< Every car-from-above screen.    */
     std::vector<HorizonView>   _horizons; /**< Every attitude indicator.     */
     std::vector<CvtView>       _cvts;     /**< Every CVT screen.              */
+    std::vector<HealthView>    _healths;  /**< Every page about its health.   */
     AutoScreens             _auto;      /**< Screens that come up by themselves. */
     /** The performance timers: timed on this display from the master's
      *  speed, whichever screen is showing. */

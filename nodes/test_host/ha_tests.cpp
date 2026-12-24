@@ -325,6 +325,23 @@ void health() {
     codesText(w.book.state(), t, sizeof t);
     check(w.events() == "check_engine_on trouble_code codes_cleared" && std::string(t) == "No codes", "cleared", w.events());
     w.forgetEvents();
+    auto tests = [&](uint32_t bits) {
+        w.values[METRIC_ID_SELF_TESTS] = (float)bits;
+        w.run(2);
+        testsText(w.book.state().tests, t, sizeof t);
+        return std::string(t);
+    };
+    check(tests(0) == "All 0 done" && w.book.state().tests == 0, "a car that has not said what it tests: not known");
+    check(tests(0x07E9E9) == "3 of 8 done, open: Oxygen sensor, Oxygen heater, Exhaust recirc., Secondary air, Catalyst", "its self-tests, just cleared", t);
+    check(tests(0x07E901) == "7 of 8 done, open: Catalyst", "...one left", t);
+    check(w.events().empty(), "...no news yet", w.events());
+    check(tests(0x07E900) == "All 8 done" && w.events() == "self_tests_done", "all done: said once", w.events());
+    w.run(5);
+    tests(0);
+    check(w.events() == "self_tests_done" && w.book.state().tests == 0x07E900, "nothing said is no change", w.events());
+    eventText(w.book.state().event[0], t, sizeof t);
+    check(std::strstr(t, "\"tests\":8"), "...how many", t);
+    w.forgetEvents();
     w.values[METRIC_ID_COOLANT_TEMP] = 109;
     w.run(2);
     w.values[METRIC_ID_COOLANT_TEMP] = 100;

@@ -31,7 +31,8 @@ SHARED = ["include/Palette.h", "include/TelltaleIcons.h", "src/ui/Telltales.h",
           "src/ui/Telltales.cpp", "src/ui/PerfTimer.h", "src/ui/PerfTimer.cpp",
           "src/ui/DriveViews.h", "src/ui/DriveViews.cpp", "src/ui/AutoScreen.h",
           "src/ui/AutoScreen.cpp", "src/ui/FastDraw.h", "src/ui/FastDraw.cpp",
-          "src/ui/NumText.h", "src/telemetry/TelemetryStore.h",
+          "src/ui/NumText.h", "src/ui/CarBook.h", "src/ui/CarBook.cpp",
+          "src/ui/HealthViews.h", "src/ui/HealthViews.cpp", "src/telemetry/TelemetryStore.h",
           "src/telemetry/TelemetryStore.cpp", "tools/embed_studio.py",
           "tools/make_icons.py", "tools/telltale_icons.json"]
 SKIP_DIRS = {"build", "shots", "__pycache__"}
@@ -178,6 +179,8 @@ def main():
     same(["master/include/DtcText.h", S1 + "/include/DtcText.h",
           S2 + "/include/DtcText.h", "nodes/home-assistant/include/DtcText.h"],
          "DtcText.h in master, both screens and the Home Assistant node")
+    same([S1 + "/include/SelfTests.h", S2 + "/include/SelfTests.h", "nodes/home-assistant/include/SelfTests.h"],
+         "SelfTests.h in both screens and the Home Assistant node")
     same(["master/include/AirPacket.h", "nodes/lib/TelemetryListener/AirPacket.h"],
          "AirPacket.h (the master's API by radio) in master and the listener nodes")
     for f in SHARED:

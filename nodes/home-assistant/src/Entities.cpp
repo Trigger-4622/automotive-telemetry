@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "DtcText.h"
+#include "SelfTests.h"
 #include "Texts.h"
 
 const Row *catalogueFind(uint16_t id) {
@@ -24,7 +25,7 @@ const Row *catalogueFind(uint16_t id) {
 
 const char *const BOOK_EVENT_NAMES[EV_TYPES] = {
     "", "drive_started", "drive_finished", "refuelled", "trouble_code", "codes_cleared",
-    "check_engine_on", "check_engine_off", "misfire", "overheating"
+    "check_engine_on", "check_engine_off", "misfire", "overheating", "self_tests_done"
 };
 
 uint16_t sameValueAs(uint16_t id) { return id == METRIC_ID_SSM_ODOMETER ? METRIC_ID_ODOMETER : id; }
@@ -208,6 +209,8 @@ bool ownText(const Row &r, const LogBook &book, const NodeFigures &f, const Name
         case OWN_ARRIVED:       return when(s.arrivedAt);
         case OWN_HEARD:         return when(s.heardAt);
         case OWN_CODES_TEXT:    if (!s.codesKnown) return false; codesText(s, out, cap); return true;
+        case OWN_TESTS_TEXT:    if (!s.tests) return false; testsText(s.tests, out, cap); return true;
+        case OWN_TESTS_LEFT:    return num(selfTestsOpen(s.tests), s.tests != 0);
 
         case OWN_DRIVE_START:   return some && when(d.started);
         case OWN_DRIVE_END:     return some && !s.driving && when(d.ended);
@@ -311,6 +314,19 @@ void codesText(const BookState &s, char *out, size_t cap) {
     if (!s.codes) o.add("No codes");
 }
 
+void testsText(uint32_t tests, char *out, size_t cap) {
+    TextOut o(out, cap);
+    const int there = selfTestsThere(tests), open = selfTestsOpen(tests);
+    if (!open) { o.add("All %d done", there); return; }
+    o.add("%d of %d done, open: ", there - open, there);
+    const char *between = "";
+    for (int i = 0; i < SELF_TESTS; i++) {
+        if (!selfTestOpen(i, tests)) continue;
+        o.add("%s%s", between, selfTest(i, tests).name);
+        between = ", ";
+    }
+}
+
 bool codesAttributes(const BookState &s, char *out, size_t cap) {
     TextOut o(out, cap);
     o.add("{\"codes\":[");
@@ -373,6 +389,9 @@ bool eventText(const BookEvent &e, char *out, size_t cap) {
             break;
         case EV_OVERHEATING:
             o.add(",\"coolant\":%.0f", (double)e.a);
+            break;
+        case EV_TESTS_DONE:
+            o.add(",\"tests\":%.0f", (double)e.a);
             break;
         default: break;
     }

@@ -903,7 +903,7 @@ static int obdData(uint8_t pid, uint8_t *d) {
     const double t = elapsedS();
     auto pct = [](double p) { return (uint8_t)std::lround(std::max(0.0, std::min(100.0, p)) * 2.55); };
     switch (pid) {
-        case 0x01: d[0] = 0x00; d[1] = 0x07; d[2] = 0x65; d[3] = 0x04; return 4;
+        case 0x01: d[0] = 0x00; d[1] = (uint8_t)(ecu.selfTests >> 16); d[2] = (uint8_t)(ecu.selfTests >> 8); d[3] = (uint8_t)ecu.selfTests; return 4;
         case 0x03: d[0] = 2; d[1] = 0; return 2;
         case 0x04: d[0] = pct(v.throttle * 0.8 + 15); return 1;
         case 0x05: d[0] = (uint8_t)(v.coolant + 40); return 1;

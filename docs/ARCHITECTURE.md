@@ -57,7 +57,7 @@ MetricEntry (7 B): uint16 metric_id · float value · uint8 flags
 - Flags: `bit 0` VALID, `bit 1` WARNING, `bit 2` CRITICAL, `bit 3` NIGHT (set globally on each entry).
 - More than 28 active metrics are split across consecutive frames in a burst; listeners merge by `metric_id`.
 - Values are sent when changed, plus a 300 ms keep-alive (screens mark values stale after 1.5 s). Switches and gear positions (`0x12xx`, `0x21xx`, `GEAR_LEVER`) repeat across the next two bursts to handle unacknowledged radio loss.
-- ID ranges (`269` named entries in `master/tools/known_catalogue.py`):
+- ID ranges (`270` named entries in `master/tools/known_catalogue.py`):
   - `0x01xx` / `0x03xx`: OBD-II Mode 01 PIDs
   - `0x04xx`: ECM/TCM trouble codes (`DTC_TOTAL`, `DTC_1..8`)
   - `0x10xx`: Powertrain, chassis, CVT ratio/temp/slip, road pitch/roll/grade, power (`POWER_KW`), economy

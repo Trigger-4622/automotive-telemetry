@@ -1,5 +1,5 @@
 {
- "_doc": "REGULAR round for the 2010 Legacy BM 2.0 CVT - in the driver's sight beside the race round; the car's own health. Home: the dash (speed, gear, RPM, fuel, coolant). Swipe: coolant (big), vitals (coolant, CVT fluid, battery, intake air), fuel (this km, last km, level, flow), the CVT, engine (knock, timing, A/F learning, load), trip (odometer, oil change due, outside, trouble codes), diagnostics. By itself, only for the car's own condition: coolant at 103 C (held 3 s), the CVT with its fluid at 110 C (held 5 s), the drive's misfires by cylinder on a single one (and 10 s after it), the engine figures when the ECU has pulled 4 deg of timing for three readings above 1000 rpm, the fuel at 12 % (10 s, once), the vitals when the battery reads 12.8 V or less above 1500 rpm for 10 s; and the car with its path in R, the car from above in P or with a door open. The only one of the three that pops a card: the car's lamps, the watchdog's coolant (103 / 108) and CVT fluid (110 / 120), ICE RISK, VOLTAGE HIGH. No network block.",
+ "_doc": "REGULAR round for the 2010 Legacy BM 2.0 CVT - in the driver's sight beside the race round; the car's own health. Home: the dash (speed, gear, RPM, fuel, coolant). Swipe: coolant (big), vitals (coolant, CVT fluid, battery, intake air), fuel (this km, last km, level, flow), the CVT, engine (knock, timing, A/F learning, load), trip (odometer, oil change due, outside, trouble codes), diagnostics. By itself, only for the car's own condition: coolant at 103 C (held 3 s), the CVT with its fluid at 110 C (held 5 s), the drive's misfires by cylinder on a single one (and 10 s after it), the engine figures when the ECU has pulled 4 deg of timing for three readings above 1000 rpm, the fuel at 12 % (10 s, once), the vitals when the battery reads 12.8 V or less above 1500 rpm for 10 s, the car's computers when one stops talking (which one, and for how long; 30 s of it, and 15 s after it talks again); and the car with its path in R, the car from above in P or with a door open. The only one of the three that pops a card: the car's lamps, the watchdog's coolant (103 / 108) and CVT fluid (110 / 120), ICE RISK, VOLTAGE HIGH. No network block.",
  "version": 7,
  "global": {
   "smoothing_alpha": 0.35,
@@ -556,6 +556,66 @@
     }
    ],
    "swipe": false
+  },
+  {
+   "id": "computers",
+   "type": "computers",
+   "label": "COMPUTERS",
+   "computers": [
+    {
+     "label": "Engine",
+     "metric_id": "0x1013",
+     "metric_id_2": "0x1014",
+     "metric_id_3": "0x1219",
+     "ignition": true
+    },
+    {
+     "label": "Gearbox",
+     "metric_id": "0x1012",
+     "metric_id_2": "0x1018",
+     "metric_id_3": "0x1011",
+     "ignition": true
+    },
+    {
+     "label": "Brakes",
+     "metric_id": "0x1008",
+     "metric_id_2": "0x100B",
+     "metric_id_3": "0x100E"
+    },
+    {
+     "label": "Handbrake",
+     "metric_id": "0x101C",
+     "metric_id_2": "0x1205"
+    },
+    {
+     "label": "Dash",
+     "metric_id": "0x1020",
+     "metric_id_2": "0x01A6"
+    },
+    {
+     "label": "Body",
+     "metric_id": "0x1210",
+     "metric_id_2": "0x1211",
+     "metric_id_3": "0x1214"
+    },
+    {
+     "label": "Steering",
+     "metric_id": "0x3027",
+     "ignition": true
+    }
+   ],
+   "show_telltales": false,
+   "swipe": false,
+   "hold_ms": 0,
+   "max_s": 30,
+   "back_after_s": 15,
+   "show_when": [
+    {
+     "metric_id": "0xE001",
+     "op": ">=",
+     "value": 1
+    }
+   ]
   },
   {
    "id": "reversing",

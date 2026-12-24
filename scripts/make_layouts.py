@@ -7,7 +7,7 @@ pass (2026-12-19). Three displays in the car at once:
 
 and the rectangle's own daily.json for a rectangle on its own.
 
-Every metric is one the car's master publishes (config26); every rule threshold is set
+Every metric is one the car's master publishes (config29); every rule threshold is set
 from the car's own drives (master/tools/drive_stats.py on Dec 2 08:55, Dec 2 09:34 and Dec 4):
 normal driving peaked at 0.44 g across, 0.25 g braking, 0.30 g accelerating, a 9.6 %
 grade held 3 s, coolant 96 C, CVT fluid 62 C, 14.0-14.5 V charging (12.9-13.4 V for the
@@ -40,6 +40,21 @@ WFL, WFR, WRL, WRR, LATG, LONG, YAW = "0x1008", "0x1009", "0x100A", "0x100B", "0
 ATF, TURBINE, TORQUE, TORQUE_REQ, CVT_RATIO = "0x1011", "0x1012", "0x1013", "0x1014", "0x1018"
 FLOW, GRADE, ECON, ECON_LAST, POWER, TC_SLIP = "0x1020", "0x1023", "0x1024", "0x1025", "0x1026", "0x1027"
 DOOR_OPEN, TRUNK, HOOD, OIL_DUE = "0x1204", "0x1214", "0x1215", "0x1F10"
+SILENT = "0xE001"                    # the display's own: car computers silent now (CarBook.h)
+
+# The car's computers, each by values that only its own frames carry (0x231 and 0x232; 0x253
+# and 0x252; 0x334 and 0x331; 0x4B1; 0x705 and 0x491; 0x432; 0x002) and that the master
+# neither asks for nor works out itself. "ignition": those that stop the moment it is switched
+# off (all three within 60 ms); the others talk on for half a minute and more (Dec 2).
+COMPUTERS = [
+    {"label": "Engine", "metric_id": TORQUE, "metric_id_2": TORQUE_REQ, "metric_id_3": "0x1219", "ignition": True},
+    {"label": "Gearbox", "metric_id": TURBINE, "metric_id_2": CVT_RATIO, "metric_id_3": ATF, "ignition": True},
+    {"label": "Brakes", "metric_id": WFL, "metric_id_2": WRR, "metric_id_3": YAW},
+    {"label": "Handbrake", "metric_id": "0x101C", "metric_id_2": "0x1205"},
+    {"label": "Dash", "metric_id": FLOW, "metric_id_2": ODO},
+    {"label": "Body", "metric_id": "0x1210", "metric_id_2": "0x1211", "metric_id_3": TRUNK},
+    {"label": "Steering", "metric_id": "0x3027", "ignition": True},      # his own channel for the angle sensor
+]
 
 # ── limits for this engine and gearbox ─────────────────────────────────────────
 COOL_WARN, COOL_CRIT = 103, 108      # normal 83-96 C, the fans at ~96
@@ -143,6 +158,10 @@ R_KNOCK = {"hold_ms": KNOCK_HOLD_MS, "max_s": 12, "back_after_s": 6,     # drivi
                          {"metric_id": RPM, "op": ">=", "value": 1000}]}
 R_FUEL_LOW = {"hold_ms": 10000, "max_s": 10, "back_after_s": 2,
               "show_when": [{"metric_id": FUEL, "op": "<=", "value": 12}]}
+# One of the car's computers has stopped talking (P1718 is the gearbox's): half a minute of it,
+# and a quarter after it talks again. The page says it all: its lamp's card stays away.
+R_SILENT = {"hold_ms": 0, "max_s": 30, "back_after_s": 15,
+            "show_when": [{"metric_id": SILENT, "op": ">=", "value": 1}]}
 R_CHARGING = {"hold_ms": 10000, "max_s": 15, "back_after_s": 5,     # driving, not the first idle
               "show_when": [{"metric_id": BATT, "op": "<=", "value": 12.8},
                             {"metric_id": RPM, "op": ">=", "value": 1500}]}
@@ -207,7 +226,7 @@ L_OVERREV = {"enabled": True, "metric_id": RPM, "rule": "above", "threshold": RE
 CHARGING = {"threshold": 12.6, "hysteresis": 0.3, "debounce_ms": 20000}   # not the first minute's 12.9 V
 COOLANT_HOT = {"threshold": COOL_CRIT, "hysteresis": 3}
 NO_SOURCE = {"oil": False, "cruise": False}       # no oil pressure or cruise signal on this car
-ALL_BUILTIN = ("mil", "codes", "service", "oil", "charging", "coolant_hot", "coolant_cold", "seatbelt",
+ALL_BUILTIN = ("mil", "codes", "silent", "service", "oil", "charging", "coolant_hot", "coolant_cold", "seatbelt",
                "door", "parking_brake", "low_fuel", "knock", "high_beam", "lights", "cruise",
                "turn_left", "turn_right")
 
@@ -278,6 +297,19 @@ def tach(sid="rpm", rule=None):
 
 GT = {"dial_face": False, "texture": "gt"}
 
+
+def health(*types):
+    """The pages about the car's health (HealthViews.h), in the owner's car."""
+    kinds = {
+        "engine_map": screen("map", "engine_map", "ENGINE MAP", load_metric=TORQUE, load_step=30),
+        "battery": screen("battery", "battery", "BATTERY"),
+        "fuel_test": screen("tanks", "fuel_test", "FUEL TEST", fill_pct=12),
+        "inspection": screen("inspection", "inspection", "INSPECTION CHECK"),
+        "computers": screen("computers", "computers", "COMPUTERS", computers=COMPUTERS),
+    }
+    return [kinds[t] for t in types]
+
+
 # ══════════════════════════════ regular round ══════════════════════════════════
 old = keep("screens/screen1-round/layouts/daily.json")
 rev = bare(found(old, "park")); rev.update(copy.deepcopy(R_REVERSE))
@@ -291,7 +323,8 @@ regular = {
             "the CVT with its fluid at 110 C (held 5 s), the drive's misfires by cylinder on a single one "
             "(and 10 s after it), the engine figures when the ECU has pulled 4 deg of timing for three readings above 1000 rpm, "
             "the fuel at 12 % (10 s, once), the vitals when the battery reads 12.8 V or less above 1500 rpm "
-            "for 10 s; and the car with its path in R, the car from above in P or with a door open. The "
+            "for 10 s, the car's computers when one stops talking (which one, and for how long; 30 s of it, and "
+            "15 s after it talks again); and the car with its path in R, the car from above in P or with a door open. The "
             "only one of the three that pops a card: the car's lamps, the watchdog's coolant (103 / 108) and "
             "CVT fluid (110 / 120), ICE RISK, VOLTAGE HIGH. No network block.",
     "version": 7,
@@ -306,6 +339,7 @@ regular = {
         screen("trip", "text_list", "TRIP", rows=[dict(C["odo"], label="ODO")] + cells("oil_due", "outside", "codes"),
                **GT),
         quad("rough", "MISFIRES", cells("misfire"), dict(R_MISFIRE, swipe=False), **GT),
+        dict(health("computers")[0], show_telltales=False, swipe=False, **copy.deepcopy(R_SILENT)),
         rev, parked,
         screen("diag", "diag"),
     ],
@@ -367,7 +401,11 @@ race_rect = {
             "driver's sight beside the two round screens, which carry every alert: the rest of the "
             "information, to swipe through when stopped or for a passenger. The track dash (speed, RPM, gear; "
             "coolant, CVT fluid, IAT, battery; knock, torque, throttle, brake), car info (consumption this km "
-            "and last, flow, fuel, odometer, oil change due, outside, trouble codes), vitals as bars, engine "
+            "and last, flow, fuel, odometer, oil change due, outside, trouble codes), the engine map (fuel "
+            "correction by revs and torque; a tap turns to the timing pulled for knock and to the misfires), the "
+            "battery (current in and out since the start, what the last stop cost), the fuel test (this tank "
+            "against the ones before), the inspection check (the car's self-tests), the car's computers (which "
+            "talk, and which have been silent), vitals as bars, engine "
             "(knock, timing, learned timing, A/F learning and correction, lambda, load, MAP), AVCS and fuel "
             "(both intake cams and their valves, injector pulse, purge, rear O2, MAF), powertrain (torque made "
             "and asked, power, throttle, pedal, turbine speed, converter slip, ratio), chassis (the four wheels, "
@@ -380,6 +418,7 @@ race_rect = {
     "screens": [
         rd,
         info,
+    ] + health("engine_map", "battery", "fuel_test", "inspection", "computers") + [
         screen("vitals", "bars", "VITALS", rows=cells("coolant", "atf", "iat", "batt", "fuel", "outside")),
         quad("engine", "ENGINE", cells("knock", "timing", "learned", "af_learn", "af_corr", "lambda", "load", "map")),
         quad("avcs", "AVCS & FUEL", cells("vvt_r", "vvt_l", "ocv_r", "ocv_l", "inj", "cpc", "o2r", "maf")),
@@ -424,7 +463,9 @@ daily_rect = {
     "_doc": "DAILY (480x272) for the 2010 Legacy BM 2.0 CVT, for a rectangle on its own (in the owner's car "
             "the rectangle runs race.json beside two round screens). Swipe: the BM's digital dash (coolant, "
             "CVT fluid, outside, battery; this km and the last, knock, fuel), the analog dash, economy and "
-            "trip, engine, the CVT, attitude, G-meter, timers, diagnostics. By themselves: the CVT screen in "
+            "trip, engine, the CVT, attitude, G-meter, timers, the engine map, the battery, the fuel test, the "
+            "inspection check, the car's computers, diagnostics. By themselves: the car's computers when one "
+            "stops talking, the CVT screen in "
             "the manual gate or with its fluid at 110 C, the engine figures on knock, the drive's misfires by "
             "cylinder on a single one (not in the swipe order), the attitude on a 10 % road, the car with its path in R, "
             "the car from above in P or with a door open. Cards: the car's lamps, ICE RISK, CVT HOT, VOLTAGE "
@@ -444,6 +485,8 @@ daily_rect = {
         screen("horizon", "horizon", "ATTITUDE", R_STEEP, range=20),
         screen("gmeter", "gmeter", "G-METER", max_g=0.8),
         screen("perf", "perf", "TIMERS"),
+    ] + health("engine_map", "battery", "fuel_test", "inspection") + [
+        dict(health("computers")[0], show_telltales=False, **copy.deepcopy(R_SILENT)),
         screen("rough", "bars", "MISFIRES THIS DRIVE, BY CYLINDER", dict(R_MISFIRE, swipe=False), rows=cells("misfire", "knock", "lambda")),
         rev, parked,
         screen("diag", "diag"),
@@ -542,8 +585,8 @@ generic_round = {
             "what every such car's master can give - standard OBD-II PIDs, where the car supports them. Home: "
             "the dash (speed, RPM, fuel, coolant). Swipe: coolant (big), vitals (coolant, oil, battery, intake "
             "air), engine (load, timing, the bank 1 fuel trims), air (throttle, MAP, MAF, boost), fuel (level, "
-            "rate, outside, trouble codes), the timers, trip (odometer, oil change due, outside, codes), "
-            "diagnostics. By itself: the coolant gauge at 105 C (held 3 s), the vitals when the battery reads "
+            "rate, outside, trouble codes), the timers, trip (odometer, oil change due, outside, codes), the "
+            "inspection check (the car's self-tests), diagnostics. By itself: the coolant gauge at 105 C (held 3 s), the vitals when the battery reads "
             "12.8 V or less above 1500 rpm for 10 s, the fuel at 10 % (10 s, once). No redline or shift light - "
             "set them in the Gauge Studio for the car.",
     "version": 7,
@@ -557,6 +600,7 @@ generic_round = {
         quad("fuel", "FUEL", gcells("fuel", "rate", "outside", "codes"), GR_FUEL_LOW, **GT),
         screen("perf", "perf", "TIMERS"),
         screen("trip", "text_list", "TRIP", rows=gcells("odo", "oil_due", "outside", "codes"), **GT),
+        screen("inspection", "inspection", "INSPECTION"),
         screen("diag", "diag"),
     ],
     "warnings": {"enabled": True, "strip": True, "strip_position": "bottom", "strip_mode": "peek",
@@ -582,7 +626,9 @@ generic_cluster = {
             "only, where the car supports them. Swipe: the dash (speed, RPM; coolant, oil, intake air, battery; "
             "load, timing, throttle, fuel), engine (load, timing, fuel trims, MAF, MAP, boost, lambda), vitals as "
             "bars, trip (fuel level and rate, outside, barometer, odometer, oil change due, codes, catalyst), "
-            "inputs over 30 s, the timers, diagnostics. By itself: the vitals at 105 C coolant (held 3 s), the "
+            "inputs over 30 s, the timers, the engine map (the long-term fuel trim by revs and load), the fuel "
+            "test (this tank against the ones before), the inspection check (the car's self-tests), "
+            "diagnostics. By itself: the vitals at 105 C coolant (held 3 s), the "
             "trip at 10 % fuel; a battery not charging lights the strip's lamp. No redline or shift light - set them in the "
             "Gauge Studio for the car.",
     "version": 7,
@@ -598,6 +644,9 @@ generic_cluster = {
                series=[{"metric_id": THROTTLE, "label": "THROTTLE", "units": "%", "decimals": 0, "color": "#69F0AE"},
                        {"metric_id": LOAD, "label": "LOAD", "units": "%", "decimals": 0, "color": "#00E5FF"}]),
         screen("perf", "perf", "TIMERS"),
+        screen("map", "engine_map", "ENGINE MAP", load_metric=LOAD, load_step=15),      # no torque in OBD-II's Nm
+        screen("tanks", "fuel_test", "FUEL TEST", fill_pct=12),
+        screen("inspection", "inspection", "INSPECTION CHECK"),
         screen("diag", "diag"),
     ],
     "warnings": {"enabled": True, "strip": True, "strip_position": "bottom", "strip_mode": "always",

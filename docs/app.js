@@ -315,7 +315,7 @@ void onDataRecv(const uint8_t *mac, const uint8_t *buf, int len) {
       mqttPublish("car/state/fuel_pct", m.value);
   }
 }`,
-    foot: '269 named metric IDs in master/tools/known_catalogue.py, byte-identical MasterPacket.h across all nodes.'
+    foot: '270 named metric IDs in master/tools/known_catalogue.py, byte-identical MasterPacket.h across all nodes.'
   },
   packet: {
     code:
@@ -388,6 +388,11 @@ const SHOTS = [
   { cat: 'cluster', shape: 'wide', id: 'perf', title: 'Performance timers', src: 'assets/sim/cluster/perf_timers.png', desc: '0–100 km/h, 80–120 km/h, and 1/4-mile runs on the master clock.' },
   { cat: 'cluster', shape: 'wide', id: 'park', title: 'Steering wheel lock', src: 'assets/sim/cluster/parking_wheel.png', desc: 'Auto-opens in reverse; shows wheel angle relative to full lock.' },
   { cat: 'cluster', shape: 'wide', id: 'car', title: 'Car from above', src: 'assets/sim/cluster/car_overview.png', desc: 'Open doors, boot, bonnet, lights, and curved corner trajectory.' },
+  { cat: 'cluster', shape: 'wide', id: 'engine_map', title: 'Engine map', src: 'assets/sim/cluster/engine_map.png', desc: 'Fuel correction, timing pulled and misfires, each where in the revs and the load it happened.' },
+  { cat: 'cluster', shape: 'wide', id: 'battery', title: 'Battery', src: 'assets/sim/cluster/battery.png', desc: 'Current in or out since the start, and what the last stop cost.' },
+  { cat: 'cluster', shape: 'wide', id: 'fuel_test', title: 'Fuel test', src: 'assets/sim/cluster/fuel_test.png', desc: 'This tank against the ones before: timing pulled, misfires, consumption, correction.' },
+  { cat: 'cluster', shape: 'wide', id: 'inspection', title: 'Inspection check', src: 'assets/sim/cluster/inspection.png', desc: 'The engine computer\'s own tests, done and still open, as an inspection reads them out.' },
+  { cat: 'cluster', shape: 'wide', id: 'computers', title: 'Silent computer', src: 'assets/sim/cluster/computers.png', desc: 'Which of the car\'s computers talk, and the one that has stopped.' },
   { cat: 'cluster', shape: 'wide', id: 'watchdog', title: 'Watchdog alert', src: 'assets/sim/cluster/watchdog_overheat.png', desc: 'Critical raw-value limit banner; tap to mute for 30 s.' },
   { cat: 'cluster', shape: 'wide', id: 'dtc', title: 'Trouble code card', src: 'assets/sim/cluster/dtc_card.png', desc: 'ECM/TCM code number with description from shared DtcText.h.' },
   { cat: 'cluster', shape: 'wide', id: 'diag', title: 'Diagnostics', src: 'assets/sim/cluster/diagnostics.png', desc: 'ESP-NOW rate, drops, heap, PSRAM, touch state, and GPIO scanner.' },
@@ -398,6 +403,11 @@ const SHOTS = [
   { cat: 'round', shape: 'round', id: 'overrev', title: 'OVER-REV state', src: 'assets/sim/round/race_overrev.png', desc: 'Triggers under any race screen at 6500 rpm without covering the needle.' },
   { cat: 'round', shape: 'round', id: 'cvt_r', title: 'CVT (drive D2)', src: 'assets/sim/round/cvt.png', desc: 'Virtual step, pulley ratio, OPEN/SLIP/LOCK pill, and slip RPM.' },
   { cat: 'round', shape: 'round', id: 'hor_r', title: 'Slope & bank', src: 'assets/sim/round/attitude.png', desc: 'Experimental round horizon showing road grade % and bank angle.' },
+  { cat: 'round', shape: 'round', id: 'engine_map_r', title: 'Engine map', src: 'assets/sim/round/engine_map.png', desc: 'Fuel correction, timing pulled and misfires, each where in the revs and the load it happened.' },
+  { cat: 'round', shape: 'round', id: 'battery_r', title: 'Battery', src: 'assets/sim/round/battery.png', desc: 'Current in or out since the start, and what the last stop cost.' },
+  { cat: 'round', shape: 'round', id: 'fuel_test_r', title: 'Fuel test', src: 'assets/sim/round/fuel_test.png', desc: 'This tank against the ones before: timing pulled, misfires, consumption, correction.' },
+  { cat: 'round', shape: 'round', id: 'inspection_r', title: 'Inspection check', src: 'assets/sim/round/inspection.png', desc: 'The engine computer\'s own tests, done and still open, as an inspection reads them out.' },
+  { cat: 'round', shape: 'round', id: 'computers_r', title: 'Silent computer', src: 'assets/sim/round/computers.png', desc: 'Which of the car\'s computers talk, and the one that has stopped.' },
   { cat: 'round', shape: 'round', id: 'arc', title: 'Coolant arc', src: 'assets/sim/round/coolant_arc.png', desc: 'Single-metric arc gauge with threshold color and lamp strip.' },
   { cat: 'round', shape: 'round', id: 'hot', title: 'Coolant warning', src: 'assets/sim/round/coolant_hot.png', desc: 'Daily round warning card triggered at 103 °C (held 3 s).' },
   { cat: 'round', shape: 'round', id: 'quad_r', title: '4-way split', src: 'assets/sim/round/powertrain_quad.png', desc: 'Compact four-metric view with persistent warning strip.' },
@@ -544,7 +554,9 @@ const STATUS_ROWS = [
   { name: 'Road slope & bank (horizon)', area: 'Displays', status: 'exp', detail: 'ROAD_PITCH, ROAD_ROLL, ROAD_GRADE from taught VDC accelerometers plus Car tab "Level here" offset and horizon gauge.', ref: 'DriveViews.cpp' },
   { name: 'Adafruit CAN Pal & CAN pins', area: 'Master', status: 'exp', detail: 'TJA1051T/3 support with SLNT silent pin following TX pad, plus runtime-configurable can_tx / can_rx GPIOs.', ref: 'MasterConfig.cpp' },
   { name: 'Other Subaru CAN profiles', area: 'Master', status: 'exp', detail: 'Tested via QEMU candump replays of 2012 Impreza and 2017 Forester logs; presets and RPM width fix pending Phase 1.', ref: 'test_qemu/' },
-  { name: 'Home/garage MQTT & relay nodes', area: 'Platform', status: 'exp', detail: 'Protocol and C++ listener pattern work today; reference firmware sketches under nodes/ are scheduled in Phase 4.', ref: 'docs/ROADMAP.md' }
+  { name: 'The car\'s health in five pages', area: 'Displays', status: 'exp', detail: 'Engine map, battery, fuel test, inspection check and silent computers, worked out and remembered on the display from what the master passes on.', ref: 'CarBook.cpp' },
+  { name: 'Home Assistant node', area: 'Platform', status: 'exp', detail: 'At home by a window: every value of the car as an entity over MQTT, its recorded drives fetched over ESP-NOW, with fuel, times, a route picture and events.', ref: 'nodes/home-assistant/' },
+  { name: 'Relay controller node', area: 'Platform', status: 'exp', detail: 'Relays and PWM outputs from the car\'s values, in a safe state when they stop.', ref: 'nodes/relay-controller/' }
 ];
 
 function initStatusTable() {

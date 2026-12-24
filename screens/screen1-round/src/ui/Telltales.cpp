@@ -7,6 +7,7 @@
 
 #include <math.h>
 
+#include "CarBook.h"    // LOCAL_ID_SILENT
 #include "DtcText.h"    // the only file here that includes it (its table is static)
 #include "HardwareConfig.h"
 #include "MasterPacket.h"
@@ -114,6 +115,14 @@ void Telltales::loadDefaults() {
              ICON_MIL, LampTone::Amber, METRIC_ID_DTC_TOTAL, LampRule::Above, 0.5f, 0.0f);
     l->codes = true;  l->cardOnly = true;  l->strip = false;
     l->popup = LampPopup::Once;  l->popupSecs = 12;
+
+    // One of the car's computers has stopped talking while the others go on -
+    // what sets a P1718 (CarBook.h: only where the layout has their page). Its
+    // card names the computer; a moment later than a rule would bring up that
+    // page, which says it itself, and on for a while after it talks again.
+    l = &add("silent", "COMPUTER SILENT", "THE OTHERS TALK ON",
+             ICON_WARN, LampTone::Amber, LOCAL_ID_SILENT, LampRule::Above, 0.5f, 0.0f);
+    l->popup = LampPopup::Once;  l->popupSecs = 20;  l->debounceMs = 1500;  l->holdMs = 10000;
 
     // Oil change due, from the odometer and the interval set on the master:
     // amber for the last 500 km, like the car's own service reminder.

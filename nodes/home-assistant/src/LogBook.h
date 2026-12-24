@@ -48,7 +48,7 @@ struct Drive {
 
 enum BookEventType : uint8_t {
     EV_NONE, EV_DRIVE_STARTED, EV_DRIVE_FINISHED, EV_REFUELLED, EV_TROUBLE_CODE, EV_CODES_CLEARED,
-    EV_MIL_ON, EV_MIL_OFF, EV_MISFIRE, EV_OVERHEATING, EV_TYPES
+    EV_MIL_ON, EV_MIL_OFF, EV_MISFIRE, EV_OVERHEATING, EV_TESTS_DONE, EV_TYPES
 };
 extern const char *const BOOK_EVENT_NAMES[EV_TYPES];   ///< "drive_finished"... ([0] unused).
 
@@ -60,7 +60,7 @@ struct BookEvent {
 };
 
 struct BookState {
-    static constexpr uint32_t MAGIC = 0x424B3031;   ///< "10KB": another layout is another magic.
+    static constexpr uint32_t MAGIC = 0x424B3032;   ///< "10KB": another layout is another magic.
     static constexpr size_t KEEP_DRIVES = 20, KEEP_EVENTS = 12, KEEP_CODES = 8, KEEP_FILES = 64;
     uint32_t magic = MAGIC;
     uint32_t size = 0;
@@ -82,6 +82,7 @@ struct BookState {
     uint8_t  driving = 0;                           ///< `now` is a drive that has not ended.
     uint8_t  mil = 0, milKnown = 0, codesKnown = 0, codes = 0;
     uint32_t code[KEEP_CODES] = {0};
+    uint32_t tests = 0;                             ///< The car's self-tests (SelfTests.h), 0 = not known.
     double   odometer = -1;                         ///< Last one heard, km.
     Drive    now;                                   ///< This drive, or the last one.
     Drive    last[KEEP_DRIVES];                     ///< Newest first.

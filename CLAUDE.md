@@ -36,9 +36,11 @@ python master/test_host/portal_live.py                         # the master's po
 python master/test_host/run.py portal_teach                    # the portal's teach-by-doing analysis, in Node
 python screens/screen1-round/test_host/run.py [scenario]       # screen renders -> test_host/shots/*.png
 python screens/screen1-round/test_host/run.py studio_page      # the studio page against the firmware, in Node
+VALUES=d1.txt,d2.txt python screens/screen1-round/test_host/run.py replay_values   # recorded drives, as the displays receive them, through the pages about the car's health (test_host/README.md)
 python3 -m platformio run -d master           # firmware build (also screens/screen1-round, screens/screen2-cluster); `pio run -d ...` on the owner's PC
 python3 -m platformio run -d master -e generic # another car-type fork's master (-e subaru); the default env, master-bridge, is the owner's car
 python scripts/owner_car_unchanged.py [--psram] [scenario ...]   # every scenario of main, on main and here: CAN + ESP-NOW traffic must be identical
+python scripts/owner_car_unchanged.py --new 0x0501   # ...where this checkout passes on one value more: all the same without its row, and with it the car asked the same as often
 python master/test_qemu/run.py [--readers] [--extra-ids 45] [--seconds 600]   # the real master firmware in Espressif's QEMU (needs $QEMU_ESP32S3; not in test_all)
 python master/test_qemu/run.py --replay drive.log [--settings cfg.json]   # ...fed a recorded candump log (a real Subaru's: test_qemu/README.md)
 python master/test_qemu/run.py --replay d1.log --once --flash two.bin     # ...one drive, the car off; run d2.log on two.bin after: a power cycle between drives
@@ -146,12 +148,14 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   byte-identical in master and both screens - and in the listener nodes
   (`nodes/lib/TelemetryListener/MasterPacket.h`,
   `nodes/home-assistant/include/DtcText.h`); `include/AirPacket.h` in master
-  and `nodes/lib/TelemetryListener/`. Metric store sizes move together
+  and `nodes/lib/TelemetryListener/`; `include/SelfTests.h` (the car's
+  self-tests by name) in both screens and the Home Assistant node. Metric store sizes move together
   on all three nodes. DtcText.h's table is `static`: one source file per
   project includes it (DiagCodes.cpp, Telltales.cpp, Entities.cpp).
 - Shared by the two screens, change both: `include/Palette.h`,
   `include/TelltaleIcons.h`, `src/ui/Telltales.*`, `src/ui/PerfTimer.*`,
   `src/ui/DriveViews.*`, `src/ui/AutoScreen.*`, `src/ui/FastDraw.*`, `src/ui/NumText.h`,
+  `src/ui/CarBook.*`, `src/ui/HealthViews.*`,
   `src/telemetry/TelemetryStore.*`, `tools/embed_studio.py`, `tools/make_icons.py`,
   `tools/telltale_icons.json` and all of `test_host/`.
 - Generated, never edit by hand: `master/src/WebPortal.cpp` (from
@@ -1570,7 +1574,8 @@ when it does not (`lamp_hazard_switch`).
   run the same code: `nodes/test_host` (the logic; and main.cpp, page and flash on
   a stand-in board, `board/`), `nodes/test_ha` (a real Home Assistant) and
   `master/test_host` (the master's own code). What the master must not work out
-  (drives, counts, events: the law above) is worked out here.
+  (drives, counts, events: the law above) is worked out here; the car's
+  self-tests in words too (0x0501; the event `self_tests_done`).
   Drives come from the master's recordings, fetched 15 s after the car was
   switched off, the oldest first, each run through a log book of its own
   (`LogBook::replay()`, `adopt()`); live, only what is seen at home. With
@@ -1691,13 +1696,14 @@ when it does not (`lamp_hazard_switch`).
   missfires screen should pip on even a singular event", 2026-12-23; the display
   adds the counter's rises up, `"count"`: the drive's total; 20 s at most,
   `"max_s"`), the engine figures on knock, fuel at 12 %, the
-  vitals at 12.8 V above 1500 rpm - and the car in R, P or with a door open;
-  the only cards. Race round (`race.json`), the road and the driving: the RPM
+  vitals at 12.8 V above 1500 rpm, the computers when one goes silent - and the
+  car in R, P or with a door open; the only cards. Race round (`race.json`), the road and the driving: the RPM
   tach at home; by itself the G-meter on 0.45 g across or braking, the timers
   at a launch (throttle 60 % under 10 km/h), the attitude on a 10 % slope
   (3 s), the race dash in the manual gate; only SHIFT and OVER-REV light,
-  never a card. Rectangle (`race.json`): the rest of the information, car
-  info by itself in P, never a card; its `daily.json` (a rectangle on its
+  never a card. Rectangle (`race.json`, 19 pages: `MAX_DOTS` 24): the rest of
+  the information, the five about the car's health after the car info, which
+  comes by itself in P, never a card; its `daily.json` (a rectangle on its
   own) has the regular round's rules and the attitude and manual gate. Every
   threshold is from the car's drives (Dec 2 and Dec 4,
   `master/tools/drive_stats.py`): everyday driving stays under 0.45 g across, 0.25 g
@@ -1714,8 +1720,48 @@ when it does not (`lamp_hazard_switch`).
   drive every rule on both boards, the everyday cases that must bring up
   nothing included; `layout_tour_daily` and `layout_tour_race` draw every
   screen of each while cruising (`tour_*.png` in the run's renders). LVGL
-  heap, round: regular 48.5, race 39.3 of 56 KB (the regular round's dash
+  heap, round: regular 47.8, race 39.7 of 56 KB (the regular round's dash
   has no shift light: `"shift_light": false` saves 0.8 KB).
+- **The car's health, in five pages** (screens, shared `CarBook.*` and
+  `HealthViews.*`, 2026-12-24; types `engine_map`, `battery`, `fuel_test`,
+  `inspection`, `computers`; scenarios `engine_map`, `battery_page`,
+  `fuel_test_page`, `inspection_page`, `silent_computer`, `silent_card`,
+  `car_book_file`, `health_pages`, `frames_health`): what takes more than the
+  reading of the moment, worked out and remembered on the display - the law
+  above. `Book` works out only what the layout has a page for (`want()`), four
+  times a second; the map, the tanks and the silent computers are kept in
+  `/carbook.bin` (a check sum, written beside and renamed; at a stop, or after
+  5 minutes without one: a write holds the picture 0.1 s). A new field goes to
+  the end of `Kept`: a shorter file is an older one. `/api/book`, POST
+  `/api/book/clear`; the studio's Device tab.
+  A page is one LVGL object (680 bytes) with a draw callback. `paint()`
+  describes it as parts, and the same description draws them and says which
+  would look different now; what it shows is taken in `look()` alone - a tap's
+  change of layer too, or half a frame shows the old one.
+  - *Engine map*: the ECU's learned fuel correction (`SSM_AF_LEARN`), the most
+    timing pulled and the misfires (counters' rises), 5 bands of revs by 6 of
+    torque, each event where the engine was half a second before it was read.
+  - *Fuel test*: a fill-up is the level settled 90 s and 12 % up in a start's
+    first ten minutes (his swings by 8 % with the road). A tank's correction is
+    the mean of idling, light load and pulling (his: -11.5 to -6 %), so that one
+    in traffic compares with one on the motorway.
+  - *Battery*: SSM2 0x271 (current), 0x273 (temperature), 0x272 (the
+    alternator's mode); the voltage where no current is read.
+  - *Inspection*: PID 01's bytes B, C and D as one number, `SELF_TESTS`
+    0x0501, as the car sends them; `SelfTests.h` names the bits. His car has
+    eight tests: 0x07E921 on Dec 2, 0x07E901 on Dec 4 - the catalyst's open.
+  - *Computers*: each known by values only it broadcasts, never by one the
+    master asks for - the ECU answers 3 s longer than it broadcasts. At key-off
+    the engine's, the gearbox's and the steering sensor's frames stop within
+    60 ms of each other, those of the brakes, the dash, the body and the
+    handbrake 26 to 42 s later: so `"ignition"` on the first three, and all of
+    those stopping together are the ignition, not silence. The master repeats a
+    last value for `metric_ttl_ms` (his: 10 s): named 13 s after its last word.
+    Nobody named in 35 minutes of recordings with two key-offs.
+  - The display's own values for rules, lamps and gauges, never on the air:
+    0xE001 (computers silent now), 0xE002 (self-tests left); in the studio's
+    lists only (`LOCAL` in known_catalogue.py). The `silent` lamp's card names
+    the computer, and what was silent once it talks again.
 - **Backlight** (screens): `global.brightness_day` and `brightness_night`, in
   percent, held to 2-100 (never quite off: the screen is how its settings are
   reached); defaults 100 and 27 (round) / 31 (cluster), the old fixed 70 and
@@ -1725,6 +1771,12 @@ when it does not (`lamp_hazard_switch`).
 
 ## Open items
 
+- The car's health in five pages and the Home Assistant node (2026-12-24):
+  harness, builds, a real Home Assistant, and the pages with his recorded drives
+  (`replay_values`). On the car: the battery's three SSM2 values (never read
+  yet: do they answer, and is charging positive?), that a write of the book at
+  a stop shows nowhere, a fill-up; at home: the range, the radio on two
+  networks, how long a drive takes to come over.
 - Master audit (2026-12-23: the drive log, lost SSM2 answers, `FlashWrite`,
   `ageAt`, 400 fields again, "Scan all ECUs" crashing with a computer
   added by hand below 0x700): harness, builds and QEMU with the car's drive of

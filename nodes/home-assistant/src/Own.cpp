@@ -20,6 +20,8 @@ const Row OWN[] = {
     TIME(OWN_ARRIVED,      Car, "arrived_home", "Arrived home", "mdi:home-import-outline"),
     TIME(OWN_HEARD,        Car, "last_heard", "Last heard", "mdi:access-point"),
     {OWN_CODES_TEXT, Kind::Text, Group::Car, Pace::Fast, 0, ROW_KEPT, 0, 0, "codes_list", "Trouble code list", "", "", "mdi:car-wrench", nullptr},
+    {OWN_TESTS_TEXT, Kind::Text, Group::Car, Pace::Fast, 0, ROW_KEPT, 0, 0, "self_tests", "Self-tests", "", "", "mdi:clipboard-check-outline", nullptr},
+    NUM(OWN_TESTS_LEFT, Car, Fast, 0, 'm', 1, "self_tests_left", "Self-tests left", "", "", "mdi:clipboard-text-clock-outline"),
     {OWN_EVENT,   Kind::Event,   Group::Car, Pace::Fast, 0, 0, 0, 0, "event", "Event", "", "", "mdi:car-clock", nullptr},
 
     /* This drive, or the last one. */

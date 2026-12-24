@@ -1025,6 +1025,7 @@ const nm=id=>{const s=own(id);return s?s.name:META[id]?META[id][0]:hex(id,4)};
 const un=id=>META[id]?META[id][1]:'';
 const fmt=(id,v)=>{if(id===0x100F&&v>32&&v<127)return String.fromCharCode(Math.round(v));
  if(id>0x400&&id<=0x408)return dtcName(v);
+ if(id===0x501)return testsText(v);
  const s=own(id),d=s?Math.min(3,(String(+(+s.scale).toFixed(4)).split('.')[1]||'').length):META[id]?META[id][3]:2;return (+v).toFixed(d)};
 const SRC={1:['SSM2','ssm'],2:['OBD-II','obd'],3:['calc','calc'],4:['bus','raw']};
 let C={},ORIG={},L=null,LOADED=false,DIRTY=false,TAB='home',PREV=null,RATES={load:0,tx:0,errs:0,fps:0},LSIG='',LLOAD=Date.now();
@@ -1951,6 +1952,10 @@ function teachFindMotion(S,R,steps){
  return out}
 function dtcName(v){const raw=(Math.round(v)>>>0)&0xFFFF,h=x=>x.toString(16).toUpperCase();
  return'PCBU'[raw>>14]+((raw>>12)&3)+h((raw>>8)&15)+h((raw>>4)&15)+h(raw&15)}
+/* The self-tests' bits (PID 01's bytes B, C and D) in words. */
+function testsText(v){const n=Math.round(v)>>>0,count=x=>{let c=0;for(;x;x&=x-1)c++;return c},
+ there=n>>16&7|(n>>8&255)<<3,open=there&(n>>20&7|(n&255)<<3);
+ return count(there&~open)+' of '+count(there)+' done'}
 function tlgToCsv(b,name){
  if(b.length<16||String.fromCharCode(b[0],b[1],b[2],b[3])!=='TLG1')return'';
  const dv=new DataView(b.buffer,b.byteOffset,b.byteLength),n=b[6],ids=[];

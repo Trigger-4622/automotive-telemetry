@@ -26,8 +26,8 @@ if (!core) { console.log('FAIL: no teach-core block in portal_page.html'); proce
 const T = {};
 vm.createContext(T);
 vm.runInContext(core + '\n;globalThis.__x={teachFind,teachBits,teachPositions,teachTurns,teachSlot,teachPlan,posValue,posLabel,extract,hb,TEACH_MIN_READS,' +
-    'motionRef,teachFindMotion,dtcName,tlgToCsv,settingsFrom};', T);
-const { teachFind, teachSlot, teachPlan, posValue, posLabel, TEACH_MIN_READS, motionRef, teachFindMotion, dtcName, tlgToCsv,
+    'motionRef,teachFindMotion,dtcName,testsText,tlgToCsv,settingsFrom};', T);
+const { teachFind, teachSlot, teachPlan, posValue, posLabel, TEACH_MIN_READS, motionRef, teachFindMotion, dtcName, testsText, tlgToCsv,
         settingsFrom, hb } = T.__x;
 
 let failures = 0;
@@ -762,6 +762,9 @@ console.log('--- G-meter: a corner finds yaw rate and lateral G (from the steeri
 console.log('--- trouble code channels and drive logs');
 {
     const pack = (raw, kind, mod) => raw | kind << 16 | mod << 18;
+    // The owner's car on Dec 4: eight tests, the catalyst's not finished; and cleared codes.
+    check(testsText(0x07E901) === '7 of 8 done' && testsText(0x77E9E9) === '0 of 8 done' && testsText(0) === '0 of 0 done',
+          'the self-tests in words', [0x07E901, 0x77E9E9, 0].map(testsText).join(', '));
     check(dtcName(pack(0x1718, 0, 1)) === 'P1718' && dtcName(pack(0x0700, 1, 0)) === 'P0700' &&
           dtcName(pack(0xC100, 0, 0)) === 'U0100' && dtcName(pack(0x0A80, 2, 0)) === 'P0A80', 'codes named as printed',
           [dtcName(pack(0x1718, 0, 1)), dtcName(pack(0xC100, 0, 0))].join(' '));

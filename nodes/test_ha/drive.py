@@ -75,6 +75,7 @@ def values():
         put(real, 0x2030, 3.0 if 380 < t < 384 else 0.0)
         put(real, 0x101A, 2.0 if speed > 20 else 0.0)
         put(real, 0x0101, 1.0 if t > 500 else 0.0)
+        put(real, 0x0501, float(0x07E921 if t < 700 else 0x07E901))                # the oxygen sensor's test finishes on the way
         put(real, 0x0400, 1.0 if t > 500 else 0.0)
         put(real, 0x0401, float(0x0304) if t > 500 else None)
         put(real, 0x1F10, 1250.0)

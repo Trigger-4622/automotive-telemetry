@@ -59,6 +59,21 @@ Shared with the round board: `arc_gauge`, `meter_gauge`, `quad`, `text_list`,
   OD, the torque converter as OPEN / SLIP / LOCK, the CVT fluid (amber from
   110 °C, red from 120) and the converter's slip. `label` is its title.
 
+Five about the car's health, worked out and remembered on the display
+(`src/ui/CarBook.h`; the round board's README has them in full):
+
+- **`engine_map`** — engine speed across, load up: the fuel correction, the
+  timing pulled or the misfires in each cell (a tap changes which), a red dot
+  for a misfire there.
+- **`battery`** — the current in or out, voltage and temperature, a bar for
+  every moment since the start, and what the last stop cost.
+- **`fuel_test`** — this tank against the two before: timing pulled, misfires,
+  consumption, fuel correction. A fill-up starts a new column.
+- **`inspection`** — the engine computer's self-tests, done and open, with the
+  trouble codes: what an inspection reads out.
+- **`computers`** — which of the car's computers talk, and how often one has
+  gone silent while the others talked on; the `silent` lamp says it on any page.
+
 In the CVT's manual gate (the lever reading M) a gear readout shows the manual
 gear (M1-M6, 0x1016); the dash shows the shifts the gearbox will take beside
 it (0x121A up, 0x121B down) and the CVT and gear cards in their corner badge.

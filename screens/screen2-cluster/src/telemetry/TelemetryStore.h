@@ -140,6 +140,17 @@ public:
      */
     bool stamped(uint16_t id, float &raw, uint32_t &masterMs);
 
+    /** @brief How long ago a metric last came [ms]; UINT32_MAX: never. */
+    uint32_t ageOf(uint16_t id);
+
+    /**
+     * @brief Keep a value this display worked out itself (LOCAL_ID_* in
+     *        CarBook.h) beside the received ones, so that a gauge, a lamp or
+     *        a screen's rule reads it like any other. It goes stale the same
+     *        way: put it again while it holds.
+     */
+    void put(uint16_t id, float value);
+
     /**
      * @brief Copy every active slot, for the web portal's `/api/live`.
      * @param[out] out Destination array.

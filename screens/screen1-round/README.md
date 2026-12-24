@@ -68,14 +68,15 @@ in USB still enters the ROM bootloader.
 
 Gauge Studio has five tabs. **Screens**: add, order and edit screens (the dash,
 arc gauges, needle tachometers, 2/4-way splits, text lists, trend charts, the
-G-meter, the performance timers, the parking screen, the car from above, diagnostics) with a live circular preview -
+G-meter, the performance timers, the parking screen, the car from above, the
+five about the car's health, diagnostics) with a live circular preview -
 each type offers only what it draws, and its background (texture, gradient,
 image, bezel). **Lamps**: the warning lamps and their strip. **Watchdog**:
 values guarded on every screen. **Settings**: display (with the backlight by
 day and at night, shown on the display as its slider moves), alerts, the
 master and network, the side button - each setting in one place. **Device**: the
-display's figures, live telemetry, background images (LVGL `.bin`) and the
-layout file, to keep a copy, open one, or upload one straight to the display
+display's figures, live telemetry, what it remembers of the car, background
+images (LVGL `.bin`) and the layout file, to keep a copy, open one, or upload one straight to the display
 as it is (as the master's settings Upload does; the display keeps its touch
 calibration and any network setting the file leaves out). Save sends the
 layout as a file, which the display writes to flash as it arrives and only
@@ -135,6 +136,42 @@ last one. A gauge ticked *A counter: show its total this drive* (`"count":
 true`) shows what its value has gone up by, added up here on the display - the
 master passes on what the car says and nothing of its own. The regular round's
 misfire screen has one for each cylinder, and comes up on a single misfire.
+
+**The car's health, in five pages.** What they show takes more than the reading
+of the moment: the display works it out and remembers it (`src/ui/CarBook.h`),
+the master goes on passing on what the car says. The map, the tanks and the
+silent computers outlive the ignition in a file of their own (`/carbook.bin`,
+written while the car stands); the studio's Device tab shows them, keeps a
+copy and clears them.
+
+- `engine_map` - where in its range the engine is corrected, pulls its timing
+  and misfires: engine speed across, load up (`load_metric`, torque in Nm by
+  default, `load_step` a band). A tap goes from the fuel correction to the
+  timing pulled to the misfires; a red dot in a cell is a misfire there,
+  whatever is shown, with the cylinder named under the map. The white frame is
+  where the engine is now. `layer` is what it starts with.
+- `battery` - the current in or out, with voltage and temperature, the
+  alternator's mode and a bar for every moment since the start; once charging
+  has died away, what the stop and the start had cost in Ah. Without a current
+  (SSM2 0x271) the bars are the voltage.
+- `fuel_test` - this tank against the ones before: the most timing pulled,
+  misfires, consumption and the fuel correction. A fill-up starts the next
+  column by itself: the level settled `fill_pct` (12) higher after a stop.
+- `inspection` - the engine computer's self-tests, done and still open, with
+  the trouble codes and how far the car has driven since they were cleared:
+  what an inspection reads out. Clearing codes starts all of them over.
+- `computers` - which of the car's computers talk, each known by values only it
+  sends (`computers`: up to eight, `label` and up to three values;
+  `ignition` for those that go off with it). One that stops while the others
+  talk on is silent: its name goes red, with how often and how long it has
+  been before. The `silent` lamp says it on any page ("GEARBOX SILENT", once),
+  some five seconds after its values stop coming; the master repeats a last
+  value for a while (`metric_ttl_ms`), so with 10 s there it is some 15 s after
+  its last word.
+
+Two values of the display's own go with them, for rules, gauges and lamps:
+0xE001, the computers silent now, and 0xE002, the self-tests left. They are
+never on the air.
 
 **Trouble codes and the oil change.** The check-engine card names the codes the
 master read (`P1718 TCM 2/2`, then what it means), one every 3 s; with the

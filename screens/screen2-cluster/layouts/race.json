@@ -1,5 +1,5 @@
 {
- "_doc": "RACE rectangle (480x272) for the 2010 Legacy BM 2.0 CVT - on the centre console, out of the driver's sight beside the two round screens, which carry every alert: the rest of the information, to swipe through when stopped or for a passenger. The track dash (speed, RPM, gear; coolant, CVT fluid, IAT, battery; knock, torque, throttle, brake), car info (consumption this km and last, flow, fuel, odometer, oil change due, outside, trouble codes), vitals as bars, engine (knock, timing, learned timing, A/F learning and correction, lambda, load, MAP), AVCS and fuel (both intake cams and their valves, injector pulse, purge, rear O2, MAF), powertrain (torque made and asked, power, throttle, pedal, turbine speed, converter slip, ratio), chassis (the four wheels, G both ways, steering, yaw), the drive's misfires by cylinder, driver inputs over 30 s, the CVT, attitude, G-meter, timers, diagnostics. Its one rule: car info while the car stands in P (it is safe to look then), the track dash back on driving off. Never a card; the lamps light on its strip.",
+ "_doc": "RACE rectangle (480x272) for the 2010 Legacy BM 2.0 CVT - on the centre console, out of the driver's sight beside the two round screens, which carry every alert: the rest of the information, to swipe through when stopped or for a passenger. The track dash (speed, RPM, gear; coolant, CVT fluid, IAT, battery; knock, torque, throttle, brake), car info (consumption this km and last, flow, fuel, odometer, oil change due, outside, trouble codes), the engine map (fuel correction by revs and torque; a tap turns to the timing pulled for knock and to the misfires), the battery (current in and out since the start, what the last stop cost), the fuel test (this tank against the ones before), the inspection check (the car's self-tests), the car's computers (which talk, and which have been silent), vitals as bars, engine (knock, timing, learned timing, A/F learning and correction, lambda, load, MAP), AVCS and fuel (both intake cams and their valves, injector pulse, purge, rear O2, MAF), powertrain (torque made and asked, power, throttle, pedal, turbine speed, converter slip, ratio), chassis (the four wheels, G both ways, steering, yaw), the drive's misfires by cylinder, driver inputs over 30 s, the CVT, attitude, G-meter, timers, diagnostics. Its one rule: car info while the car stands in P (it is safe to look then), the track dash back on driving off. Never a card; the lamps light on its strip.",
  "version": 7,
  "global": {
   "smoothing_alpha": 0.5,
@@ -324,6 +324,77 @@
      "metric_id": "0x010D",
      "op": ">",
      "value": 3
+    }
+   ]
+  },
+  {
+   "id": "map",
+   "type": "engine_map",
+   "label": "ENGINE MAP",
+   "load_metric": "0x1013",
+   "load_step": 30
+  },
+  {
+   "id": "battery",
+   "type": "battery",
+   "label": "BATTERY"
+  },
+  {
+   "id": "tanks",
+   "type": "fuel_test",
+   "label": "FUEL TEST",
+   "fill_pct": 12
+  },
+  {
+   "id": "inspection",
+   "type": "inspection",
+   "label": "INSPECTION CHECK"
+  },
+  {
+   "id": "computers",
+   "type": "computers",
+   "label": "COMPUTERS",
+   "computers": [
+    {
+     "label": "Engine",
+     "metric_id": "0x1013",
+     "metric_id_2": "0x1014",
+     "metric_id_3": "0x1219",
+     "ignition": true
+    },
+    {
+     "label": "Gearbox",
+     "metric_id": "0x1012",
+     "metric_id_2": "0x1018",
+     "metric_id_3": "0x1011",
+     "ignition": true
+    },
+    {
+     "label": "Brakes",
+     "metric_id": "0x1008",
+     "metric_id_2": "0x100B",
+     "metric_id_3": "0x100E"
+    },
+    {
+     "label": "Handbrake",
+     "metric_id": "0x101C",
+     "metric_id_2": "0x1205"
+    },
+    {
+     "label": "Dash",
+     "metric_id": "0x1020",
+     "metric_id_2": "0x01A6"
+    },
+    {
+     "label": "Body",
+     "metric_id": "0x1210",
+     "metric_id_2": "0x1211",
+     "metric_id_3": "0x1214"
+    },
+    {
+     "label": "Steering",
+     "metric_id": "0x3027",
+     "ignition": true
     }
    ]
   },
