@@ -43,6 +43,8 @@ python master/test_qemu/run.py --ota                # ...a Wi-Fi firmware update
 python master/test_qemu/run.py --settings cfg.json --upload   # ...the portal's settings upload at falling free heap, now and as it was
 python master/test_qemu/run.py --psram              # ...the PSRAM build on a machine with 8 MB of octal PSRAM
 python master/test_qemu/run.py --psram --blackbox   # ...the black box kept, the car stopping, saved through LittleFS
+python master/test_qemu/run.py --psram --replay d.log --settings cfg.json --profile   # ...what each core is doing, 5,000 looks a second
+python master/test_qemu/trace.py --replay d.log --settings cfg.json --task twai_rx   # every instruction the chip executes for 0.4 s, counted, with its code cache
 python master/tools/build_portal.py           # after editing master/tools/portal_page.html or WebPortal.cpp.in
 python master/tools/known_catalogue.py        # after adding metric IDs to MasterPacket.h
 python master/tools/canrec.py canrec.bin [--events]   # a raw bus recording or a black box (portal Bus tab) -> candump log
@@ -99,7 +101,8 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   the counter should be in the screens! That's a law!!", 2026-12-23, when the
   master had been made to count misfires). No new value worked out by the master
   - no count, event, total or "just now": what a reading means is for the
-  displays to find out (`Counters` in the screens). The values the master
+  displays to find out (a counter's rise: `MetricSample::counted` in the
+  screens, a gauge's `"count"`). The values the master
   already derived by then (power, converter slip, boost, AFR, the road's slope
   and bank, G until it is taught, the lever and "a door open" from single bits,
   the oil change, the trouble codes) stay as they are until he decides; none are
@@ -119,7 +122,7 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   will not read is set aside (`/config.bad`), and a boot takes the first of
   config.json, config.tmp and config.bak that reads (`config_unreadable`); one
   that did not read for want of memory is never written over by a save of the
-  master's own (`_keepStored`).
+  master's own, whatever stands in for it that boot (`_keepStored`).
 - **Colours: the round screen's cyan scheme is the reference.**
   `include/Palette.h` is identical in both screens; an amber re-theme was
   rejected outright. Match the round board, don't redesign it.
@@ -144,7 +147,8 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   project includes it (DiagCodes.cpp, Telltales.cpp, HomePublish.cpp).
 - Shared by the two screens, change both: `include/Palette.h`,
   `include/TelltaleIcons.h`, `src/ui/Telltales.*`, `src/ui/PerfTimer.*`,
-  `src/ui/DriveViews.*`, `src/ui/AutoScreen.*`, `tools/embed_studio.py`, `tools/make_icons.py`,
+  `src/ui/DriveViews.*`, `src/ui/AutoScreen.*`, `src/ui/FastDraw.*`, `src/ui/NumText.h`,
+  `src/telemetry/TelemetryStore.*`, `tools/embed_studio.py`, `tools/make_icons.py`,
   `tools/telltale_icons.json` and all of `test_host/`.
 - Generated, never edit by hand: `master/src/WebPortal.cpp` (from
   `master/tools/portal_page.html` + `WebPortal.cpp.in` via build_portal.py),
@@ -173,9 +177,15 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   in every platformio.ini. Do not upgrade: the ESP-NOW callback signature
   changes in core 3, and the cluster's `GFX Library for Arduino` must stay at
   1.4.9 (later versions need core 3).
-- The core's own `-Os` comes after `build_flags` on the compiler's line, and
-  the last one counts: the master's `-O2` did nothing until `-Os` went into its
-  `build_unflags` (2026-12-23; 81 KB more code, in flash that is free).
+- **All three are compiled for size**, the core's own `-Os`: it comes after
+  `build_flags` on the compiler's line and the last one counts, so the `-O2` there
+  never did anything. With `-Os` in `build_unflags` it does, and buys next to
+  nothing (2026-12-24, `test_qemu/trace.py` and the screens' pages traced alike):
+  5-10 % fewer instructions, and as much again lost to the code cache - 16 KB,
+  a microsecond a miss. The master and the cluster are no faster, the round
+  screen's drawing 6 %, for 73 to 107 KB of flash each (the round's would be 98.6 %
+  full); and at `-O2` the S3's compiler dies on the cluster's `loadScreen()`. What
+  is worth having: fewer things done, and less code touched to do them.
 - LVGL heap is the real limit on the screens. The PC build is 64-bit, so the
   harness estimates device use from `-m32` struct sizes (`boot_all_screens`
   prints it). Check it after any UI addition; the cluster once overflowed.
@@ -193,6 +203,27 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   `addHeavyScreens` and its row of `screenRoom`.
 - LVGL 8 cannot zoom `ALPHA_8BIT` images (draws nothing); U+00B7 is not in the
   fonts (use U+2022).
+- **Drawing on the screens: only what can be seen** (2026-12-24; `src/ui/FastDraw.*`,
+  `NumText.h`, both shared; the harness's README, "the same picture for less").
+  LVGL draws everything whose rectangle touches the area being redrawn, and a
+  dial's ring, arc and ticks have the whole dial for theirs: nine tenths of the
+  race rev counter's work came to nothing. Now they are asked first
+  (`fastDrawInstall()` on the display driver before it is registered,
+  `fastDrawMeter()`; the linker's `--wrap=_lv_draw_mask_cleanup` is part of it,
+  in `platformio.ini` and `test_host/run.py`); a figure redraws its changed
+  digits (`fastDrawText()`, never `lv_label_set_text()` for a value); an arc, a
+  bar or a needle is set only when it would stand elsewhere
+  (`fastDrawArcMoves/BarMoves/NeedleDeg`, `numReadsSame()`); numbers are
+  formatted in integers (`numText()`: `%.1f` is 10,000 instructions on a chip
+  without doubles, and gives "-0"); of a page sliding away only what is still
+  in sight is drawn (`coverOutgoing()`); a tick takes each value from the store
+  once (`sampleOnce()`). Whatever is added must draw the picture a
+  full redraw would: `frames_shipped/_daily/_race` compare every frame.
+- **A page change on top of a page change** (`slide_cut_short`): LVGL ignores
+  `lv_scr_load_anim()` back to a page while the change away from it has not
+  begun (its `scr_to_load`), and the page then on show was one nobody updated -
+  frozen until the next swipe. `loadScreen()` starts the pending one first
+  (`lv_anim_refr_now()`).
 - ArduinoJson 7 takes a `const char[N]` for a string literal and keeps only
   its address. In a const method every member array is one: put it in as
   `(const char *)`, which is copied, or the document reads the live table
@@ -283,7 +314,11 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   computer's reading of it is not published (the TCM's "lamp off" used to
   alternate with the ECM's). A 0x7DF request through `isoExchange()` gives
   every computer's first frame its flow control and keeps the bus until the
-  long answers have passed (`otherAnswer`, `othersFinish`). The code reader
+  long answers have passed (`otherAnswer`, `othersFinish`). `ISO_BUSY` means
+  never sent, and whoever gets it asks again; a request longer than a frame
+  whose first one got no go-ahead is `ISO_NO_REPLY` - as "busy" the portal's
+  console repeated it for ever to a computer that is not there, with four
+  fifths of the channel (`long_request_nobody`, 2026-12-24). The code reader
   waits 150 ms a request, and a transmission computer silent for three reads
   is asked at every tenth (at once on "Read now" and when the car comes on).
   Several PIDs a request (`obd_multi`): given up on only after three tries,
@@ -353,8 +388,9 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   An address left unanswered three times lets the others go first, and is
   dropped for the drive if they are answered and it never was, or at the third
   such time (`quietNote()`, `ssm_silent_*`): each cost its whole wait every
-  round. The init answer of a re-connect that is shorter than the list kept for
-  the same ROM ID does not replace it (`ssm_short_init`).
+  round. An init answer with less in it than the list kept for the same ROM ID
+  takes nothing from it (`ssm_short_init`): at its word, values were switched
+  off for good.
   The master repeats a reading to the displays until the next one (for
   `metric_ttl_ms`), so a rule's `hold_ms` and a lamp's `debounce_ms` count
   repeats, not readings: 500 ms was one reading, not three.
@@ -610,21 +646,40 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   with `masterWatchStack()` and needs its row in main.cpp's `s_tasks` (the
   raw recorder had none until 2026-11-30; `stack_watch`). Cut a stack only
   from the car's figures.
-- **The hot paths** (callgrind on `learn_all_psram`, 2026-12-04: 16.3 to
-  9.9 billion instructions for the whole simulator run, the simulator's own
-  share included; results unchanged):
-  a field's census row is reused for the next field of the same frame
-  (`RowRun` in Learner.cpp), a field is extracted with one 64-bit load
-  (`extractField`, the receive task's too), the claims scan is skipped for
-  identifiers no signal holds (`s_claimIds`), and the proposal pass tests its
-  cheap filters before the exclusion and claim scans. The metric store finds a
-  slot by hash (`findSlot`, was a scan of 192 under the spinlock), the receive
-  task skips frames no signal reads (`s_sigIds`), and JSON goes to and from
-  LittleFS 128 bytes at a time (`JsonFile.h`: the settings save was 18,000
-  one-byte writes through the VFS, a boot's load as many one-byte reads). A
-  per-reading census cache was tried and dropped: copying rows cost more than
-  it saved. Run `valgrind --tool=callgrind` on `test_host/build/sim <scenario>`
-  (PROJECT_DIR set) before and after a change to one of these.
+- **The hot paths** (2026-12-04 by callgrind; 2026-12-24 by `test_qemu/trace.py`,
+  which counts what the chip itself executes: 5,120 instructions a CAN frame then,
+  3,190 now; 55,000 a broadcast, 15,000 now; every CAN frame and every value sent the
+  same). What costs on this chip is not what costs on a PC: a lock is 100
+  instructions, a clock reading as long again, a double or a 64-bit division a
+  call into the ROM (50 to 600), a line of code not in the 16 KB cache a
+  microsecond. So:
+  - *A frame*: one reading of the clock (`twaiRxTask()`; `MsClock` for its
+    `millis()`) goes to the recorder, the census and the values; its payload is
+    loaded once, as two words (`Payload`, FrameBits.h: `fieldOf()`, the
+    learner's too); its values go into the store under one lock
+    (`storeDecoded()`), each slot remembered (`s_sigSlots`, `slotLocked()`), the
+    re-check's reference fetched in the same one. Frames no signal reads are
+    left at once (`s_sigIds`); the computers' queue is looked at, not asked.
+  - *A broadcast*: the store is gone through once, claimed slots only
+    (`s_metricsUsed`); what a value is (an on/off one, its limits) was worked
+    out when its slot was claimed (`MasterMetric::meta`). The derived values are
+    worked out there alone (`deriveValues()`; the pollers' `masterUpdateDerived()`
+    only counts with packets more than 200 ms apart) and stored together
+    (`DerivedBatch`). The slope of the speed and the G sensors' means are sums
+    kept as samples come and go, in integers (`LastSecond.h`): no doubles, and a
+    steady speed's G is 0 and not 1e-16, sent anew each time.
+  - *The learner* looks up a frame once for all its fields (`RowRun`), skips the
+    claims scan for identifiers no signal holds (`s_claimIds`), and tests its
+    cheap filters before the exclusion and claim scans; what is in PSRAM is
+    written only when it changes.
+  - *Nothing that waits looks*: the HC-05's task sleeps in the UART's driver
+    until a byte comes (it looked every 5 ms).
+  - JSON goes to and from LittleFS 128 bytes at a time (`JsonFile.h`: the
+    settings save was 18,000 one-byte writes through the VFS).
+  A per-reading census cache was tried and dropped: copying rows cost more than
+  it saved. After a change to one of these: `trace.py` before and after (compare
+  a frame's or a pass's cost, not the totals), and `owner_car_unchanged.py --ref
+  <before>`: the traffic must not change.
 - **Let errors pass** (`tx_passive`, default on; "passive transmit mode" in
   the code): the master never sends an error frame. A controller cannot stop
   signalling errors, or acknowledging, while it transmits (only listen-only
@@ -1405,7 +1460,8 @@ when it does not (`lamp_hazard_switch`).
   Every exchange it sends waits the longer of the app's ATST and `obd_p2can`
   (`elm_wait_floor`: an answer after an ATST of 40 ms used to land in the next
   request's wait). After a question the car left unanswered the next one waits
-  as long as it held the channel (`channelTurn()`, `elm_fair_share`): an app
+  as long as it held the channel (`channelTurn()`, `elm_fair_share`,
+  `long_request_nobody`): an app
   that asks for what the car has not (with ATSTFF, a second each) leaves the
   master half of it. `ATRV` is the voltage heard within a minute, or `?` (it
   made up 12.6 V). Holds deep sleep while a BLE client is connected (within
@@ -1582,7 +1638,10 @@ when it does not (`lamp_hazard_switch`).
   (`daily.json`), the car's own health: the dash at home; coolant (the big
   gauge), vitals, fuel, the CVT, engine, trip to swipe; by itself only for the
   car's condition - the coolant gauge at 103 °C (3 s), the CVT at 110 (5 s),
-  the roughness on a misfire, the engine figures on knock, fuel at 12 %, the
+  misfires by cylinder on a single one, at once (the ECU's counter off 0; "the
+  missfires screen should pip on even a singular event", 2026-12-23; the display
+  adds the counter's rises up, `"count"`: the drive's total; 20 s at most,
+  `"max_s"`), the engine figures on knock, fuel at 12 %, the
   vitals at 12.8 V above 1500 rpm - and the car in R, P or with a door open;
   the only cards. Race round (`race.json`), the road and the driving: the RPM
   tach at home; by itself the G-meter on 0.45 g across or braking, the timers
@@ -1618,7 +1677,7 @@ when it does not (`lamp_hazard_switch`).
 ## Open items
 
 - Master audit (2026-12-23: the drive log, lost SSM2 answers, `FlashWrite`,
-  `ageAt`, `-O2`, 400 fields again, "Scan all ECUs" crashing with a computer
+  `ageAt`, 400 fields again, "Scan all ECUs" crashing with a computer
   added by hand below 0x700): harness, builds and QEMU with the car's drive of
   Dec 4 replayed. On the car: a drive's log should have ten rows a second and no
   hole; the Bus tab's missed frames (a black box of the first drive says how many
@@ -1629,6 +1688,10 @@ when it does not (`lamp_hazard_switch`).
   runs and QEMU. On the car, after a minute standing with the engine running:
   does the Signals tab's SSM2 line say "blocks of 6 addresses", and the OBD-II
   one "6 PIDs a request"? His ECU's answer to either is in no recording.
+- The code itself, faster (2026-12-24, master and both screens: "The hot paths",
+  "Drawing on the screens"): harness, builds, QEMU with the car's drive, and every
+  page of every layout compared with a full redraw. Emulated chips: on the car,
+  `/api/live` `learn_load`, and whether the round screens' pages slide smoothly.
 - Master power-on settle wait (`start_delay_s`, 10 s default): flashed
   2026-09-26.
 - The check-engine-light work (`master/P1718_DIAGNOSIS.md`): receive-error

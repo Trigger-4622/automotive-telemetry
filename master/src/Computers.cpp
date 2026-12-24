@@ -70,7 +70,9 @@ void compBegin() {
 }
 
 bool compTakeFrame(twai_message_t &out) {
-    return s_q && xQueueReceive(s_q, &out, 0) == pdTRUE;
+    // Asked after every frame, with nothing in it unless a computer's blocks
+    // are being read: the count alone first, which takes no lock.
+    return s_q && uxQueueMessagesWaitingFromISR(s_q) && xQueueReceive(s_q, &out, 0) == pdTRUE;
 }
 
 /** The 11-bit 0x700-0x7FF IDs other modules send on (the frame table's). */

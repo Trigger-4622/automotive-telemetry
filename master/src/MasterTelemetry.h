@@ -439,12 +439,6 @@ size_t masterErrorKinds(ErrKindView *out, size_t max);
 /** @brief Short text for an error kind, e.g. "bit error sending in ACK slot". */
 void errKindText(uint8_t code, char *buf, size_t len);
 
-/**
- * @brief Extract a bit field from a payload with the signal decoder's rules.
- * @param start DBC start bit (LSB for Intel, MSB-first numbering for Motorola).
- */
-uint64_t masterExtract(const uint8_t *d, uint8_t dlc, uint8_t start, uint8_t len, bool be);
-
 /** @brief OBD-II has finished one full pass, so what it covers is known. */
 bool diagObdSettled();
 /**

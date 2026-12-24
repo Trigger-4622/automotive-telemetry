@@ -45,6 +45,7 @@
 #include "MasterPacket.h"
 #include "MasterTelemetry.h"
 #include "Computers.h"
+#include "FrameBits.h"
 #include "Mem.h"
 
 namespace {
@@ -343,15 +344,26 @@ inline void putBit(uint8_t *m, size_t i, bool v) {
     if (v) m[i >> 3] |= (uint8_t)(1 << (i & 7)); else m[i >> 3] &= (uint8_t)~(1 << (i & 7));
 }
 
-inline float extractValue(const uint8_t *d, uint8_t dlc, uint8_t start, uint8_t len, bool be, bool isSigned,
-                          uint64_t *rawOut = nullptr) {
-    const uint64_t raw = masterExtract(d, dlc, start, len, be);
+/** @brief A field of a census row's payload, as the number it stands for. */
+inline float extractValue(const Payload &data, uint8_t start, uint8_t len, bool be, bool isSigned,
+                          uint32_t *rawOut = nullptr) {
+    const uint32_t raw = fieldOf(data, start, len, be);
     if (rawOut) *rawOut = raw;
-    if (isSigned && len >= 2 && len <= 16) {
-        const uint64_t signBit = 1ULL << (len - 1);
-        if (raw & signBit) return (float)((int64_t)raw - (int64_t)(signBit << 1));
+    return isSigned && len >= 2 && len <= 16 ? (float)signedField(raw, len) : (float)raw;
+}
+
+/** @brief A census row's payload, its bytes past the frame's length as zero.
+ *         (They sit on a word's boundary there: two loads.) */
+inline Payload rowPayload(const CensusView &e) {
+    static_assert(offsetof(CensusView, data) % 4 == 0, "loaded as two words");
+    Payload p;
+    memcpy(&p, e.data, sizeof p);
+    if (e.dlc < 8) {
+        const Payload m = payloadMask(e.dlc);
+        p.lo &= m.lo;
+        p.hi &= m.hi;
     }
-    return (float)raw;
+    return p;
 }
 
 bool alreadyLearned(uint16_t m) {
@@ -528,20 +540,53 @@ const CensusView *lookup(Census &cen, uint32_t id, uint8_t &ci) {
     return nullptr;
 }
 
+/**
+ * @brief The frame a candidate is in, looked up once for a run of them: a
+ *        frame's fields are found, and sit in the table, one after the other.
+ *        Its payload and what goes for all of its fields come with it.
+ */
+struct RowRun {
+    explicit RowRun(Census &c) : cen(c) {}
+    /** @return false when the frame was not heard in the last 5 s. */
+    bool at(uint32_t frame, uint8_t &ci) {
+        if (!have || frame != id) {
+            have = true;
+            id   = frame;
+            row  = ci;
+            const CensusView *e = lookup(cen, id, row);
+            heard = e && e->ageMs <= 5000;
+            if (heard) {
+                data = rowPayload(*e);
+                dlc  = e->dlc;
+                age  = (uint16_t)e->ageMs;
+                fast = e->periodMs > 0 && e->periodMs <= 60 && e->ageMs <= 60 ? CF_FAST : 0;
+            }
+        }
+        if (ci != row) ci = row;            // where to look first next time
+        return heard;
+    }
+    Census  &cen;
+    Payload  data = {};
+    uint32_t id = 0;
+    uint16_t age = 0;
+    uint8_t  dlc = 0, row = 0, fast = 0;
+    bool     have = false, heard = false;
+};
+
 /** @brief Pre-extract every active analog and bit candidate once per work() pass. */
 void prepareBatch(Census &cen) {
+    RowRun frame(cen);
     for (size_t i = 0; i < s_nc; i++) {
         Cand &c = s_c[i];
-        const CensusView *e = lookup(cen, c.id, c.ci);
-        if (!e || e->ageMs > 5000) {
+        if (!frame.at(c.id, c.ci)) {
             s_curAge[i]   = AGE_INVALID;
             s_curFlags[i] = 0;
             s_curDx[i]    = NAN;
             continue;
         }
-        uint64_t raw64 = 0;
-        const float val = extractValue(e->data, e->dlc, c.start, c.len, c.be, c.isSigned, &raw64);
-        const uint16_t raw16 = (uint16_t)raw64;
+        uint32_t raw = 0;
+        const float val = extractValue(frame.data, c.start, c.len, c.be, c.isSigned, &raw);
+        const uint16_t raw16 = (uint16_t)raw;
         if (c.nSeenRaw < MIN_DISTINCT_RAW) {
             bool seen = false;
             for (uint8_t k = 0; k < c.nSeenRaw; k++)
@@ -549,33 +594,30 @@ void prepareBatch(Census &cen) {
             if (!seen) c.seenRaw[c.nSeenRaw++] = raw16;
         }
         if (c.len == 8 || c.len == 16) {
-            const int32_t sv   = (c.len == 8) ? (int32_t)(int8_t)raw64 : (int32_t)(int16_t)raw64;
+            const int32_t sv   = (c.len == 8) ? (int32_t)(int8_t)raw : (int32_t)(int16_t)raw;
             const int32_t half = 1 << (c.len - 1);
             const int32_t qtr  = 1 << (c.len - 2);
-            if ((c.signFlags & SF_HAS_PREV) && abs(sv - (int32_t)c.prevSigned) > half)
-                c.signFlags |= SF_SEAM_WRAPPED;
-            c.prevSigned = (int16_t)sv;
-            c.signFlags |= SF_HAS_PREV;
-            if (sv > 0 && sv < qtr)   c.signFlags |= SF_SAW_SMALL_POS;
-            if (sv < 0 && sv >= -qtr) c.signFlags |= SF_SAW_SMALL_NEG;
+            uint8_t sf = c.signFlags | SF_HAS_PREV;
+            if ((c.signFlags & SF_HAS_PREV) && abs(sv - (int32_t)c.prevSigned) > half) sf |= SF_SEAM_WRAPPED;
+            if (sv > 0 && sv < qtr)   sf |= SF_SAW_SMALL_POS;
+            if (sv < 0 && sv >= -qtr) sf |= SF_SAW_SMALL_NEG;
+            // Written only when they change: the table is in PSRAM.
+            if (c.signFlags != sf)           c.signFlags = sf;
+            if (c.prevSigned != (int16_t)sv) c.prevSigned = (int16_t)sv;
         }
-        uint8_t fl = 0;
-        if (e->periodMs > 0 && e->periodMs <= 60 && e->ageMs <= 60) fl |= CF_FAST;
-        if (raw64 == 0) fl |= CF_ZERO;
-        s_curAge[i]   = (uint16_t)e->ageMs;
-        s_curFlags[i] = fl;
+        s_curAge[i]   = frame.age;
+        s_curFlags[i] = (uint8_t)(frame.fast | (raw == 0 ? CF_ZERO : 0));
         s_curDx[i]    = val - c.x0;
     }
     memset(s_curBitVal, 0, (s_nb + 7) / 8);
     for (size_t i = 0; i < s_nb; i++) {
         BitCand &b = s_b[i];
-        const CensusView *e = lookup(cen, b.id, b.ci);
-        if (!e || e->ageMs > 5000 || b.bit / 8 >= e->dlc) {
+        if (!frame.at(b.id, b.ci) || b.bit / 8 >= frame.dlc) {
             s_curBitAge[i] = AGE_INVALID;
             continue;
         }
-        s_curBitAge[i] = (uint16_t)e->ageMs;
-        if ((e->data[b.bit / 8] >> (b.bit % 8)) & 1)
+        s_curBitAge[i] = frame.age;
+        if (((b.bit & 32 ? frame.data.hi : frame.data.lo) >> (b.bit & 31)) & 1)
             s_curBitVal[i >> 3] |= (uint8_t)(1u << (i & 7));
     }
 }
@@ -583,7 +625,7 @@ void prepareBatch(Census &cen) {
 /** @return true when this field must not be proposed for this value with
  *          slope @p k: rejected twice, or once with this same slope (2 %). */
 /** @brief The payload bits a field covers (bit 8 x byte + bit, as the census
- *         numbers them), Intel or Motorola as masterExtract reads them. */
+ *         numbers them), Intel or Motorola as fieldOf() reads them. */
 uint64_t fieldMask(uint8_t start, uint8_t len, bool be) {
     uint64_t m = 0;
     if (!be) {
@@ -727,8 +769,8 @@ void resetAll() {
 void initCand(Cand &dst, uint32_t id, uint8_t start, uint8_t len, bool be, bool isSigned,
               uint8_t ci, const CensusView &e, uint32_t now) {
     memset(&dst, 0, sizeof(dst));
-    uint64_t raw0 = 0;
-    const float v0 = extractValue(e.data, e.dlc, start, len, be, isSigned, &raw0);
+    uint32_t raw0 = 0;
+    const float v0 = extractValue(rowPayload(e), start, len, be, isSigned, &raw0);
     dst.id = id; dst.start = start; dst.len = len; dst.be = be; dst.isSigned = isSigned;
     dst.x0 = v0; dst.ci = ci; dst.bornMs = now;
     dst.seenRaw[0] = (uint16_t)raw0;

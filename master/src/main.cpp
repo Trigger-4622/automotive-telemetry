@@ -27,11 +27,13 @@
 #include <Arduino.h>
 #include <esp_sleep.h>
 #include <esp_system.h>
+#include <esp_timer.h>
 #include <WiFi.h>
 #include <esp_now.h>
 #include <esp_wifi.h>
 #include <freertos/semphr.h>
 #include <algorithm>
+#include <type_traits>
 #include <vector>
 #include <LittleFS.h>
 #include "driver/twai.h"
@@ -51,6 +53,9 @@
 #include "MasterConfig.h"
 #include "Mem.h"
 #include "JsonFile.h"
+#include "FrameBits.h"
+#include "LastSecond.h"
+#include "MsClock.h"
 #include "MasterTelemetry.h"
 #include "Learner.h"
 #include "Ssm2.h"
@@ -96,6 +101,7 @@ struct MasterMetric {
     bool     used;          /**< Slot has been claimed.                 */
     bool     everSent;      /**< At least one broadcast has carried it. */
     uint8_t  repeats;       /**< Bursts still to carry its last change. */
+    uint8_t  meta;          /**< @ref META_STATE, and its row of THRESHOLD_TABLE + 1 (0: none). */
     float    value;         /**< Latest engineering-unit value.         */
     uint32_t lastUpdateMs;  /**< millis() of the last update, for TTL.  */
     float    sentValue;     /**< Value in the last broadcast.           */
@@ -107,9 +113,18 @@ struct MasterMetric {
     uint32_t reqMs;         /**< millis() of that answer; 0 = none yet.  */
 };
 static_assert(sizeof(MasterMetric) == 32, "MasterMetric grew: 192 of them are static RAM");
+/** @name MasterMetric::meta, worked out once, when its slot is claimed
+ *  @{ */
+static constexpr uint8_t META_STATE  = 0x80;   /**< An on/off value or a position (isStateMetric()). */
+static constexpr uint8_t META_LIMITS = 0x7F;   /**< Its row of THRESHOLD_TABLE, counted from 1.      */
+/** @} */
 
 /** @brief The metric store, shared between the CAN and broadcast tasks. */
 static MasterMetric s_metrics[MAX_MASTER_METRICS] = {};
+/** @brief Slots claimed: always the first ones of @ref s_metrics, never given
+ *         back - so whoever goes through the store stops there. */
+static volatile uint8_t s_metricsUsed = 0;
+static_assert(MAX_MASTER_METRICS <= 255, "s_metricsUsed and the index hold a slot number in a byte");
 /** @brief Guards @ref s_metrics across the task boundary. */
 static portMUX_TYPE s_metricMux = portMUX_INITIALIZER_UNLOCKED;
 /** @brief Latest night-mode decision, stamped onto every outgoing entry. */
@@ -347,15 +362,16 @@ static void indexSlot(const MasterMetric *m) {
  *        quantities (MAF, RPM, speed, MAP, voltages, levels) must never let a
  *        bad offset, DFCO drop-to-zero, or signed-float glitch overwrite a
  *        live OBD-II/SSM2 reading.
+ * @return true when @p id may be negative at all.
  */
-static bool metricRawPlausible(uint16_t id, float v) {
+static bool metricRawPlausible(uint16_t id) {
     switch (id) {
         case METRIC_ID_MAF:
         case METRIC_ID_RPM:
         case METRIC_ID_SPEED:
         case METRIC_ID_BATT_VOLTAGE:
         case METRIC_ID_FUEL_RATE:
-            return v >= 0.0f;
+            return false;
         default:
             return true;
     }
@@ -380,53 +396,128 @@ static inline uint32_t ageAt(uint32_t now, uint32_t stamp) {
     return d > 0xFFFFFFFFu - 60000u ? 0 : d;       // newer than now by up to a minute
 }
 
-static void publishMetricAt(uint16_t id, float value, uint8_t source, uint32_t now) {
-    // A NaN would also defeat the broadcaster's change test (NaN != NaN) and
-    // go out every burst.
-    if (!isfinite(value)) return;
-    if (source == SRC_RAW && !metricRawPlausible(id, value)) return;
-    bool wakeBcast = false;
-    portENTER_CRITICAL(&s_metricMux);
+/** @brief A value's MasterMetric::meta. */
+static uint8_t metaOf(uint16_t id) {
+    static_assert(sizeof THRESHOLD_TABLE / sizeof THRESHOLD_TABLE[0] <= META_LIMITS, "a row fits META_LIMITS");
+    const uint8_t state = isStateMetric(id) ? META_STATE : 0;
+    uint8_t row = 0;
+    for (const auto &t : THRESHOLD_TABLE) {
+        row++;
+        if (t.metric_id == id) return state | row;
+    }
+    return state;
+}
+
+/** What publishLocked() leaves to be done once the lock is let go. */
+enum : uint8_t { PUB_WAKE = 1, PUB_FULL = 2 };
+static volatile uint16_t s_metricRefused = 0;     /**< The last value there was no room for. */
+
+/** @brief @p id's slot, a new one for a value not seen before (under
+ *         s_metricMux). A slot is never given back or moved, so whoever comes
+ *         again and again may remember where it is.
+ *  @return nullptr when there is no room for a new value. */
+static MasterMetric *slotLocked(uint16_t id) {
     MasterMetric *slot = findSlot(id);
-    if (!slot)
-        for (auto &m : s_metrics)
-            if (!m.used) { slot = &m; slot->used = true; slot->id = id;
-                           slot->everSent = false; slot->repeats = 0; slot->source = SRC_NONE;
-                           slot->reqMs = 0; indexSlot(slot); break; }
-    if (slot && (source == SRC_OBD || source == SRC_SSM)) {
+    if (slot) return slot;
+    if (s_metricsUsed >= MAX_MASTER_METRICS) { s_metricRefused = id; return nullptr; }
+    slot = &s_metrics[s_metricsUsed];
+    slot->used = true; slot->id = id;
+    slot->everSent = false; slot->repeats = 0; slot->source = SRC_NONE;
+    slot->reqMs = 0;
+    slot->meta = metaOf(id);
+    s_metricsUsed = s_metricsUsed + 1;
+    indexSlot(slot);
+    return slot;
+}
+
+/**
+ * @brief One value into its slot (under s_metricMux).
+ * @return PUB_WAKE: an on/off value or a position changed, which the
+ *         broadcaster sends at once; PUB_FULL: there was no slot for it.
+ */
+static uint8_t storeLocked(MasterMetric *slot, float value, uint8_t source, uint32_t now) {
+    if (!slot) return PUB_FULL;
+    if (source == SRC_OBD || source == SRC_SSM) {
         slot->reqValue = value;
         slot->reqMs    = now ? now : 1;
     }
-    if (slot) {
-        /*
-         * Source priority. A raw broadcast frame at 50 Hz must not be
-         * overwritten by the same quantity from a 5 Hz OBD poll a moment
-         * later - the needle would jitter between two sample clocks. So a
-         * lower-ranked writer yields while a higher-ranked one is fresh.
-         */
-        const bool blocked = slot->source > source &&
-                             ageAt(now, slot->lastUpdateMs) < Cfg.sourceHoldMs;
-        if (!blocked) {
-            wakeBcast          = isStateMetric(id) && (!slot->everSent || slot->value != value);
-            slot->value        = value;
-            slot->source       = source;
-            slot->lastUpdateMs = now;
-        }
-    }
-    portEXIT_CRITICAL(&s_metricMux);
-    if (wakeBcast && s_bcastWake) xSemaphoreGive(s_bcastWake);
+    /*
+     * Source priority. A raw broadcast frame at 50 Hz must not be
+     * overwritten by the same quantity from a 5 Hz OBD poll a moment
+     * later - the needle would jitter between two sample clocks. So a
+     * lower-ranked writer yields while a higher-ranked one is fresh.
+     */
+    if (slot->source > source && ageAt(now, slot->lastUpdateMs) < Cfg.sourceHoldMs) return 0;
+    const bool wake    = (slot->meta & META_STATE) && (!slot->everSent || slot->value != value);
+    slot->value        = value;
+    slot->source       = source;
+    slot->lastUpdateMs = now;
+    return wake ? PUB_WAKE : 0;
+}
+static inline uint8_t publishLocked(uint16_t id, float value, uint8_t source, uint32_t now) {
+    return storeLocked(slotLocked(id), value, source, now);
+}
+
+/** @brief ...and what is left to do after it, for one value or several. */
+static void publishDone(uint8_t todo) {
+    if ((todo & PUB_WAKE) && s_bcastWake) xSemaphoreGive(s_bcastWake);
     // Store full: say so once, rather than a value that silently never shows.
     static volatile bool s_storeFullTold = false;
-    if (!slot && !s_storeFullTold) {
+    if ((todo & PUB_FULL) && !s_storeFullTold) {
         s_storeFullTold = true;
         log_w("metrics: store full (%u values) - 0x%04X and any other new value are not published",
-              (unsigned)MAX_MASTER_METRICS, id);
+              (unsigned)MAX_MASTER_METRICS, s_metricRefused);
     }
+}
+
+/** A NaN would defeat the broadcaster's change test (NaN != NaN) and go out
+ *  every burst; and see metricRawPlausible(). */
+static inline bool publishable(uint16_t id, float value, uint8_t source) {
+    return isfinite(value) && (value >= 0.0f || source != SRC_RAW || metricRawPlausible(id));
+}
+
+static void publishMetricAt(uint16_t id, float value, uint8_t source, uint32_t now) {
+    if (!publishable(id, value, source)) return;
+    portENTER_CRITICAL(&s_metricMux);
+    const uint8_t todo = publishLocked(id, value, source, now);
+    portEXIT_CRITICAL(&s_metricMux);
+    if (todo) publishDone(todo);
     // Every requested value is a reference the learner can match the bus
     // against - that is how requests teach the master to stop requesting.
     // Not where the row asked to be left out ("learn": false).
     if ((source == SRC_OBD || source == SRC_SSM) && !Cfg.noLearnHas(id)) learnerOnRef(id, value);
 }
+
+/**
+ * Values worked out together and stored together: one lock and one wake-up of
+ * the broadcaster for all of them (masterUpdateDerived(), gDerive()).
+ */
+class DerivedBatch {
+public:
+    explicit DerivedBatch(uint32_t now) : _now(now) {}
+    ~DerivedBatch() { flush(); }
+    DerivedBatch(const DerivedBatch &) = delete;
+    DerivedBatch &operator=(const DerivedBatch &) = delete;
+    void add(uint16_t id, float value) {
+        if (!publishable(id, value, SRC_DERIVED)) return;
+        if (_n == ROOM) flush();
+        _e[_n++] = { id, value };
+    }
+    void flush() {
+        if (!_n) return;
+        uint8_t todo = 0;
+        portENTER_CRITICAL(&s_metricMux);
+        for (uint8_t i = 0; i < _n; i++) todo |= publishLocked(_e[i].id, _e[i].value, SRC_DERIVED, _now);
+        portEXIT_CRITICAL(&s_metricMux);
+        _n = 0;
+        if (todo) publishDone(todo);
+    }
+private:
+    static constexpr uint8_t ROOM = 12;
+    struct { uint16_t id; float value; } _e[ROOM];
+    uint8_t  _n = 0;
+    uint32_t _now;
+};
 
 void publishMetric(uint16_t id, float value, uint8_t source) {
     publishMetricAt(id, value, source, millis());
@@ -473,22 +564,21 @@ bool metricCoveredAbove(uint16_t id, uint8_t below, uint32_t maxAgeMs) {
 
 /**
  * @brief Map a value onto its wire flags.
- * @param id Metric ID, used to find the row in @ref THRESHOLD_TABLE.
- * @param v  Value to classify.
+ * @param limits Its row of @ref THRESHOLD_TABLE, counted from 1 (0: it has none).
+ * @param v      Value to classify.
  * @return @ref METRIC_FLAG_VALID plus any warning/critical/night bits. A NAN
  *         bound in the table disables that comparison.
  */
-static uint8_t computeFlags(uint16_t id, float v) {
+static uint8_t computeFlags(uint8_t limits, float v) {
     uint8_t flags = METRIC_FLAG_VALID;
-    for (auto &t : THRESHOLD_TABLE) {
-        if (t.metric_id != id) continue;
+    if (limits) {
+        const ThresholdDef &t = THRESHOLD_TABLE[limits - 1];
         if ((!isnan(t.crit_low)  && v <= t.crit_low) ||
             (!isnan(t.crit_high) && v >= t.crit_high))
             flags |= METRIC_FLAG_CRITICAL;
         else if ((!isnan(t.warn_low)  && v <= t.warn_low) ||
                  (!isnan(t.warn_high) && v >= t.warn_high))
             flags |= METRIC_FLAG_WARNING;
-        break;
     }
     if (s_night) flags |= METRIC_FLAG_NIGHT;
     return flags;
@@ -971,10 +1061,11 @@ static constexpr size_t MAX_CENSUS = 128;
 struct CanIdCount {
     uint32_t id;         /**< Identifier, as received.             */
     uint32_t count;      /**< Frames seen since reset.             */
+    Payload  data;       /**< Last payload.                        */
+    Payload  changed;    /**< Bits that have toggled since reset.  */
     uint8_t  dlc;        /**< Payload length of the last one.      */
     bool     extd;       /**< 29-bit identifier.                   */
-    uint8_t  data[8];    /**< Last payload.                        */
-    uint8_t  changed[8]; /**< Bits that have toggled since reset.  */
+    bool     skipNext;   /**< The last frame was timed late: its gap too (missAccount). */
     /** Flips of each bit (bit n = byte n/8, bit n%8), counting up and
      *  wrapping at 256. Teach-by-doing reads them twice or more a second and
      *  takes differences: a turn signal flashing inside the ON step counts its
@@ -989,7 +1080,6 @@ struct CanIdCount {
     uint16_t irregular;   /**< Gaps that fit no whole number of periods.    */
     uint32_t blindSeen;   /**< s_blindEpoch at the last frame.              */
     uint32_t stallSeen;   /**< s_stallEpoch at the last frame.              */
-    bool     skipNext;    /**< The last frame was timed late: its gap too.  */
     uint32_t missed[2];   /**< Its frames the master did not receive, by
                                mode: [0] normal, [1] listen-only.           */
     uint32_t expected[2]; /**< Its frames due over the same gaps.           */
@@ -1078,6 +1168,43 @@ static bool idOnRequest(const CanIdCount &c) {
  *  that are a burst out of the receive queue, not their rhythm (see below). */
 static constexpr uint32_t MIN_PERIOD_US = 2000;
 
+/** @brief ...one that can be judged. @tparam U Wide enough for 13 gaps or periods. */
+template <typename U>
+static inline void missJudge(CanIdCount &c, uint32_t gap, bool blind, bool silent) {
+    const U g = gap, p = c.periodUs;
+    const auto relearn = [&]() { c.periodUs = gap; c.regular = c.irregular = 0; };
+    // Learning: a shorter gap is the shorter period, and a far longer one says
+    // the first guess was wrong (or the bus paused) - start over from it.
+    if (!p || (c.regular < 20 && (g * 10 < p * 7 || g > p * 11))) { relearn(); return; }
+    if (g > p * 11) return;                             // a pause, not ours to judge
+    if (c.regular == 0xFFFF || c.irregular == 0xFFFF) { // halved together: the ratio counts,
+        c.regular /= 2;                                 // and a long drive must not tip it
+        c.irregular /= 2;
+    }
+    const uint8_t m = silent ? 1 : 0;
+    if (g * 10 >= p * 7 && g * 10 <= p * 13) {          // on time
+        c.regular++;
+        using S = typename std::make_signed<U>::type;
+        c.periodUs = (uint32_t)((S)p + ((S)g - (S)p) / 16);     // its real rate
+        if (!blind && idPeriodic(c)) c.expected[m]++;
+        return;
+    }
+    if (g * 10 > p * 13) {
+        const U k = (g + p / 2) / p;                    // periods in the gap
+        const U off = g > k * p ? g - k * p : k * p - g;
+        if (k >= 2 && k <= 10 && off * 10 <= p * 3) {   // whole periods: k - 1 missing
+            if (!blind && idPeriodic(c)) {
+                c.missed[m]   += (uint32_t)(k - 1);
+                c.expected[m] += (uint32_t)k;
+            }
+            return;
+        }
+    }
+    // Sooner than its period, or no whole number of them. An ID that keeps
+    // doing it has changed its rate, or never had one: learn it again.
+    if (++c.irregular * 4 > c.regular) relearn();
+}
+
 /**
  * @brief Book the gap before this frame of @p c (see above).
  *
@@ -1099,37 +1226,10 @@ static void missAccount(CanIdCount &c, uint32_t nowUs, bool silent) {
     c.stallSeen = stall;
     if (stalled || gap < MIN_PERIOD_US) { c.skipNext = true; return; }   // timed late, or a burst
     if (c.skipNext) { c.skipNext = false; return; }      // it began at a frame timed late
-    const uint64_t g = gap, p = c.periodUs;             // 64-bit: slow IDs cannot overflow
-    const auto relearn = [&]() { c.periodUs = gap; c.regular = c.irregular = 0; };
-    // Learning: a shorter gap is the shorter period, and a far longer one says
-    // the first guess was wrong (or the bus paused) - start over from it.
-    if (!p || (c.regular < 20 && (g * 10 < p * 7 || g > p * 11))) { relearn(); return; }
-    if (g > p * 11) return;                             // a pause, not ours to judge
-    if (c.regular == 0xFFFF || c.irregular == 0xFFFF) { // halved together: the ratio counts,
-        c.regular /= 2;                                 // and a long drive must not tip it
-        c.irregular /= 2;
-    }
-    const uint8_t m = silent ? 1 : 0;
-    if (g * 10 >= p * 7 && g * 10 <= p * 13) {          // on time
-        c.regular++;
-        c.periodUs = (uint32_t)((int64_t)p + ((int64_t)g - (int64_t)p) / 16);  // its real rate
-        if (!blind && idPeriodic(c)) c.expected[m]++;
-        return;
-    }
-    if (g * 10 > p * 13) {
-        const uint64_t k = (g + p / 2) / p;             // periods in the gap
-        const uint64_t off = g > k * p ? g - k * p : k * p - g;
-        if (k >= 2 && k <= 10 && off * 10 <= p * 3) {   // whole periods: k - 1 missing
-            if (!blind && idPeriodic(c)) {
-                c.missed[m]   += (uint32_t)(k - 1);
-                c.expected[m] += (uint32_t)k;
-            }
-            return;
-        }
-    }
-    // Sooner than its period, or no whole number of them. An ID that keeps
-    // doing it has changed its rate, or never had one: learn it again.
-    if (++c.irregular * 4 > c.regular) relearn();
+    // Slow IDs' gaps would overflow the sums below in 32 bits: those (over a
+    // minute, none on this car) are judged in 64.
+    if ((gap | c.periodUs) < 1u << 26) missJudge<uint32_t>(c, gap, blind, silent);
+    else                               missJudge<uint64_t>(c, gap, blind, silent);
 }
 
 /** Open-addressed index: CAN ID -> census row + 1 (0 = empty, <= 128 in 256). */
@@ -1169,35 +1269,29 @@ static void censusServiceReset() {
         if (blk) memset(blk, 0, CENSUS_BLOCK * sizeof(CanIdCount));
 }
 
+/** @brief One more flip of every bit set in @p bits (CanIdCount::edges). */
+static inline void countFlips(uint8_t *edges, uint32_t bits) {
+    for (; bits; bits &= bits - 1) edges[__builtin_ctz(bits)]++;
+}
+
 /**
  * @brief Record one frame in the census.
- * @param msg  Frame just received.
- * @param rxMs millis() already captured for this frame.
+ * @param msg   Frame just received...
+ * @param data  ...and its payload (payloadOf()).
+ * @param rxMs  millis() captured for this frame...
+ * @param nowUs ...and micros(), from the same reading of the clock.
  */
-static void censusAdd(const twai_message_t &msg, uint32_t rxMs) {
+static void censusAdd(const twai_message_t &msg, const Payload &data, uint32_t rxMs, uint32_t nowUs) {
     const uint8_t dlc = msg.data_length_code > 8 ? 8 : msg.data_length_code;
-    const uint32_t nowUs = micros();
     const int hit = censusFind(msg.identifier, (bool)msg.extd);
     if (hit >= 0) {
         CanIdCount &c = censusAt((size_t)hit);
         c.count++;
         c.dlc = dlc;
-        if (dlc > 0) {
-            const uint64_t dlcMask = dlc >= 8 ? ~0ULL : ((1ULL << (8 * dlc)) - 1ULL);
-            uint64_t oldW = 0, newW = 0, chgW = 0;
-            memcpy(&oldW, c.data, 8);
-            memcpy(&newW, msg.data, 8);
-            const uint64_t diff = (oldW ^ newW) & dlcMask;
-            if (diff) {
-                memcpy(&chgW, c.changed, 8);
-                chgW |= diff;
-                memcpy(c.changed, &chgW, 8);
-                oldW = (oldW & ~dlcMask) | (newW & dlcMask);
-                memcpy(c.data, &oldW, 8);
-                for (uint64_t d = diff; d; d &= d - 1)
-                    c.edges[__builtin_ctzll(d)]++;
-            }
-        }
+        const Payload has = payloadMask(dlc);          // a shorter frame leaves the rest as it was
+        const uint32_t lo = (c.data.lo ^ data.lo) & has.lo, hi = (c.data.hi ^ data.hi) & has.hi;
+        if (lo) { c.changed.lo |= lo; c.data.lo ^= lo; countFlips(c.edges, lo); }
+        if (hi) { c.changed.hi |= hi; c.data.hi ^= hi; countFlips(c.edges + 32, hi); }
         c.lastMs = rxMs;
         if (!idOnRequest(c)) missAccount(c, nowUs, s_twaiSilentNow);
         c.lastUs = nowUs;
@@ -1220,9 +1314,8 @@ static void censusAdd(const twai_message_t &msg, uint32_t rxMs) {
     c.count  = 1;
     c.dlc    = dlc;
     c.extd   = msg.extd;
-    memset(c.data, 0, 8);
-    memcpy(c.data, msg.data, dlc);
-    memset(c.changed, 0, 8);
+    c.data   = data;
+    c.changed = Payload();
     memset(c.edges, 0, sizeof(c.edges));
     c.lastMs = rxMs;
     c.lastUs = nowUs;
@@ -1265,56 +1358,19 @@ static void censusPrint() {
 
 /* ═══════════════════════ DBC-style signal extraction ═════════════════════ */
 
-/**
- * @brief Extract a raw bit field from a CAN payload.
- *
- * Intel (little-endian): the 64-bit word is assembled with byte 0 as the
- *   least-significant byte; start_bit is the LSB position of the signal.
- * Motorola (big-endian): the word is assembled with byte 0 as the most-
- *   significant byte; start_bit uses DBC MSB-first numbering (bit 7 of
- *   byte 0 is "7", bit 7 of byte 1 is "15", …).
- *
- * @param d   Frame payload.
- * @param dlc Payload length; bytes beyond it read as zero.
- * @param s   Signal definition giving position, length and byte order.
- * @return The unscaled, unsigned bit field.
- */
 static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "frame words are loaded little-endian");
 
-/**
- * @brief One field of a frame: the payload loaded as one 64-bit word (bytes
- *        beyond @p dlc read as zero) rather than shifted in a byte at a time -
- *        with the metric store's scan, the firmware's busiest code
- *        (callgrind, 2026-12-04).
- */
-static uint64_t extractField(const uint8_t *d, uint8_t dlc, uint8_t start, uint8_t len, bool be) {
-    uint8_t b[8] = {};
-    memcpy(b, d, dlc < 8 ? dlc : 8);
-    uint64_t word;
-    memcpy(&word, b, 8);                 // byte 0 the lowest (Intel order)
-    if (!be) {
-        word >>= start;
-    } else {
-        word = __builtin_bswap64(word);  // byte 0 the highest (Motorola order)
-        // DBC Motorola start bit → offset from the MSB of the 64-bit word
-        const uint8_t msbOffset = (start / 8) * 8 + (7 - start % 8);
-        const int shift = 64 - msbOffset - len;
-        word = shift >= 0 ? (word >> shift) : 0;
-    }
-    if (len >= 64) return word;
-    return word & ((1ULL << len) - 1);
-}
-
-static uint64_t extractRaw(const uint8_t *d, uint8_t dlc, const RtSignal &s) {
+/** @brief A signal's raw reading: its field (FrameBits.h), or its bits gathered. */
+static uint32_t extractRaw(const Payload &data, uint8_t dlc, const RtSignal &s) {
     if (s.nBits) {                       // a bit combination: gather its bits
-        uint64_t v = 0;
+        uint32_t v = 0;
         for (uint8_t i = 0; i < s.nBits; i++) {
             const uint8_t b = s.bitList[i];
-            if ((b >> 3) < dlc && ((d[b >> 3] >> (b & 7)) & 1)) v |= 1ULL << i;
+            if ((b >> 3) < dlc && (((b & 32 ? data.hi : data.lo) >> (b & 31)) & 1)) v |= 1u << i;
         }
         return v;
     }
-    return extractField(d, dlc, s.startBit, s.bitLength, s.bigEndian);
+    return fieldOf(data, s.startBit, s.bitLength, s.bigEndian);
 }
 
 /**
@@ -1329,13 +1385,13 @@ static uint64_t extractRaw(const uint8_t *d, uint8_t dlc, const RtSignal &s) {
  * two - between positions - stays unknown. Numeric fields keep exact matches:
  * code 3 is not "nearly 1" there.
  */
-static float nearestCode(uint64_t raw, const RtSignal &s) {
+static float nearestCode(uint32_t raw, const RtSignal &s) {
     if (s.nBits < 2) return NAN;
     const int tol = max(1, s.nBits / 4);
     int best = 65, second = 65;
     float val = NAN;
     for (uint8_t k = 0; k < s.nMap; k++) {
-        const int dist = __builtin_popcountll(raw ^ s.mapRaw[k]);
+        const int dist = __builtin_popcount(raw ^ s.mapRaw[k]);
         if (dist < best) { second = best; best = dist; val = s.mapVal[k]; }
         else if (dist < second) second = dist;
     }
@@ -1392,15 +1448,15 @@ static uint16_t leverOwnMask(const RtSignal &s) {
  *         (publishes nothing) for a raw reading that is not in the table
  *         (a bit combination: nor plainly near one entry, nearestCode()).
  */
-static float decodeSignal(const uint8_t *d, uint8_t dlc, const RtSignal &s, bool *exact = nullptr) {
-    uint64_t raw = extractRaw(d, dlc, s);
+static float decodeSignal(const Payload &data, uint8_t dlc, const RtSignal &s, bool *exact = nullptr) {
+    const uint32_t raw = extractRaw(data, dlc, s);
     if (exact) *exact = true;
     for (uint8_t k = 0; k < s.nNa; k++)      // "not available" (RtSignal::naRaw)
         if (raw == s.naRaw[k]) return NAN;
     if (s.nMap) {
         if (s.ownMask) {                     // its own field alone (leverOwnMask)
             for (uint8_t k = 0; k < s.nMap; k++)
-                if ((raw & s.ownMask) == (uint64_t)(s.mapRaw[k] & s.ownMask)) return s.mapVal[k];
+                if ((raw & s.ownMask) == (uint32_t)(s.mapRaw[k] & s.ownMask)) return s.mapVal[k];
             return NAN;                      // a position that was not taught
         }
         for (uint8_t k = 0; k < s.nMap; k++)
@@ -1408,11 +1464,9 @@ static float decodeSignal(const uint8_t *d, uint8_t dlc, const RtSignal &s, bool
         if (exact) *exact = false;
         return nearestCode(raw, s);
     }
-    int64_t  val = (int64_t)raw;
-    if (s.isSigned && s.bitLength < 64 &&
-        (raw & (1ULL << (s.bitLength - 1))))
-        val = (int64_t)(raw | (~0ULL << s.bitLength));   // sign extension
-    return (float)val * s.scale + s.offset;
+    // 32-bit integers become floats in one instruction; 64-bit ones in a call.
+    const float v = s.isSigned ? (float)signedField(raw, s.bitLength) : (float)raw;
+    return v * s.scale + s.offset;
 }
 
 /* ═══════════════════════ raw signal verification ═════════════════════════
@@ -1449,26 +1503,32 @@ static std::vector<RtSignal> s_sigs;        /**< RX task's copy of the table. */
 /** One bit per identifier (hashed) the table has a signal on: a frame whose
  *  bit is clear has none, and decodeSignals() is done with it at once
  *  instead of comparing it with every row (most of this car's frames). */
-static uint64_t s_sigIds = 0;
-static inline uint64_t sigIdBit(uint32_t id, bool ext) {
-    return 1ULL << (((id ^ (ext ? 0x80000000u : 0)) * 0x9E3779B1u) >> 26);
+static uint32_t s_sigIds[2] = {};
+static inline uint8_t sigIdBit(uint32_t id, bool ext) {
+    return (uint8_t)(((id ^ (ext ? 0x80000000u : 0)) * 0x9E3779B1u) >> 26);
 }
+static inline bool sigIdHas(uint8_t bit) { return (s_sigIds[bit >> 5] >> (bit & 31)) & 1; }
 /** O(1) per-CAN-ID chain over s_sigs without reordering s_sigs (preserving
  *  s_verify[i] and setSignalMode(i) indices): s_sigHead[h] holds head+1 for
  *  distinct (canId, extended), and s_sigNext[i] chains ascending indices. */
 static uint8_t s_sigHead[128] = {};
 static int8_t  s_sigNext[MAX_SIGNALS] = {};
+/** Their slots in the metric store (slotNumber()). */
+struct SigSlots { uint8_t value, ref; };
+static SigSlots s_sigSlots[MAX_SIGNALS] = {};
 static inline uint8_t sigIdHash(uint32_t id, bool ext) {
     return (uint8_t)((((id ^ (ext ? 0x80000000u : 0u)) * 0x9E3779B1u) >> 25) & 127u);
 }
 static void rebuildSigIndex() {
     memset(s_sigHead, 0, sizeof(s_sigHead));
     for (size_t i = 0; i < MAX_SIGNALS; i++) s_sigNext[i] = -1;
-    uint64_t ids = 0;
+    memset(s_sigSlots, 0, sizeof(s_sigSlots));
+    memset(s_sigIds, 0, sizeof(s_sigIds));
     for (size_t k = s_sigs.size(); k > 0; k--) {
         const size_t i = k - 1;
         const RtSignal &sg = s_sigs[i];
-        ids |= sigIdBit(sg.canId, sg.extended);
+        const uint8_t bit = sigIdBit(sg.canId, sg.extended);
+        s_sigIds[bit >> 5] |= 1u << (bit & 31);
         uint8_t h = sigIdHash(sg.canId, sg.extended);
         for (size_t p = 0; p < sizeof(s_sigHead); p++, h = (uint8_t)((h + 1) & 127u)) {
             const uint8_t e = s_sigHead[h];
@@ -1485,7 +1545,6 @@ static void rebuildSigIndex() {
             }
         }
     }
-    s_sigIds = ids;
 }
 static uint32_t s_sigGen = 0xFFFFFFFF;
 static volatile bool s_verifyClearReq = false;  /**< Portal: start over.      */
@@ -1633,14 +1692,17 @@ static void refreshSignals() {
     verifyCarry(s_verify, from, n, MAX_SIGNALS);
     // Any metric whose raw signal was switched off or rejected immediately
     // yields to live OBD-II / SSM2 readings instead of holding SRC_RAW priority.
+    // (The signals' slots marked, then the store gone through once: comparing
+    // every value with every signal held the lock, and the CAN interrupt off,
+    // for some 5,000 comparisons on this car.)
+    uint8_t hasRaw[(MAX_MASTER_METRICS + 7) / 8] = {};
     portENTER_CRITICAL(&s_metricMux);
-    for (auto &m : s_metrics) {
-        if (!m.used || m.source != SRC_RAW) continue;
-        bool hasRaw = false;
-        for (const auto &sg : s_sigs)
-            if (sg.publishes() && sg.metricId == m.id) { hasRaw = true; break; }
-        if (!hasRaw) m.source = SRC_NONE;
+    for (const auto &sg : s_sigs) {
+        const MasterMetric *m = sg.publishes() ? findSlot(sg.metricId) : nullptr;
+        if (m) hasRaw[(m - s_metrics) >> 3] |= (uint8_t)(1u << ((m - s_metrics) & 7));
     }
+    for (size_t i = 0; i < s_metricsUsed; i++)
+        if (s_metrics[i].source == SRC_RAW && !((hasRaw[i >> 3] >> (i & 7)) & 1)) s_metrics[i].source = SRC_NONE;
     portEXIT_CRITICAL(&s_metricMux);
     for (auto &sg : s_sigs) {
         sg.ownMask = leverOwnMask(sg);
@@ -1691,15 +1753,16 @@ static void setSignalMode(size_t idx, uint8_t mode, bool promoteSiblings) {
     Cfg.unlock();
 }
 
-/** @brief Read a reference with the moment it was written (not its age, which
- *         moves between two calls to millis()). */
-static bool metricRef(uint16_t id, float &value, uint32_t &stampMs, uint8_t &source) {
-    bool ok = false;
+/** @brief A value with the moment it was written (not its age, which moves
+ *         between two calls to millis()) - several, all as of one moment. */
+struct MetricRef { float value; uint32_t stampMs; uint8_t source; bool ok; };
+static void metricRefs(const uint16_t *ids, MetricRef *out, size_t n) {
     portENTER_CRITICAL(&s_metricMux);
-    const MasterMetric *m = findSlot(id);
-    if (m) { value = m->value; stampMs = m->lastUpdateMs; source = m->source; ok = true; }
+    for (size_t i = 0; i < n; i++) {
+        const MasterMetric *m = findSlot(ids[i]);
+        out[i] = m ? MetricRef{ m->value, m->lastUpdateMs, m->source, true } : MetricRef{ 0, 0, SRC_NONE, false };
+    }
     portEXIT_CRITICAL(&s_metricMux);
-    return ok;
 }
 
 /** @brief The ECU's latest answer for @p id and when it came (MasterMetric::
@@ -1741,14 +1804,15 @@ static constexpr uint32_t REF_CHAIN_MS = 12000;
  */
 static constexpr uint32_t VERIFY_SPAN_MS = 30000;
 
-/** @brief One decoded AUTO sample against its reference. */
-static void verifySample(size_t i, float val) {
+/** @brief One decoded AUTO sample against its reference.
+ *  @param now The frame's millis(). */
+static void verifySample(size_t i, float val, uint32_t now) {
     VerifyState &st = s_verify[i];
     const RtSignal &s = s_sigs[i];
     if (!s.refMetric) return;
 
     float ref; uint32_t stamp;
-    if (!metricRequested(s.refMetric, ref, stamp) || millis() - stamp > REF_CHAIN_MS) {
+    if (!metricRequested(s.refMetric, ref, stamp) || ageAt(now, stamp) > REF_CHAIN_MS) {
         st.haveRef = false;
         st.held = false;                 // a gap breaks the chain of readings
         return;
@@ -1780,11 +1844,10 @@ static void verifySample(size_t i, float val) {
      * only if the NEXT reading shows the value did not move in between: then
      * the frame and the reading describe the same state.
      */
-    const uint32_t now = millis();
     const bool held = st.held;
     const float heldRef = st.heldRef, heldVal = st.heldVal;
     const uint32_t dtRef = held ? (stamp - st.refStamp) : 0;
-    const uint32_t refAge = now - stamp;
+    const uint32_t refAge = ageAt(now, stamp);
     st.held = true;
     st.heldRef = ref;
     st.heldVal = val;
@@ -1829,7 +1892,7 @@ static void verifySample(size_t i, float val) {
     if (agree) {
         if (st.agree == 0) {
             st.minVal = st.maxVal = val;
-            st.firstMs = millis() ? millis() : 1;
+            st.firstMs = now ? now : 1;
         }
         else { st.minVal = min(st.minVal, val); st.maxVal = max(st.maxVal, val); }
         if (st.agree < 0xFFFF) st.agree++;
@@ -1838,10 +1901,10 @@ static void verifySample(size_t i, float val) {
     }
 
     if (st.agree >= Cfg.verifyN && st.disagree * 10 <= st.agree &&
-        (st.maxVal - st.minVal) >= spread && millis() - st.firstMs >= VERIFY_SPAN_MS) {
+        (st.maxVal - st.minVal) >= spread && now - st.firstMs >= VERIFY_SPAN_MS) {
         log_i("signal '%s' (0x%03X) VERIFIED: %u agree, %u disagree, range %.1f..%.1f over %u s",
               s.name, s.canId, st.agree, st.disagree, st.minVal, st.maxVal,
-              (unsigned)((millis() - st.firstMs) / 1000));
+              (unsigned)((now - st.firstMs) / 1000));
         setSignalMode(i, SIG_VERIFIED, true);
     } else if ((st.disagree >= Cfg.verifyN && st.disagree > st.agree * 2) ||
                ((uint32_t)st.agree + st.disagree >= 6u * Cfg.verifyN && st.disagree * 10 > st.agree) ||
@@ -1920,22 +1983,27 @@ bool masterRecheckWanted(uint16_t metric) {
     return want;
 }
 
-/** @brief One decoded sample of a learned signal in use, against the ECU's
- *         latest answer for its value. */
-static void recheckSample(size_t i, float val) {
+/** @brief A signal in use that is checked against the ECU now and then. */
+static inline bool recheckable(const RtSignal &s) {
+    return s.learned && s.refMetric && !s.nMap && Cfg.learnRecheckS;
+}
+
+/** @brief One decoded sample of such a signal, against the ECU's latest answer
+ *         for its value.
+ *  @param ref   That answer...
+ *  @param stamp ...and when it came (MasterMetric::reqMs; 0 = none yet).
+ *  @param now   The frame's millis(). */
+static void recheckSample(size_t i, float val, float ref, uint32_t stamp, uint32_t now) {
     const RtSignal &s = s_sigs[i];
-    if (!Cfg.learnRecheckS || !s.learned || !s.refMetric || s.nMap) return;
     VerifyState &st = s_verify[i];
     float absTol, spread;
     verifyLimits(s.refMetric, absTol, spread);
     if (s.vtol > 0) absTol = s.vtol;
-    const uint32_t now = millis();
     if (!st.rcSince || fabsf(val - st.rcVal) > absTol * 0.5f) { st.rcVal = val; st.rcSince = now ? now : 1; }
 
-    float ref; uint32_t stamp;
-    if (!metricRequested(s.refMetric, ref, stamp) || stamp == st.rcStamp) return;
+    if (!stamp || stamp == st.rcStamp) return;
     st.rcStamp = stamp;
-    const uint32_t age = now - stamp;
+    const uint32_t age = ageAt(now, stamp);
     if (age > 500) return;                                      // not this answer's moment
     if (now - st.rcSince < age + RECHECK_STEADY_MS) return;     // the frame moved around it
 
@@ -2663,13 +2731,14 @@ static int obdPickNext(const std::vector<RtPid> &pids, int last, const uint8_t *
         if (inTurn) { best = i; continue; }
         const uint32_t late  = since - wait;
         const uint32_t limit = min(wait + OBD_LATE_MAX_MS, max(wait, staleAt));
+        static_assert(OBD_LATE_MAX_MS * 60000ull < 0xFFFFFFFFull, "late x wait below, of two not past their limits");
         const bool     over  = since >= limit;
         const uint32_t by    = over ? since - limit : 0;
         bool better;
         if (best < 0)              better = true;
         else if (over != bestOver) better = over;
         else if (over)             better = by > bestBy;
-        else                       better = (uint64_t)late * bestWait > (uint64_t)bestLate * wait;
+        else                       better = late * bestWait > bestLate * wait;   // under 1,000 x 60,000: fits
         if (better) { best = i; bestOver = over; bestBy = by; bestLate = late; bestWait = wait; }
     }
     if (idleMs < 1) idleMs = 1;
@@ -2940,6 +3009,20 @@ static void obdPollTask(void *) {
 
 /* ═══════════════════════════ derived channels ════════════════════════════ */
 
+/** A broadcast period above which an answer's own moment counts (masterUpdateDerived()). */
+static constexpr uint16_t DERIVE_EVERY_MS = 200;
+static void deriveValues();
+
+/**
+ * @brief The pollers', after every answer. The broadcaster works the derived
+ *        values out before each packet anyway, fifty times a second on this
+ *        car, and nothing sees them in between: only with packets far apart
+ *        does it matter that an answer's values are used while they are new.
+ */
+void masterUpdateDerived() {
+    if (Cfg.broadcastMs > DERIVE_EVERY_MS) deriveValues();
+}
+
 /**
  * @brief Publish the channels that are computed rather than read.
  *
@@ -2949,7 +3032,7 @@ static void obdPollTask(void *) {
  * it is the alternator's output. Each has an SSM2 route and an OBD-II route,
  * so the gauges work whichever engine is talking.
  */
-void masterUpdateDerived() {
+static void deriveValues() {
     struct Snap { float v; uint32_t age; uint8_t src; bool ok; };
     static const uint16_t IDS[] = {
         METRIC_ID_SSM_MAP_REL, METRIC_ID_MAP, METRIC_ID_SSM_ATMOS, METRIC_ID_BARO,
@@ -2969,49 +3052,54 @@ void masterUpdateDerived() {
         K_DOOR_OPEN, K_DFL, K_DFR, K_DRL, K_DRR, K_TRUNK, K_HOOD,
         K_SSM_ODO, K_ODO, K_TORQUE, K_TURBINE, K_COUNT
     };
+    // Where each of them is in the store: looked for until it is there, then
+    // known for good (a slot is never given back). 0: not yet; else slot + 1.
+    static uint8_t at[K_COUNT] = {};
     Snap sn[K_COUNT];
     const uint32_t now = millis();
     portENTER_CRITICAL(&s_metricMux);
     for (size_t i = 0; i < K_COUNT; i++) {
-        const MasterMetric *m = findSlot(IDS[i]);
+        if (!at[i])
+            if (const MasterMetric *found = findSlot(IDS[i])) at[i] = (uint8_t)(found - s_metrics + 1);
+        const MasterMetric *m = at[i] ? &s_metrics[at[i] - 1] : nullptr;
         if (m) sn[i] = { m->value, ageAt(now, m->lastUpdateMs), m->source, true };
         else   sn[i] = { 0.0f, 0xFFFFFFFFu, SRC_NONE, false };
     }
     portEXIT_CRITICAL(&s_metricMux);
+    DerivedBatch out(now);                 // stored together at the end
 
     const uint32_t FRESH = 600;
     if (sn[K_SSM_MAP_REL].ok && sn[K_SSM_MAP_REL].age < FRESH)
-        publishMetricAt(METRIC_ID_BOOST, sn[K_SSM_MAP_REL].v / 100.0f, SRC_DERIVED, now);
+        out.add(METRIC_ID_BOOST, sn[K_SSM_MAP_REL].v / 100.0f);
     else if (sn[K_MAP].ok && sn[K_MAP].age < FRESH) {
         if (sn[K_SSM_ATMOS].ok && sn[K_SSM_ATMOS].age < 5000)
-            publishMetricAt(METRIC_ID_BOOST, (sn[K_MAP].v - sn[K_SSM_ATMOS].v) / 100.0f, SRC_DERIVED, now);
+            out.add(METRIC_ID_BOOST, (sn[K_MAP].v - sn[K_SSM_ATMOS].v) / 100.0f);
         else if (sn[K_BARO].ok && sn[K_BARO].age < 5000)
-            publishMetricAt(METRIC_ID_BOOST, (sn[K_MAP].v - sn[K_BARO].v) / 100.0f, SRC_DERIVED, now);
+            out.add(METRIC_ID_BOOST, (sn[K_MAP].v - sn[K_BARO].v) / 100.0f);
     }
 
     static const uint8_t LAM_K[] = { K_SSM_LAM, K_WB_LAM, K_WBC_LAM };
     for (uint8_t k : LAM_K)
         if (sn[k].ok && sn[k].age < FRESH && sn[k].v > 0.3f && sn[k].v < 3.0f) {
-            publishMetricAt(METRIC_ID_AFR, sn[k].v * 14.7f, SRC_DERIVED, now);
+            out.add(METRIC_ID_AFR, sn[k].v * 14.7f);
             break;
         }
 
     const bool haveRpm = sn[K_RPM].ok && sn[K_RPM].age < FRESH;
     if (haveRpm && sn[K_INJ_PW1].ok && sn[K_INJ_PW1].age < FRESH)
-        publishMetricAt(METRIC_ID_SSM_INJ_DUTY, sn[K_RPM].v * sn[K_INJ_PW1].v / 1200.0f, SRC_DERIVED, now);
+        out.add(METRIC_ID_SSM_INJ_DUTY, sn[K_RPM].v * sn[K_INJ_PW1].v / 1200.0f);
 
     // Power from the engine's own torque figure (negative on the overrun),
     // and the torque converter's slip: engine speed less the CVT's input.
     if (haveRpm && sn[K_TORQUE].ok && sn[K_TORQUE].age < FRESH)
-        publishMetricAt(METRIC_ID_POWER_KW,
-                        roundf(sn[K_TORQUE].v * sn[K_RPM].v / 9549.3f * 10.0f) / 10.0f, SRC_DERIVED, now);
+        out.add(METRIC_ID_POWER_KW, roundf(sn[K_TORQUE].v * sn[K_RPM].v / 9549.3f * 10.0f) / 10.0f);
     if (haveRpm && sn[K_TURBINE].ok && sn[K_TURBINE].age < FRESH)
-        publishMetricAt(METRIC_ID_TC_SLIP, sn[K_RPM].v - sn[K_TURBINE].v, SRC_DERIVED, now);
+        out.add(METRIC_ID_TC_SLIP, sn[K_RPM].v - sn[K_TURBINE].v);
 
     if (sn[K_BATT].ok && sn[K_BATT].age < 1500) {
-        publishMetricAt(METRIC_ID_RAIL_12V, sn[K_BATT].v, SRC_DERIVED, now);
+        out.add(METRIC_ID_RAIL_12V, sn[K_BATT].v);
         if (haveRpm && sn[K_RPM].v > 400.0f)
-            publishMetricAt(METRIC_ID_ALT_VOLTAGE, sn[K_BATT].v, SRC_DERIVED, now);
+            out.add(METRIC_ID_ALT_VOLTAGE, sn[K_BATT].v);
     }
 
     /*
@@ -3027,7 +3115,7 @@ void masterUpdateDerived() {
             { K_REV, 'R' }, { K_PARK, 'P' }, { K_NEUT, 'N' }, { K_DRV, 'D' } };
         for (const auto &p : POS)
             if (sn[p.k].ok && sn[p.k].age < BODY_FRESH && sn[p.k].v >= 0.5f) {
-                publishMetricAt(METRIC_ID_GEAR_LEVER, (float)p.c, SRC_DERIVED, now);
+                out.add(METRIC_ID_GEAR_LEVER, (float)p.c);
                 break;
             }
     }
@@ -3039,7 +3127,7 @@ void masterUpdateDerived() {
                 known = true;
                 open |= sn[k].v >= 0.5f;
             }
-        if (known) publishMetricAt(METRIC_ID_DOOR_OPEN, open ? 1.0f : 0.0f, SRC_DERIVED, now);
+        if (known) out.add(METRIC_ID_DOOR_OPEN, open ? 1.0f : 0.0f);
     }
 
     // Oil change due: the interval on from the odometer at the last change.
@@ -3052,8 +3140,7 @@ void masterUpdateDerived() {
             odo = sn[K_ODO].v; haveOdo = true;
         }
         if (haveOdo)
-            publishMetricAt(METRIC_ID_SERVICE_KM,
-                            (float)((double)Cfg.oilAtKm + Cfg.oilEveryKm - odo), SRC_DERIVED, now);
+            out.add(METRIC_ID_SERVICE_KM, (float)((double)Cfg.oilAtKm + Cfg.oilEveryKm - odo));
     }
 }
 
@@ -3103,62 +3190,39 @@ bool masterServiceReset(char *why, size_t cap) {
 static constexpr int ATT_N = 64;               /**< Sensor samples kept (~1.3 s at 50 Hz). */
 static float s_attPitchRaw = NAN, s_attRollRaw = NAN;   /**< Smoothed, before the level offsets. */
 
-static void attitudeDerive(uint32_t now, bool haveLon, double lonKin, bool haveYaw, double latKin) {
-    struct Ring { uint32_t t[ATT_N]; float v[ATT_N]; int n = 0, head = 0; uint32_t last = 0; };
-    static Ring lonR, latR;
+/** @param lon,lat The G channels as they are in the store.
+ *  @param out     Where the slope and the bank go. */
+static void attitudeDerive(uint32_t now, bool haveLon, float lonKin, bool haveYaw, float latKin,
+                           const MetricRef &lon, const MetricRef &lat, DerivedBatch &out) {
+    static LastSecond::Sample lonRoom[ATT_N], latRoom[ATT_N];
+    static LastSecond lonR(lonRoom, ATT_N), latR(latRoom, ATT_N);
     static uint32_t lastMs = 0;
-    auto push = [](Ring &r, uint32_t stamp, float x) {
-        if (stamp == r.last) return;
-        r.last = stamp;
-        r.t[r.head] = stamp; r.v[r.head] = x;
-        r.head = (r.head + 1) % ATT_N;
-        if (r.n < ATT_N) r.n++;
-    };
-    auto mean = [now](const Ring &r, uint32_t windowMs, int &k) {
-        double sum = 0; k = 0;
-        for (int i = 0; i < r.n; i++) {
-            const int j = (r.head - 1 - i + ATT_N) % ATT_N;
-            if (now - r.t[j] > windowMs) break;
-            sum += r.v[j]; k++;
-        }
-        return k ? sum / k : 0.0;
-    };
-    float x; uint32_t stamp; uint8_t src;
-    if (metricRef(METRIC_ID_LON_ACCEL, x, stamp, src) && src == SRC_RAW) push(lonR, stamp, x);
+    if (lon.ok && lon.source == SRC_RAW) lonR.update(now, lon.stampMs, lon.value);
+    else                                 lonR.expire(now);
     // Sideways, the residual of each sample: speed x yaw moves with the bend.
-    if (haveYaw && metricRef(METRIC_ID_LAT_ACCEL, x, stamp, src) && src == SRC_RAW)
-        push(latR, stamp, (float)(x - latKin));
+    if (haveYaw && lat.ok && lat.source == SRC_RAW) latR.update(now, lat.stampMs, lat.value - latKin);
+    else                                            latR.expire(now);
 
     const float dt = lastMs ? (float)(now - lastMs) / 1000.0f : 0.0f;
     lastMs = now;
-    auto smooth = [dt](float &state, double target, bool hard) {
+    const bool hard = fabsf(lonKin) > 0.15f || fabsf(latKin) > 0.20f;
+    const auto smooth = [dt, hard](float &state, float g) {
+        const float deg = asinf(constrain(g, -0.9f, 0.9f)) * (float)(180.0 / M_PI);
         const float tau = hard ? 2.5f : 0.8f;          // seconds
-        if (isnan(state) || dt <= 0 || dt > 2.0f) { state = (float)target; return; }
-        state += (float)(target - state) * std::min(1.0f, dt / tau);
+        if (isnan(state) || dt <= 0 || dt > 2.0f) { state = deg; return; }
+        state += (deg - state) * min(1.0f, dt / tau);
     };
-    const bool hard = std::fabs(lonKin) > 0.15 || std::fabs(latKin) > 0.20;
-    int kl = 0, kr = 0;
-    const double lonSensor = mean(lonR, 1000, kl);
-    if (haveLon && kl >= 5) {
-        const double s = std::max(-0.9, std::min(0.9, lonSensor - lonKin));
-        smooth(s_attPitchRaw, std::asin(s) * 180.0 / M_PI, hard);
-    } else if (now - lonR.last > 1500) {
-        s_attPitchRaw = NAN;
-    }
-    const double latRes = mean(latR, 1000, kr);
-    if (kr >= 5) {
-        const double s = std::max(-0.9, std::min(0.9, latRes));
-        smooth(s_attRollRaw, std::asin(s) * 180.0 / M_PI, hard);
-    } else if (now - latR.last > 1500) {
-        s_attRollRaw = NAN;
-    }
+    if (haveLon && lonR.count() >= 5)      smooth(s_attPitchRaw, lonR.mean() - lonKin);
+    else if (now - lonR.newest() > 1500)   s_attPitchRaw = NAN;
+    if (latR.count() >= 5)                 smooth(s_attRollRaw, latR.mean());
+    else if (now - latR.newest() > 1500)   s_attRollRaw = NAN;
     if (!isnan(s_attPitchRaw)) {
         const float p = s_attPitchRaw - Cfg.attPitch0;
-        publishMetric(METRIC_ID_ROAD_PITCH, roundf(p * 10) / 10, SRC_DERIVED);
-        publishMetric(METRIC_ID_ROAD_GRADE, roundf(tanf(p * (float)M_PI / 180) * 1000) / 10, SRC_DERIVED);
+        out.add(METRIC_ID_ROAD_PITCH, roundf(p * 10) / 10);
+        out.add(METRIC_ID_ROAD_GRADE, roundf(tanf(p * (float)M_PI / 180) * 1000) / 10);
     }
     if (!isnan(s_attRollRaw))
-        publishMetric(METRIC_ID_ROAD_ROLL, roundf((s_attRollRaw - Cfg.attRoll0) * 10) / 10, SRC_DERIVED);
+        out.add(METRIC_ID_ROAD_ROLL, roundf((s_attRollRaw - Cfg.attRoll0) * 10) / 10);
 }
 
 bool masterAttitudeLevel(char *why, size_t cap) {
@@ -3193,51 +3257,30 @@ bool masterAttitudeLevel(char *why, size_t cap) {
  * Called from the broadcast task only: it keeps its samples between calls.
  */
 static void gDerive() {
-    static constexpr int N = 24;
-    static uint32_t ts[N];
-    static float    vs[N];
-    static int      n = 0, head = 0;
-    static uint32_t lastStamp = 0;
-    float v; uint32_t age, stamp; uint8_t src;
-    // The sample's own time stamp, not millis() minus its age: two clock
+    static LastSecond::Sample room[24];
+    static LastSecond speeds(room, 24);
+    static double lonKin = 0;                  // the speed's slope [g]...
+    static bool   haveLon = false;             // ...when three samples give one
+    static const uint16_t IDS[] = { METRIC_ID_SPEED, METRIC_ID_YAW_RATE, METRIC_ID_LON_ACCEL, METRIC_ID_LAT_ACCEL };
+    MetricRef ref[4];
+    // The samples' own time stamps, not millis() minus their ages: two clock
     // reads a tick apart made the same sample look new, and it went in twice.
-    if (!metricRef(METRIC_ID_SPEED, v, stamp, src)) { n = 0; return; }
+    metricRefs(IDS, ref, 4);
+    const MetricRef &speed = ref[0], &yaw = ref[1];
     const uint32_t now = millis();
-    if ((int32_t)(now - stamp) > 1500) { n = 0; return; }
-    if (stamp != lastStamp) {
-        lastStamp = stamp;
-        ts[head] = stamp; vs[head] = v;
-        head = (head + 1) % N;
-        if (n < N) n++;
+    if (!speed.ok || (int32_t)(now - speed.stampMs) > 1500) { speeds.clear(); haveLon = false; return; }
+    if (speeds.update(now, speed.stampMs, speed.value)) {
+        haveLon = false;
+        if (speeds.count() >= 3) lonKin = speeds.slope(haveLon) * (1.0 / 3.6 / 9.80665);
     }
-    // Least squares over the samples of the last second.
-    double st = 0, sv = 0, stt = 0, stv = 0;
-    int k = 0;
-    uint32_t oldest = now;
-    for (int i = 0; i < n; i++) {
-        const int j = (head - 1 - i + N) % N;
-        if (now - ts[j] > 1000) break;
-        const double t = (double)(int32_t)(ts[j] - now) / 1000.0, x = vs[j];
-        st += t; sv += x; stt += t * t; stv += t * x; k++;
-        oldest = ts[j];
-    }
-    bool   haveLon = false;
-    double lonKin  = 0;                        // the speed's slope [g]
-    if (k >= 3 && now - oldest >= 300) {
-        const double den = k * stt - st * st;
-        if (den > 1e-9) {
-            const double kmhPerS = (k * stv - st * sv) / den;
-            lonKin  = kmhPerS / 3.6 / 9.80665;
-            haveLon = true;
-            publishMetric(METRIC_ID_LON_ACCEL, (float)lonKin, SRC_DERIVED);
-        }
-    }
-    float yaw;
-    const bool haveYaw = metricLookup(METRIC_ID_YAW_RATE, yaw, age, src) && age < 500 && src != SRC_DERIVED;
-    if (haveYaw)
-        publishMetric(METRIC_ID_LAT_ACCEL,
-                      (float)(v / 3.6 * yaw * (M_PI / 180.0) / 9.80665), SRC_DERIVED);
-    attitudeDerive(now, haveLon, lonKin, haveYaw, haveYaw ? v / 3.6 * yaw * (M_PI / 180.0) / 9.80665 : 0.0);
+    DerivedBatch out(now);
+    // Three samples of a tenth of a second say nothing: 0.3 s of them at least.
+    const bool lonOk = haveLon && now - speeds.oldest() >= 300;
+    if (lonOk) out.add(METRIC_ID_LON_ACCEL, (float)lonKin);
+    const bool haveYaw = yaw.ok && ageAt(now, yaw.stampMs) < 500 && yaw.source != SRC_DERIVED;
+    const float latKin = haveYaw ? (float)((double)speed.value * yaw.value * (M_PI / 180.0 / 3.6 / 9.80665)) : 0.0f;
+    if (haveYaw) out.add(METRIC_ID_LAT_ACCEL, latKin);
+    attitudeDerive(now, lonOk, lonOk ? (float)lonKin : 0.0f, haveYaw, latKin, ref[2], ref[3], out);
 }
 
 static void setupTwai(bool silent);
@@ -3774,12 +3817,58 @@ static bool twaiGoLive(bool silent) {
 
 /* ═══════════════════════════ FreeRTOS tasks ══════════════════════════════ */
 
+/** Where a signal's value and its reference are in the metric store, counted
+ *  from 1 (0: not looked up yet, or not there yet). The receive task's own,
+ *  cleared when it copies the table (refreshSignals()). */
+static inline uint8_t slotNumber(const MasterMetric *m) { return m ? (uint8_t)(m - s_metrics + 1) : 0; }
+
+/** One signal of a frame, decoded: to be stored with the frame's others. */
+struct Decoded { float value; uint8_t sig; };
+static constexpr uint8_t DECODED_MAX = 12;
+static_assert(MAX_SIGNALS <= 255 && DECODED_MAX <= 32, "Decoded::sig, storeDecoded()'s bits");
+
+/**
+ * @brief The values one frame carried into the store, under one lock and with
+ *        one wake-up of the broadcaster - and the ones that are checked against
+ *        the ECU, checked.
+ *
+ * Each value used to take the lock for itself and once more to look up the
+ * ECU's answer, and read the clock for it: with this car's settings some 4,000
+ * values a second, and more time in locks and clock readings than in decoding
+ * the frames.
+ */
+static void storeDecoded(const Decoded *d, uint8_t n, uint32_t rxMs) {
+    float    ref[DECODED_MAX];
+    uint32_t refMs[DECODED_MAX];
+    uint8_t  todo = 0;
+    uint32_t recheck = 0;                  // bit k: value k is one that is checked
+    portENTER_CRITICAL(&s_metricMux);
+    for (uint8_t k = 0; k < n; k++) {
+        const RtSignal &rs = s_sigs[d[k].sig];
+        SigSlots &at = s_sigSlots[d[k].sig];
+        if (publishable(rs.metricId, d[k].value, SRC_RAW)) {
+            if (!at.value) at.value = slotNumber(slotLocked(rs.metricId));
+            todo |= storeLocked(at.value ? &s_metrics[at.value - 1] : nullptr, d[k].value, SRC_RAW, rxMs);
+        }
+        if (!recheckable(rs)) continue;
+        if (!at.ref) at.ref = slotNumber(findSlot(rs.refMetric));
+        const MasterMetric *m = at.ref ? &s_metrics[at.ref - 1] : nullptr;
+        ref[k]   = m ? m->reqValue : 0;
+        refMs[k] = m ? m->reqMs : 0;
+        recheck |= 1u << k;
+    }
+    portEXIT_CRITICAL(&s_metricMux);
+    if (todo) publishDone(todo);
+    for (uint8_t k = 0; recheck; k++, recheck >>= 1)
+        if (recheck & 1) recheckSample(d[k].sig, d[k].value, ref[k], refMs[k], rxMs);
+}
+
 /**
  * @brief Every signal of the frame's identifier, decoded and published (or
  *        compared, for one being verified). The receive task's - for a frame
  *        off the bus and for the computers' answers (Computers.h) alike.
  */
-static void decodeSignals(const twai_message_t &msg, uint32_t rxMs) {
+static void decodeSignals(const twai_message_t &msg, const Payload &data, uint32_t rxMs) {
     /*
      * The runtime table, not the compiled one. Editing a signal in the
      * portal has to take effect on the next frame - the whole point is
@@ -3787,7 +3876,7 @@ static void decodeSignals(const twai_message_t &msg, uint32_t rxMs) {
      * between attempts would make that unusable.
      */
     refreshSignals();
-    if (!(s_sigIds & sigIdBit(msg.identifier, msg.extd))) return;
+    if (!sigIdHas(sigIdBit(msg.identifier, msg.extd))) return;
     int head = -1;
     uint8_t h = sigIdHash(msg.identifier, (bool)msg.extd);
     for (size_t p = 0; p < sizeof(s_sigHead); p++, h = (uint8_t)((h + 1) & 127u)) {
@@ -3800,41 +3889,44 @@ static void decodeSignals(const twai_message_t &msg, uint32_t rxMs) {
         }
     }
     if (head < 0) return;
+    Decoded got[DECODED_MAX];
+    uint8_t n = 0;
     for (int s = head; s >= 0; s = s_sigNext[s]) {
         const size_t i = (size_t)s;
         const RtSignal &rs = s_sigs[i];
         if (rs.mode == SIG_OFF || rs.mode == SIG_REJECTED) continue;
         bool exact = true;
-        float val = decodeSignal(msg.data, msg.data_length_code, rs, &exact);
+        float val = decodeSignal(data, msg.data_length_code, rs, &exact);
         if (isnan(val)) continue;          // a table signal between positions
         s_verify[i].seen = true;
         s_verify[i].lastVal = val;
-        if (rs.publishes()) {
-            /*
-             * The lever's own position outranks a separate "reverse" bit.
-             * Such a bit was on in reverse the day it was mapped; it can
-             * be on for other reasons (the car's is, at speed in D), and
-             * the displays put Reverse before the lever's letter. While
-             * the lever itself reads another position, Reverse is off.
-             */
-            if (rs.metricId == METRIC_ID_GEAR_LEVER && exact) {
-                s_leverRead   = (char)lroundf(val);
-                s_leverReadMs = rxMs ? rxMs : 1;
-            } else if (rs.metricId == METRIC_ID_REVERSE && val >= 0.5f && s_leverReadMs &&
-                       rxMs - s_leverReadMs < LEVER_FRESH_MS && s_leverRead != 'R') {
-                val = 0;
-                if (!s_reverseTold) {
-                    s_reverseTold = true;
-                    log_w("signal '%s' (0x%03X bit %u) reads reverse while the gear lever reads %c - "
-                          "following the lever", rs.name, rs.canId, (unsigned)rs.startBit, s_leverRead);
-                }
-            }
-            publishMetricAt(rs.metricId, val, SRC_RAW, rxMs);
-            recheckSample(i, val);
-        } else {
-            verifySample(i, val);
+        if (!rs.publishes()) {
+            verifySample(i, val, rxMs);
+            continue;
         }
+        /*
+         * The lever's own position outranks a separate "reverse" bit.
+         * Such a bit was on in reverse the day it was mapped; it can
+         * be on for other reasons (the car's is, at speed in D), and
+         * the displays put Reverse before the lever's letter. While
+         * the lever itself reads another position, Reverse is off.
+         */
+        if (rs.metricId == METRIC_ID_GEAR_LEVER && exact) {
+            s_leverRead   = (char)lroundf(val);
+            s_leverReadMs = rxMs ? rxMs : 1;
+        } else if (rs.metricId == METRIC_ID_REVERSE && val >= 0.5f && s_leverReadMs &&
+                   rxMs - s_leverReadMs < LEVER_FRESH_MS && s_leverRead != 'R') {
+            val = 0;
+            if (!s_reverseTold) {
+                s_reverseTold = true;
+                log_w("signal '%s' (0x%03X bit %u) reads reverse while the gear lever reads %c - "
+                      "following the lever", rs.name, rs.canId, (unsigned)rs.startBit, s_leverRead);
+            }
+        }
+        if (n == DECODED_MAX) { storeDecoded(got, n, rxMs); n = 0; }
+        got[n++] = { val, (uint8_t)i };
     }
+    if (n) storeDecoded(got, n, rxMs);
 }
 
 /**
@@ -3845,6 +3937,7 @@ static void decodeSignals(const twai_message_t &msg, uint32_t rxMs) {
  */
 static void twaiRxTask(void *) {
     twai_message_t msg;
+    MsClock clock;
     uint8_t noDriver = 0;                    /**< 200 ms passes without a driver. */
     for (;;) {
         if (s_twaiShutdown) {
@@ -3904,9 +3997,11 @@ static void twaiRxTask(void *) {
         // The computers' answers, read by the codes task: into the frame
         // table and through the signals like a frame (never the recording).
         for (twai_message_t pm; compTakeFrame(pm);) {
-            const uint32_t pmMs = millis();
-            censusAdd(pm, pmMs);
-            decodeSignals(pm, pmMs);
+            const uint64_t pmUs = (uint64_t)esp_timer_get_time();
+            const uint32_t pmMs = (uint32_t)(pmUs / 1000);
+            const Payload data = payloadOf(pm.data, pm.data_length_code);
+            censusAdd(pm, data, pmMs, (uint32_t)pmUs);
+            decodeSignals(pm, data, pmMs);
         }
         const esp_err_t rr = twai_receive(&msg, pdMS_TO_TICKS(200));
         if (rr == ESP_ERR_INVALID_STATE) {
@@ -3926,52 +4021,48 @@ static void twaiRxTask(void *) {
         noDriver = 0;
         if (rr != ESP_OK) continue;
 
-        uint8_t burst = 0;
-        do {
-            // As the driver hands it over: a DLC of 9-15 (legal on the wire, 8
-            // bytes follow) comes with data[8], and a remote frame keeps its DLC
-            // but carries no data (the driver zeroes it). Nothing below may read
-            // past data[8], and a remote frame is bus activity, not values.
-            rawRecRx(msg);                   // every frame as it came, before anything is made of it
-            if (!s_rateProven && ++s_rateFrames >= 3) {
-                twai_status_info_t st;       // clean frames, and more of them than errors
-                if (twai_get_status_info(&st) == ESP_OK && st.bus_error_count < s_rateFrames) {
-                    s_rateProven = true;     // the guard puts the controller in normal mode
-                    rateStore(s_rateKbps);
-                    log_i("CAN bitrate: %u kbit/s (%u frames heard clean, %u errors)", (unsigned)s_rateKbps,
-                          (unsigned)s_rateFrames, (unsigned)st.bus_error_count);
-                }
+        // The frame's one reading of the clock: the recorder's, the census's
+        // and the values' time. (Each used to read it for itself, up to a dozen
+        // times a frame - most of a microsecond every time.)
+        const uint64_t rxUs = (uint64_t)esp_timer_get_time();
+        const uint32_t rxMs = clock.at(rxUs);
+        // As the driver hands it over: a DLC of 9-15 (legal on the wire, 8
+        // bytes follow) comes with data[8], and a remote frame keeps its DLC
+        // but carries no data (the driver zeroes it). Nothing below may read
+        // past data[8], and a remote frame is bus activity, not values.
+        const Payload data = payloadOf(msg.data, msg.data_length_code);
+        rawRecRx(msg, data, rxUs);           // every frame as it came, before anything is made of it
+        if (!s_rateProven && ++s_rateFrames >= 3) {
+            twai_status_info_t st;           // clean frames, and more of them than errors
+            if (twai_get_status_info(&st) == ESP_OK && st.bus_error_count < s_rateFrames) {
+                s_rateProven = true;         // the guard puts the controller in normal mode
+                rateStore(s_rateKbps);
+                log_i("CAN bitrate: %u kbit/s (%u frames heard clean, %u errors)", (unsigned)s_rateKbps,
+                      (unsigned)s_rateFrames, (unsigned)st.bus_error_count);
             }
-            if (msg.data_length_code > 8) msg.data_length_code = 8;
-            const bool remote = msg.rtr;
-            if (remote) msg.data_length_code = 0;
-            s_canFramesRx++;
-            s_rxByMode[s_twaiSilentNow ? 1 : 0]++;
-            const uint32_t rxMs = millis();
-            // The first frame since boot, or after the bus was quiet, is the bus
-            // coming up: the settle wait counts from it. Written before
-            // s_lastCanMs, since settleLeft() reads them in the other order.
-            if (!s_busSession || rxMs - s_lastCanMs >= BUS_QUIET_MS) {
-                s_busUpMs    = rxMs;
-                s_busSession = s_busSession + 1;
-                evLog(EV_BUS_UP, (uint16_t)s_busSession);
-            }
-            s_lastCanMs = rxMs;              // the sleep timer's only input
-            // SOF..EOF + IFS is 47 bits standard, 67 extended, plus ~10% stuffing.
-            s_busBitsRx += ((msg.extd ? 67 : 47) + 8 * msg.data_length_code) * 11 / 10;
-            if (!remote) {                   // nothing to decode, learn or count as a period
-                censusAdd(msg, rxMs);
-                if (!ssm2FeedFrame(msg)) {   // mid-exchange SSM2/ISO-TP reply
-                    const int obdSlot = obdEcuOf(msg.identifier, msg.extd);
-                    if (obdSlot >= 0) {
-                        handleObdResponse(msg, obdSlot);
-                    } else {
-                        decodeSignals(msg, rxMs);
-                    }
-                }
-            }
-        } while (++burst < 16 && !s_twaiShutdown && !s_twaiReinstall &&
-                 !s_censusResetReq && twai_receive(&msg, 0) == ESP_OK);
+        }
+        if (msg.data_length_code > 8) msg.data_length_code = 8;
+        const bool remote = msg.rtr;
+        if (remote) msg.data_length_code = 0;
+        s_canFramesRx++;
+        s_rxByMode[s_twaiSilentNow ? 1 : 0]++;
+        // The first frame since boot, or after the bus was quiet, is the bus
+        // coming up: the settle wait counts from it. Written before
+        // s_lastCanMs, since settleLeft() reads them in the other order.
+        if (!s_busSession || rxMs - s_lastCanMs >= BUS_QUIET_MS) {
+            s_busUpMs    = rxMs;
+            s_busSession = s_busSession + 1;
+            evLog(EV_BUS_UP, (uint16_t)s_busSession);
+        }
+        s_lastCanMs = rxMs;                  // the sleep timer's only input
+        // SOF..EOF + IFS is 47 bits standard, 67 extended, plus ~10% stuffing.
+        s_busBitsRx += ((msg.extd ? 67 : 47) + 8 * msg.data_length_code) * 11 / 10;
+        if (remote) continue;                // nothing to decode, learn or count as a period
+        censusAdd(msg, data, rxMs, (uint32_t)rxUs);
+        if (ssm2FeedFrame(msg)) continue;    // mid-exchange SSM2/ISO-TP reply
+        const int obdSlot = obdEcuOf(msg.identifier, msg.extd);
+        if (obdSlot >= 0) handleObdResponse(msg, obdSlot);
+        else              decodeSignals(msg, data, rxMs);
     }
 }
 
@@ -4079,10 +4170,8 @@ static void broadcastTask(void *) {
     uint32_t nextTickMs = millis() + Cfg.broadcastMs;
 
     for (;;) {
-        // Derived channels from whatever is live now. The engines also do
-        // this after each reply, but values read from the bus arrive with no
-        // reply at all - listening only, boost and AFR would otherwise freeze.
-        masterUpdateDerived();
+        // Derived channels from whatever is live now.
+        deriveValues();
         if (!earlyWake) gDerive();
         if (s_bcastWake) xSemaphoreTake(s_bcastWake, 0);
 
@@ -4090,21 +4179,24 @@ static void broadcastTask(void *) {
         const bool night = s_night;
         const bool forceAll = night != lastNight;
         lastNight = night;
+        const uint32_t keepaliveMs = Cfg.keepaliveMs;
+        // ageAt(now, stamp) <= metric_ttl_ms, for every value in the store, in
+        // one comparison: newer than now by up to a minute is an age of 0.
+        const uint32_t fromMs = now + 60000u, spanMs = Cfg.metricTtlMs + 60000u;
 
         // Snapshot under lock (fast copy, no radio inside lock)
         size_t total = 0;
         portENTER_CRITICAL(&s_metricMux);
-        for (size_t i = 0; i < MAX_MASTER_METRICS; i++) {
-            MasterMetric &m = s_metrics[i];
-            if (!m.used || ageAt(now, m.lastUpdateMs) > Cfg.metricTtlMs) continue;
+        for (size_t i = 0, used = s_metricsUsed; i < used; i++) {
+            const MasterMetric &m = s_metrics[i];
+            if (fromMs - m.lastUpdateMs > spanMs) continue;
             const bool moved = !m.everSent || m.value != m.sentValue;
-            const bool due = earlyWake
-                ? (forceAll || (moved && isStateMetric(m.id)))
-                : (forceAll || moved || m.repeats || now - m.sentMs >= Cfg.keepaliveMs);
-            if (!due) continue;
+            if (!moved && !m.repeats && now - m.sentMs < keepaliveMs && !forceAll) continue;
+            // Woken ahead of time: only the on/off values and positions that changed.
+            if (earlyWake && !forceAll && !(moved && (m.meta & META_STATE))) continue;
             fresh[total].metric_id = m.id;
             fresh[total].value     = m.value;
-            fresh[total].flags     = 0;      // flags computed outside the lock
+            fresh[total].flags     = m.meta & META_LIMITS;   // worked out outside the lock, below
             slotOf[total]  = (uint8_t)i;
             changed[total] = moved;
             total++;
@@ -4112,7 +4204,7 @@ static void broadcastTask(void *) {
         portEXIT_CRITICAL(&s_metricMux);
 
         for (size_t i = 0; i < total; i++)
-            fresh[i].flags = computeFlags(fresh[i].metric_id, fresh[i].value);
+            fresh[i].flags = computeFlags(fresh[i].flags, fresh[i].value);
 
         // Burst: chunk into frames of ≤ TELEMETRY_MAX_METRICS entries
         for (size_t off = 0; off < total; off += TELEMETRY_MAX_METRICS) {
@@ -4137,7 +4229,7 @@ static void broadcastTask(void *) {
                     m.sentValue = fresh[off + k].value;
                     m.sentMs    = now;
                     m.everSent  = true;
-                    if (changed[off + k] && isStateMetric(m.id)) m.repeats = STATE_REPEATS;
+                    if (changed[off + k] && (m.meta & META_STATE)) m.repeats = STATE_REPEATS;
                     else if (!earlyWake && m.repeats) m.repeats--;
                 }
                 portEXIT_CRITICAL(&s_metricMux);
@@ -4935,8 +5027,8 @@ bool masterCensusRow(size_t index, CensusView &out, uint8_t *edges) {
     out.periodMs = (idPeriodic(c) && !idOnRequest(c))
         ? (uint16_t)std::min<uint32_t>(65535u, (c.periodUs + 500u) / 1000u)
         : 0;
-    memcpy(out.data, c.data, 8);
-    memcpy(out.changed, c.changed, 8);
+    memcpy(out.data, &c.data, 8);
+    memcpy(out.changed, &c.changed, 8);
     const uint32_t heard = c.lastMs;       // the frame's time first, then the clock
     out.ageMs = millis() - heard;
     if (edges) memcpy(edges, c.edges, 64);   // bytes: a torn copy is off by one flip at most
@@ -4956,10 +5048,6 @@ size_t masterCensusOrder(uint8_t *order, size_t max) {
         w++;
     }
     return w;
-}
-
-uint64_t masterExtract(const uint8_t *d, uint8_t dlc, uint8_t start, uint8_t len, bool be) {
-    return extractField(d, dlc, start, len, be);
 }
 
 bool masterCensusEdges(uint32_t id, bool extd, uint8_t out[64]) {
@@ -4987,8 +5075,8 @@ size_t masterGetMetrics(MetricViewM *out, size_t max) {
     const uint32_t now = millis();
     size_t w = 0;
     portENTER_CRITICAL(&s_metricMux);
-    for (auto &m : s_metrics) {
-        if (!m.used || w >= max) continue;
+    for (size_t i = 0; i < s_metricsUsed && w < max; i++) {
+        const MasterMetric &m = s_metrics[i];
         out[w].id     = m.id;
         out[w].value  = m.value;
         out[w].ageMs  = ageAt(now, m.lastUpdateMs);
@@ -5015,7 +5103,7 @@ bool masterMetricAt(size_t slot, MetricViewM &out) {
     return used;
 }
 
-size_t masterMetricSlots() { return MAX_MASTER_METRICS; }
+size_t masterMetricSlots() { return s_metricsUsed; }
 
 size_t masterEventLog(EvView *out, size_t max) {
     // Straight from the ring, oldest first: this used to go through a second

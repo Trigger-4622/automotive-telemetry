@@ -24,6 +24,27 @@ Debug a crash with `gdb --args test_host/build/ui.exe <scenario>`.
 | `tests/ui_tests.cpp` | The scenarios |
 | `studio_tests.js` | The Gauge Studio page (`data/www/index.html`) against this firmware, in Node: every setting of the layout's global, network, watchdog and warnings blocks one row of the page's `SETTINGS`, with the firmware's default; every key the screen editor writes read by `UIBuilder.cpp` where that screen type is built, and its number defaults the firmware's; the page's shared script the same on both boards. Run with every scenario as `studio_page`, or alone: `python test_host/run.py studio_page` |
 
+## Drawing: the same picture for less
+
+`src/ui/FastDraw.*` leaves out of a frame what cannot show in it, and
+`UIBuilder` and `DriveViews` set only what has changed. What must hold is that
+every picture is the one a full redraw would have made. The harness checks it:
+
+- `host::frame()` runs one frame, `host::drawn` counts the pixels it redrew,
+  and with `host::compare` on, each frame is followed by a full redraw into a
+  second buffer; `host::leftover` says where the two differ.
+- `fast_draw_same_picture` does so for every kind of thing on the screens,
+  `text_only_what_changes` for a figure's changed digits, `gauge_steps` for
+  what counts as a step, `num_text` for the number formatting against printf.
+- `frames_shipped`, `frames_daily` and `frames_race` play a made-up drive over
+  every page of the shipped layouts, compared the same way, with the pixels a
+  frame redraws at most.
+- `slide_cut_short`: a page change on top of a page change.
+
+Allowed: up to 64 of 255 on a pixel of a sloping line's edge and two columns
+of a letter that hangs over its label - LVGL draws those differently itself
+when only a part of them is redrawn.
+
 ## LVGL heap on the device
 
 LVGL's heap is a fixed pool (`LV_MEM_SIZE` in `include/lv_conf.h`), and running

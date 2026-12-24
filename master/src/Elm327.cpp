@@ -26,6 +26,7 @@
 #include <string.h>
 
 #ifdef ESP_PLATFORM
+#include <driver/uart.h>
 #include <BLE2902.h>
 #include <BLEDevice.h>
 #include <BLEServer.h>
@@ -239,14 +240,20 @@ extern "C" bool elmSerialStart(int rxPin, int txPin, uint32_t baud) {
 extern "C" void elmSerialBaud(uint32_t baud) { s_uart.flush(); s_uart.updateBaudRate(baud); }
 extern "C" void elmSerialWrite(const uint8_t *data, size_t len) { if (data && len) s_uart.write(data, len); }
 extern "C" size_t elmSerialRead(uint8_t *data, size_t max, uint32_t waitMs) {
-    const uint32_t t0 = millis();
-    while (!s_uart.available()) {
-        if (millis() - t0 >= waitMs) return 0;
-        vTaskDelay(pdMS_TO_TICKS(5));
+    // Asleep in the driver until a byte comes. This looked every 5 ms: 200
+    // wake-ups a second for a phone that is not there, and an app's command
+    // lying for half of that before it was seen.
+    if (!max) return 0;
+    if (!uart_is_driver_installed(UART_NUM_1)) {           // no memory for it: never a loop without a wait
+        vTaskDelay(pdMS_TO_TICKS(waitMs ? waitMs : 1));
+        return 0;
     }
-    size_t n = 0;
-    while (n < max && s_uart.available()) data[n++] = (uint8_t)s_uart.read();
-    return n;
+    if (uart_read_bytes(UART_NUM_1, data, 1, pdMS_TO_TICKS(waitMs)) != 1) return 0;
+    size_t more = 0;
+    uart_get_buffered_data_len(UART_NUM_1, &more);
+    if (more > max - 1) more = max - 1;
+    const int got = more ? uart_read_bytes(UART_NUM_1, data + 1, more, 0) : 0;
+    return 1 + (got > 0 ? (size_t)got : 0);
 }
 extern "C" void elmSerialFlushIn() { while (s_uart.available()) s_uart.read(); }
 extern "C" void elmKeyLevel(int pin, bool high) {

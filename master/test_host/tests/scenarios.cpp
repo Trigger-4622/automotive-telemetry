@@ -32,10 +32,13 @@
 #include "Computers.h"
 #include <array>
 #include "DtcText.h"
+#include "FrameBits.h"
+#include "LastSecond.h"
 #include "Learner.h"
 #include "MasterConfig.h"
 #include "MasterPacket.h"
 #include "MasterTelemetry.h"
+#include "MsClock.h"
 #include "Ssm2.h"
 #include "hal/twai_ll.h"
 #include "sim.h"
@@ -4216,8 +4219,15 @@ static void scGDerived() {
     check(std::fabs(shownValue(METRIC_ID_LON_ACCEL) - g0) < 0.03 && sourceOf(METRIC_ID_LON_ACCEL) == SRC_DERIVED,
           "speeding up: from the speed", fmt("%.3f g (truth %.3f)", shownValue(METRIC_ID_LON_ACCEL), g0));
     runUntil(25);
-    check(std::fabs(shownValue(METRIC_ID_LON_ACCEL)) < 0.03, "steady: 0 g",
-          fmt("%.3f g", shownValue(METRIC_ID_LON_ACCEL)));
+    check(shownValue(METRIC_ID_LON_ACCEL) == 0, "steady: 0 g, and exactly",
+          fmt("%g g", shownValue(METRIC_ID_LON_ACCEL)));
+    // The slope of a steady speed used to be some 1e-16 of rounding, another
+    // one at every pass - each a change, sent to the displays fifty times a second.
+    sim::watchLog.clear();
+    sim::watchMetric = METRIC_ID_LON_ACCEL;
+    runUntil(29);
+    check(sim::watchLog.size() <= 1, "and nothing to send of it", fmt("%u changes in 4 s", (unsigned)sim::watchLog.size()));
+    sim::watchMetric = 0;
     runUntil(33);
     check(std::fabs(shownValue(METRIC_ID_LON_ACCEL) - gb) < 0.05, "braking",
           fmt("%.3f g (truth %.3f)", shownValue(METRIC_ID_LON_ACCEL), gb));
@@ -10046,6 +10056,154 @@ static void scSsmSwitchRemoved() {
     commonChecks();
 }
 
+/** A frame's fields read from two 32-bit words (FrameBits.h) against the same
+ *  read bit by bit: every start and length, both byte orders, every DLC. */
+static void scFrameBits() {
+    std::mt19937 rng(7);
+    long n = 0, wrong = 0, wrongSigned = 0;
+    std::string first;
+    for (int round = 0; round < 45; round++) {
+        uint8_t d[8];
+        for (auto &b : d) b = (uint8_t)rng();
+        const uint8_t dlc = (uint8_t)(round % 9);
+        const Payload p = payloadOf(d, dlc);
+        const auto bit = [&](int byte, int b) -> uint32_t { return byte < dlc ? (d[byte] >> b) & 1u : 0u; };
+        for (int be = 0; be < 2; be++)
+            for (int start = 0; start < 64; start++)
+                for (int len = 1; len <= 32; len++) {
+                    if (!be && start + len > 64) continue;       // the settings cut those short
+                    uint32_t want = 0;
+                    if (!be) {
+                        for (int i = 0; i < len; i++) want |= bit((start + i) / 8, (start + i) % 8) << i;
+                    } else {                                     // down the byte, then the next one from its top
+                        int byte = start / 8, b = start % 8, i = 0;
+                        for (; i < len && byte < 8; i++) {
+                            want = want << 1 | bit(byte, b);
+                            if (--b < 0) { b = 7; byte++; }
+                        }
+                        if (i < len) want = 0;                   // runs off the end
+                    }
+                    const uint32_t got = fieldOf(p, (uint8_t)start, (uint8_t)len, be);
+                    const int64_t wantSigned = (want >> (len - 1)) & 1 ? (int64_t)want - (1LL << len) : (int64_t)want;
+                    n++;
+                    if (got != want) {
+                        if (!wrong++) first = fmt("dlc %d start %d len %d %s: %X for %X", dlc, start, len, be ? "BE" : "LE", got, want);
+                    } else if (signedField(got, (uint8_t)len) != wantSigned) {
+                        wrongSigned++;
+                    }
+                }
+    }
+    check(wrong == 0, "every field as read bit by bit", wrong ? first : fmt("%ld fields", n));
+    check(wrongSigned == 0, "and its sign", fmt("%ld wrong", wrongSigned));
+}
+
+/** LastSecond's sums, kept as samples come and go, against the same added up
+ *  afresh in doubles; across the wrap of millis(). And MsClock against the
+ *  division it stands for. */
+static void scLastSecond() {
+    std::mt19937 rng(11);
+    LastSecond::Sample room[24];
+    LastSecond ls(room, 24);
+    std::deque<LastSecond::Sample> all;
+    uint32_t now = 0xFFFFE000u;
+    double v = 0, a = 0, worstMean = 0, worstSlope = 0;
+    long slopes = 0, steady = 0, steadyNot0 = 0, wrongCount = 0;
+    for (int i = 0; i < 300000; i++) {
+        const uint32_t dt = i % 5000 == 4999 ? 300 + rng() % 1500 : 1 + rng() % 25;
+        now += dt;
+        if (rng() % 200 == 0) a = ((int)(rng() % 120) - 60) / 10.0;
+        if (rng() % 150 == 0) a = 0;
+        v = std::min(250.0, std::max(0.0, v + a * 3.6 * dt / 1000));
+        if (rng() % 3) all.push_back({ now, (float)(std::floor(v / 0.05625) * 0.05625) });
+        if (all.empty()) continue;
+        while (all.size() > 24) all.pop_front();
+        ls.update(now, all.back().t, all.back().v);
+        double st = 0, sv = 0, stt = 0, stv = 0;
+        int k = 0;
+        bool same = true;
+        for (size_t j = all.size(); j-- > 0 && now - all[j].t <= 1000; k++) {
+            const double t = -(double)(now - all[j].t) / 1000, x = all[j].v;
+            st += t; sv += x; stt += t * t; stv += t * x;
+            same = same && all[j].v == all.back().v;
+        }
+        if (ls.count() != k) { wrongCount++; continue; }
+        if (!k) continue;
+        worstMean = std::max(worstMean, std::fabs(ls.mean() - sv / k) / std::max(1.0, sv / k));
+        bool ok;
+        const double slope = ls.slope(ok), den = k * stt - st * st;
+        if (k < 3 || !ok || den < 1e-6) continue;
+        slopes++;
+        worstSlope = std::max(worstSlope, std::fabs(slope - (k * stv - st * sv) / den));
+        if (same) { steady++; steadyNot0 += slope != 0; }
+    }
+    check(wrongCount == 0, "the samples of the last second, 24 at most", fmt("%ld of 300000 passes wrong", wrongCount));
+    check(worstMean < 2e-7, "their mean", fmt("off by %.1e at most", worstMean));
+    check(slopes > 100000 && worstSlope < 1e-6, "their slope", fmt("%ld of them, off by %.1e km/h a second at most", slopes, worstSlope));
+    check(steady > 1000 && steadyNot0 == 0, "a steady speed's is 0, not nearly 0", fmt("%ld of %ld not", steadyNot0, steady));
+
+    long wrongMs = 0;
+    MsClock clock;
+    uint64_t us = 0;
+    for (int i = 0; i < 400000; i++) {
+        us += i % 1000 == 999 ? (uint64_t)rng() * (rng() % 3) : rng() % 4000;    // up to two hours at once
+        if (i == 200000) us = 0xFFFFFFFFull * 1000 - 500;                         // and millis() wraps
+        wrongMs += clock.at(us) != (uint32_t)(us / 1000);
+    }
+    check(wrongMs == 0, "MsClock: millis() from micros(), as the division has it", fmt("%ld of 400000 wrong", wrongMs));
+}
+
+/** The receive task remembers where in the store a signal's value goes: a
+ *  signal given another value in the portal feeds that one, and the old one
+ *  is left alone. */
+static void scSignalMoved() {
+    boot();
+    const auto post = [](int metric, int offset) {
+        portalPost(fmt(R"({"signals":[
+          {"name":"First","can_id":818,"start":16,"len":8,"scale":1,"offset":1,"metric":12291,"mode":1},
+          {"name":"Moved","can_id":818,"start":16,"len":8,"scale":1,"offset":%d,"metric":%d,"mode":1}]})", offset, metric).c_str());
+    };
+    std::string info;
+    post(METRIC_ID_CUSTOM_1, 5);
+    runUntil(8);
+    check(freshNear(METRIC_ID_CUSTOM_1, 5, 0, info) && !shown(METRIC_ID_CUSTOM_2), "mapped to one value", info);
+    post(METRIC_ID_CUSTOM_2, 6);
+    runUntil(16);
+    check(freshNear(METRIC_ID_CUSTOM_2, 6, 0, info), "given another: that one has its readings", info);
+    check(!freshNear(METRIC_ID_CUSTOM_1, 5, 100, info), "and the first gets none", info);
+    post(METRIC_ID_CUSTOM_1, 7);
+    runUntil(24);
+    check(freshNear(METRIC_ID_CUSTOM_1, 7, 0, info) && !freshNear(METRIC_ID_CUSTOM_2, 6, 100, info), "and back", info);
+    commonChecks();
+}
+
+/** What is worked out from other values is worked out before every packet; with
+ *  packets a second apart also when an answer comes (masterUpdateDerived()),
+ *  or its values would be too old by the next one. */
+static void scDerivedSlowRadio() {
+    storedConfig(R"({"start_delay_s":0,"broadcast_ms":1000,"diag_mode":2,"learn":false,"signals":[]})");
+    boot();
+    runUntil(5.3);
+    const auto power = [] {
+        float v; uint32_t age; uint8_t src;
+        return metricLookup(METRIC_ID_POWER_KW, v, age, src) && age < 5 ? (double)v : NAN;
+    };
+    publishMetric(METRIC_ID_RPM, 3000.0f, SRC_RAW);
+    publishMetric(METRIC_ID_TORQUE_NM, 150.0f, SRC_RAW);
+    check(std::isnan(power()), "torque and engine speed just heard: no power yet");
+    masterUpdateDerived();                    // as the pollers do after an answer
+    check(std::fabs(power() - 47.1) < 0.3, "worked out at once when packets are a second apart", fmt("%.1f kW", power()));
+    portalPost(R"({"broadcast_ms":20})");
+    runUntil(8);                              // the old power has gone, nothing of it since
+    publishMetric(METRIC_ID_RPM, 3000.0f, SRC_RAW);
+    publishMetric(METRIC_ID_TORQUE_NM, 75.0f, SRC_RAW);
+    masterUpdateDerived();
+    check(std::isnan(power()), "fifty a second: left to the next packet");
+    runUntil(8.1);
+    check(std::fabs(shownValue(METRIC_ID_POWER_KW) - 23.6) < 0.3, "which has it",
+          fmt("%.1f kW", shownValue(METRIC_ID_POWER_KW)));
+    commonChecks();
+}
+
 /* Power from the engine's own torque figure (0x231's, kW = Nm x rpm / 9549)
  * and the torque converter's slip (engine speed less the CVT's input speed),
  * worked out by the master for the displays; neither without fresh inputs. */
@@ -11243,7 +11401,8 @@ static const Scenario SCENARIOS[] = {
     {"can_pins_rules", scCanPinsRules, 0},
     {"road_attitude", scRoadAttitude, 0}, {"signal_na", scSignalNa, 0},
     {"learn_flag_off", scLearnFlagOff, 0}, {"ssm_switch_removed", scSsmSwitchRemoved, 0},
-    {"derived_power_slip", scDerivedPowerSlip, 0},
+    {"derived_power_slip", scDerivedPowerSlip, 0}, {"derived_slow_radio", scDerivedSlowRadio, 0},
+    {"frame_bits", scFrameBits, 0}, {"last_second", scLastSecond, 0}, {"signal_moved", scSignalMoved, 0},
     {"fuzz_bus", scFuzzBus, 0}, {"fuzz_settings", scFuzzSettings, 0}, {"fuzz_stored", scFuzzStored, 0},
     {"fuzz_elm", scFuzzElm, 0}, {"elm_fair_share", scElmFairShare, 0},
     {"ssm_short_init", scSsmShortInit, 0},

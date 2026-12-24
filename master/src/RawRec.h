@@ -83,6 +83,7 @@
 #pragma once
 #include <Arduino.h>
 #include <driver/twai.h>
+#include "FrameBits.h"
 
 enum RawRecState : uint8_t {
     RR_NONE = 0,      /**< No "logs" partition (the older partition table).   */
@@ -141,8 +142,10 @@ void rawRecBegin();
 bool rawRecOwnsPartition();
 /** @brief Recording now: flash writes that would cost it frames wait. */
 bool rawRecActive();
-/** @brief Every frame as the controller hands it over (the receive task). */
-void rawRecRx(const twai_message_t &m);
+/** @brief Every frame as the controller hands it over (the receive task).
+ *  @param data Its payload, payloadOf().
+ *  @param tUs  When it was taken from the driver, esp_timer_get_time(). */
+void rawRecRx(const twai_message_t &m, const Payload &data, uint64_t tUs);
 /** @brief A frame of the master's, handed to the controller. */
 void rawRecTx(const twai_message_t &m);
 /** @brief Frames the controller dropped (its FIFO or the driver's queue). */

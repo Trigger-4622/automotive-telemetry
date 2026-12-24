@@ -105,6 +105,14 @@ the layout of Subaru's 2005-2019 cars (engine speed and pedal in 0x140, road
 speed in 0x0D1, coolant in 0x360), so the learner has to find real fields in
 real traffic. A log of another make plays too, but its ECU answers nothing true.
 
+**A black box of this car's holds its engine computer too** (`canrec.py`'s log
+of one: the master's own requests on `tx0`, the answers on 0x7E8). Then the ECU
+answers as it did in the drive: an OBD-II value or an SSM2 address with what it
+last said to that question before this moment, the opening question with its own
+identification, block reads and several PIDs a request as this ECU does
+(refused, unanswered). With the settings of that day (`--settings`) the test is
+the car's own drive, both ways.
+
 Recordings used (not in this repository): Brooke Lampe and Weizhi Meng's
 *can-log* / *can-train-and-test* dataset, CC BY 4.0, 2017 Subaru Forester,
 `attack-free-1..4.log` - bitbucket.org/brooke-lampe/can-log, also at
@@ -117,6 +125,33 @@ s, 1,707,875 frames, 25 identifiers), in town, the engine off at four stops.
 No recorded drive of a 2010-2014 Legacy or Outback (BM/BR, the owner's
 generation) was found in public (2026-11-18): the one BR source, the SIMPLE
 dataset's 2011 Outback, is oscilloscope samples of the bus, not a drive.
+
+### Where the time goes
+
+```bash
+python master/test_qemu/run.py --psram --replay d.log --settings cfg.json --profile
+python master/test_qemu/trace.py --replay d.log --settings cfg.json --task twai_rx --task broadcast
+python master/test_qemu/trace.py ... --function decodeSignals --keep now.trace     # by source line
+python master/test_qemu/trace.py --trace now.trace --function publishLocked        # the same run again
+```
+
+Two views, both of the PSRAM build:
+
+- `--profile` looks 5,000 times a second at what each core is doing, for the
+  whole run, and prints each task's share and the functions it was found in. It
+  is QEMU's time, not the chip's: a lock, a register, a call into the ROM costs
+  the emulator a hundred times what an addition does. Good for finding a task
+  that never rests, or one that got ten times busier.
+- `trace.py` writes down every instruction for 0.4 s and counts them, with the
+  fetches from the flash a 16 KB code cache like the chip's would need, by
+  task, function and source line. That is what the chip pays: 1.3 cycles an
+  instruction, some 240 a fetch. It slows the clock QEMU sees meanwhile, so the
+  firmware keeps up. Two runs of the same firmware differ by a few per cent -
+  another moment of the drive - so compare what a CAN frame or a pass costs
+  (`--task twai_rx` prints it a frame), not the totals.
+
+Neither has Wi-Fi in it, nor what the data cache costs the learner's tables in
+PSRAM.
 
 ### The settings upload
 

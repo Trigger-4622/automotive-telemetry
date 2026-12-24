@@ -9,6 +9,8 @@
  *
  *  - the radio is left out: the portal never starts, an ESP-NOW packet is
  *    counted and reported as sent;
+ *  - run.py --profile: a timer on each core notes 5,000 times a second what
+ *    code is running there - where the firmware's time goes, per task;
  *  - twai_receive() hands the receive task the frames of a car that is not
  *    there - about 25 identifiers at their own rates, a few of them carrying
  *    values that move (engine speed, road speed, pedal, coolant) - and
@@ -58,6 +60,10 @@
 #ifndef QEMU_BB
 #define QEMU_BB 0                 /**< 1: the black box kept at 60 s ("Keep"), the car standing from
                                        150 s - saved to the logs partition through LittleFS. */
+#endif
+
+#ifndef QEMU_PROFILE
+#define QEMU_PROFILE 0            /**< Seconds from boot to profile until, then print (0: no). */
 #endif
 
 #if QEMU_READERS
@@ -120,9 +126,21 @@ uint32_t s_sent[N_BASE + QEMU_EXTRA_IDS + 1];
 
 /** Answers of the ECU waiting to go out (twai_transmit puts them here). */
 struct Reply { uint64_t atUs; twai_message_t msg; };
-Reply    s_reply[4];
+constexpr uint8_t N_REPLY = 32;
+Reply    s_reply[N_REPLY];
 volatile uint8_t s_replyHead = 0, s_replyTail = 0;
 portMUX_TYPE s_replyMux = portMUX_INITIALIZER_UNLOCKED;
+
+/** One frame of the ECU's, @p us from now (in the order they are to go). */
+void reply(const twai_message_t &m, uint32_t us) {
+    portENTER_CRITICAL(&s_replyMux);
+    const uint8_t next = (uint8_t)((s_replyHead + 1) % N_REPLY);
+    if (next != s_replyTail) {
+        s_reply[s_replyHead] = { (uint64_t)esp_timer_get_time() + us, m };
+        s_replyHead = next;
+    }
+    portEXIT_CRITICAL(&s_replyMux);
+}
 
 void fill(size_t i, twai_message_t &m) {
     memset(&m, 0, sizeof m);
@@ -176,6 +194,13 @@ void fill(size_t i, twai_message_t &m) {
  * is asked to find is really in the traffic: engine speed and the pedal in
  * 0x140, road speed in 0x0D1, coolant in 0x360 - the layout of Subaru's
  * 2005-2019 cars (opendbc's subaru_forester_2017 / outback_2015).
+ *
+ * A recording of the master's own holds its questions to the engine computer
+ * and the answers. Then the header's second u16 is 1 and they are in the
+ * stream as well, under index 255: u8 0 a question, 1 an answer, 8 bytes. The
+ * master does not get them; the engine computer here answers what the car's
+ * last did (s_known) - OBD-II's and SSM2's values, one address a read as that
+ * car does.
  */
 #if QEMU_REPLAY
 extern "C" const uint8_t replay_start[] asm("replay_start");
@@ -201,6 +226,35 @@ volatile uint16_t s_recRpm = 0;             // rpm
 volatile uint16_t s_recSpeed = 0;           // km/h x 100
 volatile uint8_t  s_recPedal = 0;           // 0..255
 volatile uint8_t  s_recCoolant = 40;        // degrees C + 40
+// ...or what that computer answered (recordings of the master's own).
+struct Known { uint32_t key; uint8_t n, d[5]; };   // key: a PID, or an SSM2 address + (1 << 24)
+Known    s_known[160];
+volatile uint16_t s_nKnown = 0;
+bool     s_recEcu = false;
+uint32_t s_recAsked = 0;                     // the SSM2 address last asked for in the recording
+
+const Known *known(uint32_t key) {
+    for (uint16_t i = 0; i < s_nKnown; i++) if (s_known[i].key == key) return &s_known[i];
+    return nullptr;
+}
+void ecuSaid(uint8_t answer, const uint8_t *d) {
+    if (!answer) {
+        if (d[0] == 5 && d[1] == 0xA8) s_recAsked = (uint32_t)d[3] << 16 | d[4] << 8 | d[5];
+        return;
+    }
+    const bool pid = d[1] == 0x41;
+    const uint32_t key = pid ? d[2] : s_recAsked | 1u << 24;
+    const uint8_t from = pid ? 3 : 2, n = d[0] + 1 > from ? d[0] + 1 - from : 0;
+    Known *k = const_cast<Known *>(known(key));
+    if (!k) {
+        if (s_nKnown >= sizeof s_known / sizeof s_known[0]) return;
+        k = &s_known[s_nKnown];
+        k->key = key;
+    }
+    k->n = n > 5 ? 5 : n;
+    memcpy(k->d, d + from, k->n);
+    if (k == &s_known[s_nKnown]) s_nKnown = s_nKnown + 1;
+}
 
 void replayRewind() {
     s_rp = s_records;
@@ -212,6 +266,7 @@ bool replayOpen() {
     const uint8_t *p = replay_start;
     if (replay_end - p < 8 || memcmp(p, "RPL2", 4)) return false;
     s_nIds = (uint16_t)(p[4] | p[5] << 8);
+    s_recEcu = p[6] & 1;
     if (s_nIds > RPL_MAX_IDS) return false;
     p += 8;
     for (uint16_t i = 0; i < s_nIds; i++, p += 4) {
@@ -240,14 +295,22 @@ void replayDecode(uint64_t now) {
         s_rDue += 20000;
         s_rounds++;
     }
-    const uint8_t idx = *s_rp++;
-    uint32_t dt = *s_rp++;
-    if (dt == 255) { dt = s_rp[0] | s_rp[1] << 8 | s_rp[2] << 16 | (uint32_t)s_rp[3] << 24; s_rp += 4; }
+    if (!s_rDue) s_rDue = now + 50000;
+    uint8_t idx;
+    uint32_t dt;
+    for (;;) {
+        idx = *s_rp++;
+        dt = *s_rp++;
+        if (dt == 255) { dt = s_rp[0] | s_rp[1] << 8 | s_rp[2] << 16 | (uint32_t)s_rp[3] << 24; s_rp += 4; }
+        if (idx != 255) break;                           // (the last record of a file is a frame)
+        ecuSaid(s_rp[0], s_rp + 1);
+        s_rp += 9;
+        s_rDue += (uint64_t)dt * 50;
+    }
     const uint8_t mask = *s_rp++;
     uint8_t *last = s_rlast[idx < RPL_MAX_IDS ? idx : 0];
     for (uint8_t k = 0; k < 8; k++)
         if (mask & (1u << k)) last[k] = *s_rp++;
-    if (!s_rDue) s_rDue = now + 50000;
     s_rDue += (uint64_t)dt * 50;
     if (now > s_rDue + 100000) s_rDue = now;             // fell behind: no burst
     memset(&s_rNext, 0, sizeof s_rNext);
@@ -686,7 +749,7 @@ esp_err_t __wrap_twai_receive(twai_message_t *message, TickType_t ticks_to_wait)
         portENTER_CRITICAL(&s_replyMux);
         if (s_replyTail != s_replyHead && s_reply[s_replyTail].atUs <= now) {
             *message = s_reply[s_replyTail].msg;
-            s_replyTail = (uint8_t)((s_replyTail + 1) % 4);
+            s_replyTail = (uint8_t)((s_replyTail + 1) % N_REPLY);
             have = true;
         }
         portEXIT_CRITICAL(&s_replyMux);
@@ -733,10 +796,90 @@ esp_err_t __wrap_twai_receive(twai_message_t *message, TickType_t ticks_to_wait)
     }
 }
 
+#if QEMU_REPLAY
+/** The recorded car's engine computer: its own answers of about then. Refuses
+ *  more than one SSM2 address a read, and says nothing to several PIDs. */
+static void recordedEcu(const twai_message_t &m) {
+    constexpr uint32_t OBD_US = 9500, SSM_US = 19000, CF_US = 10000;
+    static uint8_t init[105], refuse = 0;            // the opening answer; a long question's service
+    static int toCome = 0, sent = 0;
+    const uint8_t *d = m.data;
+    twai_message_t r = {};
+    r.identifier = 0x7E8;
+    r.data_length_code = 8;
+    if ((d[0] & 0xF0) == 0x30) {                     // go on with the opening answer
+        for (uint32_t k = 1; sent && sent < (int)sizeof init; k++) {
+            const int n = min(7, (int)sizeof init - sent);
+            memset(r.data, 0, 8);
+            r.data[0] = (uint8_t)(0x20 | (k & 15));
+            memcpy(&r.data[1], init + sent, n);
+            sent += n;
+            reply(r, k * CF_US);
+        }
+        sent = 0;
+        return;
+    }
+    if ((d[0] & 0xF0) == 0x10) {                     // a long question: taken in, then refused
+        toCome = ((d[0] & 15) << 8 | d[1]) - 6;
+        refuse = d[2];
+        r.data[0] = 0x30;
+        reply(r, 2000);
+        return;
+    }
+    if ((d[0] & 0xF0) == 0x20) {
+        if (toCome > 0 && (toCome -= 7) <= 0) {
+            r.data[0] = 3; r.data[1] = 0x7F; r.data[2] = refuse; r.data[3] = 0x12;
+            reply(r, SSM_US);
+        }
+        return;
+    }
+    const uint8_t len = d[0];
+    if (d[1] == 0x01 && len == 2) {
+        r.data[1] = 0x41; r.data[2] = d[2];
+        if (!(d[2] & 0x1F)) {                        // which PIDs there are: those it has answered
+            uint32_t have = 0;
+            for (uint16_t i = 0; i < s_nKnown; i++) {
+                const int p = (int)s_known[i].key - d[2];
+                if (s_known[i].key < 256 && p >= 1) have |= p <= 31 ? 1u << (32 - p) : 1u;
+            }
+            r.data[0] = 6;
+            for (int i = 0; i < 4; i++) r.data[3 + i] = (uint8_t)(have >> (24 - 8 * i));
+        } else {
+            const Known *k = known(d[2]);
+            if (!k) return;
+            r.data[0] = (uint8_t)(2 + k->n);
+            memcpy(&r.data[3], k->d, k->n);
+        }
+        reply(r, OBD_US);
+    } else if (d[1] == 0xAA && len == 1) {           // SSM2: who it is, and everything supported
+        static const uint8_t WHO[9] = {0xEA, 0xA1, 0x10, 0x09, 0x5B, 0x44, 0x3C, 0x41, 0x07};
+        memset(init, 0xFF, sizeof init);
+        memcpy(init, WHO, sizeof WHO);
+        r.data[0] = 0x10; r.data[1] = sizeof init;
+        memcpy(&r.data[2], init, 6);
+        sent = 6;
+        reply(r, SSM_US);
+    } else if (d[1] == 0xA8 && len == 5) {
+        const Known *k = known((uint32_t)d[3] << 16 | d[4] << 8 | d[5] | 1u << 24);
+        r.data[0] = 2; r.data[1] = 0xE8; r.data[2] = k ? k->d[0] : 0;
+        reply(r, SSM_US);
+    } else if (d[1] == 0x03 || d[1] == 0x07) {       // no trouble codes
+        r.data[0] = 2; r.data[1] = (uint8_t)(d[1] + 0x40);
+        reply(r, OBD_US);
+    } else if (d[1] == 0xA0) {                       // no block reads
+        r.data[0] = 3; r.data[1] = 0x7F; r.data[2] = d[1]; r.data[3] = 0x12;
+        reply(r, OBD_US);
+    }
+}
+#endif
+
 /** A frame of ours. An OBD-II service 01 request is answered as the engine
  *  computer would, 8 ms later, from the same values the frames carry. */
 esp_err_t __wrap_twai_transmit(const twai_message_t *m, TickType_t) {
     if (!m || m->extd || (m->identifier != 0x7DF && m->identifier != 0x7E0)) return ESP_OK;
+#if QEMU_REPLAY
+    if (s_recEcu) { recordedEcu(*m); return ESP_OK; }
+#endif
     if (m->data_length_code < 3 || m->data[0] != 2 || m->data[1] != 0x01) return ESP_OK;
     const uint8_t pid = m->data[2];
     twai_message_t r = {};
@@ -769,15 +912,93 @@ esp_err_t __wrap_twai_transmit(const twai_message_t *m, TickType_t) {
         default: return ESP_OK;                          // not a PID this ECU has: no answer
     }
 #endif
-    portENTER_CRITICAL(&s_replyMux);
-    const uint8_t next = (uint8_t)((s_replyHead + 1) % 4);
-    if (next != s_replyTail) {
-        s_reply[s_replyHead] = { (uint64_t)esp_timer_get_time() + 8000ULL, r };
-        s_replyHead = next;
-    }
-    portEXIT_CRITICAL(&s_replyMux);
+    reply(r, 8000);
     return ESP_OK;
 }
+
+}  // extern "C"
+
+/* ══════════════════════════════ the profiler ═════════════════════════════
+ *
+ * run.py --profile. The cores' own compare timer 1 (level 3) interrupts each
+ * of them every PROF_CYCLES; the interrupted task's saved frame says where it
+ * was. Counted by address, core and task in a table in the PSRAM; at the end
+ * printed, and run.py puts the functions' names to it. A critical section is
+ * noted at its end, a flash write (the cache off) not at all. The speed of the
+ * emulated cores is measured beside it: QEMU has its own clock and no cache.
+ */
+#if QEMU_PROFILE
+#include <esp_intr_alloc.h>
+#include <freertos/xtensa_context.h>
+#include <xtensa/hal.h>
+
+extern "C" void *volatile pxCurrentTCB[];
+extern "C" volatile uint32_t port_interruptNesting[];
+
+namespace {
+constexpr uint32_t PROF_CYCLES = 240000000 / 5003;   // no multiple of the 1 ms tick
+constexpr uint32_t PROF_SLOTS = 1u << 16;
+struct ProfSlot { uint32_t key, n; };                // key: core << 31 | task << 26 | address, 26 bits
+ProfSlot *s_prof = nullptr;
+void     *s_profTcb[31];                             // [task - 1]; 0: more than fit
+volatile uint8_t  s_profTasks = 0;
+volatile bool     s_profOn = false;
+volatile uint32_t s_profSamples[2], s_profLost = 0;
+portMUX_TYPE      s_profMux = portMUX_INITIALIZER_UNLOCKED;
+
+void profIsr(void *) {
+    const int core = xPortGetCoreID();
+    xthal_set_ccompare(1, xthal_get_ccount() + PROF_CYCLES);
+    if (!s_profOn) return;
+    void *tcb = pxCurrentTCB[core];
+    const uint32_t pc = port_interruptNesting[core] > 1 ? 1u                 // in another interrupt
+                                                        : (uint32_t)(*(XtExcFrame **)tcb)->pc;
+    portENTER_CRITICAL_ISR(&s_profMux);
+    uint8_t t = 0;
+    while (t < s_profTasks && s_profTcb[t] != tcb) t++;
+    if (t == s_profTasks && t < 31) { s_profTcb[t] = tcb; s_profTasks = t + 1; }
+    const uint32_t key = (uint32_t)core << 31 | (uint32_t)(t < 31 ? t + 1 : 0) << 26 | (pc & 0x03FFFFFFu);
+    uint32_t h = (key * 0x9E3779B1u) >> 16;
+    uint32_t tries = 0;
+    for (; tries < 64 && s_prof[h].n && s_prof[h].key != key; tries++) h = (h + 1) & (PROF_SLOTS - 1);
+    if (tries < 64) { s_prof[h].key = key; s_prof[h].n++; } else s_profLost = s_profLost + 1;
+    s_profSamples[core] = s_profSamples[core] + 1;
+    portEXIT_CRITICAL_ISR(&s_profMux);
+}
+
+void profArm(void *) {                               // once on each core
+    esp_intr_alloc(ETS_INTERNAL_TIMER1_INTR_SOURCE, ESP_INTR_FLAG_LEVEL3, profIsr, nullptr, nullptr);
+    xthal_set_ccompare(1, xthal_get_ccount() + PROF_CYCLES);
+    vTaskDelete(nullptr);
+}
+
+void profStart() {
+    s_prof = (ProfSlot *)heap_caps_calloc(PROF_SLOTS, sizeof(ProfSlot), MALLOC_CAP_SPIRAM);
+    if (!s_prof) { Serial.println("[prof ] needs the PSRAM build"); return; }
+    uint32_t n = 20000000, x = 1;                    // 3 instructions a round
+    const int64_t t0 = esp_timer_get_time();
+    asm volatile("1: xor %1, %1, %0\n addi %0, %0, -1\n bnez %0, 1b\n" : "+a"(n), "+a"(x));
+    const int64_t us = esp_timer_get_time() - t0;
+    Serial.printf("[prof ] speed: %u million instructions a second\n", (unsigned)(60000000 / us));
+    for (int c = 0; c < 2; c++) xTaskCreatePinnedToCore(profArm, "arm", 2048, nullptr, 20, nullptr, c);
+    s_profOn = true;
+}
+
+void profPrint() {
+    s_profOn = false;
+    delay(5);
+    for (uint8_t t = 0; t < s_profTasks; t++)
+        Serial.printf("[prof ] task %u %s\n", t + 1, pcTaskGetTaskName((TaskHandle_t)s_profTcb[t]));
+    Serial.printf("[prof ] samples %u %u, %u without room\n", (unsigned)s_profSamples[0], (unsigned)s_profSamples[1],
+                  (unsigned)s_profLost);
+    for (uint32_t i = 0; i < PROF_SLOTS; i++)
+        if (s_prof[i].n) Serial.printf("[prof ] %08X %u\n", (unsigned)s_prof[i].key, (unsigned)s_prof[i].n);
+    Serial.println("[prof ] end");
+}
+}
+#endif
+
+extern "C" {
 
 /* ═══════════════════════════════ the radio ═══════════════════════════════ */
 
@@ -842,6 +1063,11 @@ void __wrap__ZN9WebPortal5beginEv(void *self) {
 void __wrap__ZN9WebPortal4loopEv(void *) {
 #if QEMU_OTA
     otaStep();
+#endif
+#if QEMU_PROFILE
+    static uint8_t prof = 0;                        // from 10 s after boot (the bus settled) to the end
+    if (prof == 0 && millis() > 10000) { prof = 1; profStart(); }
+    if (prof == 1 && millis() > QEMU_PROFILE * 1000UL) { prof = 2; profPrint(); }
 #endif
 #if QEMU_UPLOAD
     static bool uploaded = false;                   // once the learner has sized, the car running a while
