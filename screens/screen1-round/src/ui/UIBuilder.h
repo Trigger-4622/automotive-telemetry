@@ -130,6 +130,7 @@ struct GaugeBinding {
     float      unit = 1;
     ValueFmt   fmt = ValueFmt::Number;  /**< How the readout is written.     */
     bool       inlineUnits = false; /**< Readout carries its units: "63 %". */
+    bool       counts = false;      /**< "count": a counter's total this drive. */
 
     /** @name Widget handles
      *  Any of these may be nullptr depending on @ref kind.

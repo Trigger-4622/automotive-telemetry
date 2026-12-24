@@ -63,6 +63,8 @@ void TelemetryStore::ingestRaw(const uint8_t *mac, const uint8_t *data, int len)
         pkt->sequence_id > _stats.lastSequenceId + 1) {
         _stats.packetsDropped += pkt->sequence_id - _stats.lastSequenceId - 1;
     }
+    if (_stats.packetsReceived && now - _stats.lastRxMs > DRIVE_GAP_MS)
+        for (auto &s : _slots) s.counted = 0;
     _stats.lastSequenceId = pkt->sequence_id;
     _stats.packetsReceived++;
     _stats.lastRxMs = now;
@@ -87,6 +89,10 @@ void TelemetryStore::ingestRaw(const uint8_t *mac, const uint8_t *data, int len)
         s->lastUpdateMs = now;
         s->srcMs        = pkt->timestamp_ms;
         if (e.flags & METRIC_FLAG_VALID) {
+            // As a counter: what it went up by, or - lower than it was: begun
+            // anew - what it has counted since.
+            if (e.value > s->raw)      s->counted += e.value - s->raw;
+            else if (e.value < s->raw && e.value > 0) s->counted += e.value;
             s->raw = e.value;
             // Exponential moving average at packet rate
             s->ema = isnan(s->ema) ? e.value
@@ -114,6 +120,7 @@ bool TelemetryStore::sample(uint16_t id, float lerpFactor, MetricSample &out) {
         out.value = s->display;
         out.raw   = s->raw;
         out.peak  = s->peak;
+        out.counted = s->counted;
         out.flags = s->flags;
         out.stale = (now - s->lastUpdateMs) > _staleMs;
         found = true;
@@ -132,6 +139,7 @@ bool TelemetryStore::peek(uint16_t id, MetricSample &out) {
         out.value = isnan(s->display) ? s->ema : s->display;
         out.raw   = s->raw;
         out.peak  = s->peak;
+        out.counted = s->counted;
         out.flags = s->flags;
         out.stale = (now - s->lastUpdateMs) > _staleMs;
         found = true;

@@ -93,6 +93,17 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   is listed, its differences are what work for other cars is meant to make,
   and it does not count. A difference in his is a change to his car: find it
   (`--show <scenario>`) and put it behind a fork, never accept it.
+- **The master passes on what the car says and nothing of its own** ("the master
+  never sends a special signal, other than the signals the ecu gives, it just
+  passes that and stream it on esp now ... All of this kind of logic to find out
+  the counter should be in the screens! That's a law!!", 2026-12-23, when the
+  master had been made to count misfires). No new value worked out by the master
+  - no count, event, total or "just now": what a reading means is for the
+  displays to find out (`Counters` in the screens). The values the master
+  already derived by then (power, converter slip, boost, AFR, the road's slope
+  and bank, G until it is taught, the lever and "a door open" from single bits,
+  the oil change, the trouble codes) stay as they are until he decides; none are
+  added.
 - **Never disable or reduce what the master does on the active bus.** New
   safety behaviour must add to it (the bus guard, the power-on settle wait,
   listen-only are all opt-out-able extras), never remove requests or learning.

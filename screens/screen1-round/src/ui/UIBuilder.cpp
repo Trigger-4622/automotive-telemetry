@@ -563,6 +563,7 @@ void UIBuilder::parseCommon(GaugeBinding &b, JsonObject cfg) {
     b.maxV     = cfg["max"] | 100.0f;
     if (b.maxV <= b.minV) b.maxV = b.minV + 1;    // never divide by zero
     b.unit     = intUnitFor(b.minV, b.maxV, 1e8f);  // meters; charts set their own
+    b.counts   = cfg["count"] | false;
 
     JsonObject th = cfg["thresholds"];
     if (!th.isNull()) {
@@ -1395,6 +1396,7 @@ void UIBuilder::tick() {
         for (auto &b : _screens[si].bindings) {
             MetricSample s{};
             const bool ok = sampleOnce(b.metricId, lerp, s);
+            if (b.counts) s.asCount();
             bool usable = ok && (s.flags & METRIC_FLAG_VALID) && !s.stale;
             float shown = s.value;
             if (b.fmt == ValueFmt::Gear) {
@@ -2332,8 +2334,9 @@ void UIBuilder::loadScreen(size_t idx, bool forward) {
     // slides in showing whatever was last drawn on it, which reads as a
     // one-frame glitch at the start of every transition.
     for (auto &b : _screens[idx].bindings) {
-        MetricSample s;
+        MetricSample s{};
         const bool ok = Telemetry.sample(b.metricId, 1.0f, s);
+        if (b.counts) s.asCount();
         const bool usable = ok && (s.flags & METRIC_FLAG_VALID) && !s.stale;
         renderBinding(b, ok ? s.value : 0.0f, usable, ok ? s.peak : 0.0f);
     }

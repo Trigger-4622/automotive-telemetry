@@ -520,6 +520,8 @@ const F={metric:['metric_id','Metric','metric',''],label:['label','Label','text'
   min:['min','Min','num',0],max:['max','Max','num',100]};
 const GAUGE='metric label units decimals min max', READOUT='metric label units decimals';
 const colorF=(t,d)=>['color',t,'color',d];
+/* A counter that starts from nothing again (the ECU's misfires): the display adds it up. */
+const COUNT=['count','A counter: show its total this drive','check',false];
 const NUMERALS=[['major_tick_every','Numeral every','num',''],['tick_label_div','Numeral ÷','num',1]];
 const FACE=B([],[['dial_face','Carbon dial face','check',true]]);
 /* A list: k is its key in the screen, at most max items, add is a new one. */
@@ -567,7 +569,7 @@ const TYPES_ALL={
   {k:'side',t:'Side values',max:4,f:READOUT,thr:1,x:[colorF('Colour','#E0F2F7')],
    add:{metric_id:'0x0105',label:'NEW',units:'',decimals:0}}]},
  bars:{only:'cluster',t:'Bars - up to six bar gauges',title:1,
-  list:{k:'rows',t:'Bar',max:6,min:1,f:GAUGE,thr:1,x:[colorF('Bar colour','#00E5FF')],
+  list:{k:'rows',t:'Bar',max:6,min:1,f:GAUGE,thr:1,x:[colorF('Bar colour','#00E5FF'),COUNT],
    add:{metric_id:'0x010C',label:'New',units:'',decimals:0,min:0,max:100}}},
  arc_gauge:{t:'Arc gauge',f:GAUGE,thr:1,x:[['arc.start_angle','Start angle','num',135],
   ['arc.end_angle','End angle','num',45],['arc.width','Arc width','num',B(18,14)],
@@ -577,10 +579,10 @@ const TYPES_ALL={
   ['arc.end_angle','End angle','num',45],['arc.color','Needle colour','color',B('#00E5FF','#FF2D16')],
   ['value_font','Value size (px)','num',B(32,40)]].concat(NUMERALS,FACE)},
  quad:{t:B('Cells - two or four values','Grid - up to eight values'),title:B(0,1),
-  list:{k:'cells',t:'Cell',max:B(4,8),min:1,f:READOUT,thr:1,x:[colorF('Colour','#E0F2F7')],
+  list:{k:'cells',t:'Cell',max:B(4,8),min:1,f:READOUT,thr:1,x:[colorF('Colour','#E0F2F7'),COUNT],
    add:{metric_id:'0x010C',label:'NEW',units:'',decimals:0}}},
  text_list:{t:'List of values',title:1,
-  list:{k:'rows',t:'Row',max:B(5,10),min:1,f:READOUT,thr:1,x:[colorF('Value colour','#E0F2F7')],
+  list:{k:'rows',t:'Row',max:B(5,10),min:1,f:READOUT,thr:1,x:[colorF('Value colour','#E0F2F7'),COUNT],
    add:{metric_id:'0x010C',label:'New',units:'',decimals:0,min:0,max:100}}},
  chart:B({t:'Trend',f:GAUGE,thr:1,x:[['points','Points','num',60,'min="10" max="120"'],
           ['sample_ms','Sample every (ms)','num',1000,'min="20"'],colorF('Line colour','#00E5FF')]},

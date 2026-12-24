@@ -129,6 +129,7 @@ struct GaugeBinding {
     float      unit = 1;            /**< Integer scale multiplier.           */
     ValueFmt   fmt = ValueFmt::Number;  /**< How the readout is written.     */
     bool       inlineUnits = false; /**< Readout carries its units: "63 %".  */
+    bool       counts = false;      /**< "count": a counter's total this drive. */
     bool       hasCustomColor = false; /**< Explicit color in layout.json.   */
     uint8_t    defaultRole = 7;     /**< Theme UiRole when !hasCustomColor.  */
 

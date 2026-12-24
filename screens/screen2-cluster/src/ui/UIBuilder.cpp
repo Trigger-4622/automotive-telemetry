@@ -822,6 +822,7 @@ void UIBuilder::parseCommon(GaugeBinding &b, JsonObject cfg) {
     b.rawMinV     = cfg["min"] | 0.0f;
     b.rawMaxV     = cfg["max"] | 100.0f;
     if (b.rawMaxV <= b.rawMinV) b.rawMaxV = b.rawMinV + 1.0f;
+    b.counts      = cfg["count"] | false;
     applyUnitsToBinding(b);
 
     JsonObject th = cfg["thresholds"];
@@ -2462,6 +2463,7 @@ void UIBuilder::tick() {
         for (auto &b : _screens[si].bindings) {
             MetricSample s{};
             const bool ok = sampleOnce(b.metricId, lerp, s);
+            if (b.counts) s.asCount();
             bool usable = ok && (s.flags & METRIC_FLAG_VALID) && !s.stale;
             float shown = s.value;
             int   cvtSubGear = 0;
@@ -3482,8 +3484,9 @@ void UIBuilder::loadScreen(size_t idx, bool forward) {
         anim = forward ? LV_SCR_LOAD_ANIM_OVER_LEFT : LV_SCR_LOAD_ANIM_OVER_RIGHT;
 
     for (auto &b : _screens[idx].bindings) {
-        MetricSample s;
+        MetricSample s{};
         const bool ok = Telemetry.sample(b.metricId, 1.0f, s);
+        if (b.counts) s.asCount();
         const bool usable = ok && (s.flags & METRIC_FLAG_VALID) && !s.stale;
         renderBinding(b, ok ? s.value : 0.0f, usable, ok ? s.peak : 0.0f);
     }
@@ -3591,6 +3594,7 @@ void UIBuilder::onTap(int16_t x, int16_t y) {
             b.lastText[0] = '\0';
             MetricSample s{};
             const bool ok = Telemetry.peek(b.metricId, s);
+            if (b.counts) s.asCount();
             renderBinding(b, ok ? s.value : 0, ok && (s.flags & METRIC_FLAG_VALID) && !s.stale,
                           ok ? s.peak : 0);
             return;

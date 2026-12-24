@@ -27,7 +27,7 @@ kind of event:
 | always | the dash: speed, gear, RPM, fuel, coolant | the RPM tach | the track dash |
 | coolant 103 °C, held 3 s | the big coolant gauge, its card at once | - | its tile red, ENGINE HOT at 108 |
 | CVT fluid 110 °C, held 5 s | the CVT screen, its card at once | - | its tile amber, CVT HOT at 115 |
-| a misfire (any cylinder's roughness 10, 0.4 s) | the four cylinders | - | - |
+| a misfire, a single one, at once (up for 10 s after the ECU's counter is back at 0; 20 s at most while it goes on) | the drive's misfires, cylinder by cylinder | - | - (its own screen to swipe to) |
 | the ECU has pulled 4° of timing for three readings (3.2 s) above 1000 rpm | knock, timing, A/F learning, load | - | the knock lamp |
 | fuel at 12 %, held 10 s | fuel and economy, for 10 s | - | - |
 | 12.8 V or less above 1500 rpm, held 10 s | the vitals; CHARGING at 20 s | - | - |

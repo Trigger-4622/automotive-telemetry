@@ -33,8 +33,17 @@ struct MetricSample {
     float   value;   /**< Smoothed display value (EMA + lerp).               */
     float   raw;     /**< Last raw value from the wire.                      */
     float   peak;    /**< Highest raw value seen since boot / reset.         */
+    float   counted; /**< The value as a counter's: its total this drive.    */
     uint8_t flags;   /**< METRIC_FLAG_* bits from the last packet.           */
     bool    stale;   /**< No update within the stale timeout.                */
+
+    /**
+     * What a gauge set to "count" shows. Some of the car's counters start from
+     * nothing again every few seconds - the engine computer's misfires: cylinder
+     * 4 read 5, 7 and 1 once each on Dec 2, 0 at the readings around them - and
+     * the master passes them on as they are. Adding up is this display's job.
+     */
+    void asCount() { value = raw = peak = counted; }
 };
 
 /** @brief Link-quality counters for the diagnostics screen / web portal. */
@@ -61,6 +70,9 @@ public:
      * a Master streaming more than one full 28-metric frame per cycle (e.g.
      * powertrain + full electrical system) still fits comfortably. */
     static constexpr size_t MAX_SLOTS = 256;
+    /** The master silent for longer than this has slept: another drive, and the
+     *  counts (MetricSample::counted) begin anew. */
+    static constexpr uint32_t DRIVE_GAP_MS = 60000;
 
     /**
      * @brief Configure smoothing and staleness before the first packet.
@@ -162,6 +174,7 @@ private:
         float    ema;           /**< Exponential moving average.            */
         float    display;       /**< Interpolated value actually rendered.  */
         float    peak;          /**< Highest raw value since reset.         */
+        float    counted;       /**< What it has gone up by this drive.     */
         uint8_t  flags;         /**< METRIC_FLAG_* from the last packet.    */
         uint32_t lastUpdateMs;  /**< millis() of the last update.           */
         uint32_t srcMs;         /**< The master's clock when it sent it.    */

@@ -1182,6 +1182,65 @@ SCENARIO(sample_once_per_tick) {
     printf("    RPM is bound %d times, sampled once per tick\n", bound);
 }
 
+/**
+ * "count" on a gauge: a counter of the car's that starts from nothing again every few
+ * seconds is added up here, on the display - the master only passes it on. Repeats of a
+ * reading count nothing, a display that comes on late counts what is there, the radio lost
+ * for some seconds loses nothing it can still see, and another drive begins at 0.
+ */
+SCENARIO(counter_total) {
+    JsonDocument d;
+    d["version"] = 7;
+    JsonObject sc = d["screens"].to<JsonArray>().add<JsonObject>();
+    sc["type"] = "quad";
+    for (int i = 0; i < 2; i++) {
+        JsonObject c = sc["cells"][i].to<JsonObject>();
+        c["metric_id"] = "0x2030"; c["label"] = i ? "NOW" : "DRIVE";
+        if (!i) c["count"] = true;
+        c["thresholds"]["warning"]["value"] = 10; c["thresholds"]["warning"]["hysteresis"] = 0.5;
+    }
+    JsonObject diag = d["screens"].add<JsonObject>(); diag["type"] = "diag";
+    if (!ROUND) d["global"]["touch_cal"]["valid"] = true;
+    engineOn();
+    car.set(METRIC_ID_SSM_ROUGH_C4, 3);                    // three before the display came on
+    boot(d);
+    auto says = [](int cell) { return std::string(UI._screens[0].bindings[(size_t)cell].lastText); };
+    auto then = [&](float v, const char *drive, const char *now, const char *what) {
+        car.set(METRIC_ID_SSM_ROUGH_C4, v);
+        run(1200);
+        CHECK(says(0) == drive && says(1) == now, "%s: '%s' this drive, '%s' now, want %s and %s", what, says(0).c_str(),
+              says(1).c_str(), drive, now);
+    };
+    then(3, "3", "3", "at first");
+    then(5, "5", "5", "two more");
+    then(0, "5", "0", "the counter begun anew");
+    then(1, "6", "1", "one");
+    then(4, "9", "4", "three more");
+    CHECK(UI._screens[0].bindings[0].state == AlarmState::Normal, "amber at 9 already");
+    then(2, "11", "2", "begun anew, two since");
+    CHECK(UI._screens[0].bindings[0].state != AlarmState::Normal && UI._screens[0].bindings[1].state == AlarmState::Normal,
+          "the colour goes by the drive's total");
+    car.radio = false;                                     // four seconds without the master
+    run(4000);
+    CHECK(says(0) == "--", "stale: says '%s'", says(0).c_str());
+    car.radio = true;
+    then(3, "12", "3", "heard again, one more meanwhile");
+    UI.nextScreen();
+    run(500);
+    car.set(METRIC_ID_SSM_ROUGH_C4, 6);
+    run(500);
+    UI.nextScreen();
+    run(20);
+    CHECK(says(0) == "15", "counted while another screen was up: '%s' as it comes in", says(0).c_str());
+    run(500);
+    car.radio = false;                                     // parked: the master sleeps
+    run(70000);
+    car.set(METRIC_ID_SSM_ROUGH_C4, 0);
+    car.radio = true;
+    then(0, "0", "0", "the next drive");
+    then(1, "1", "1", "its first");
+}
+
 /* The first packet seeds the smoothing: no glide up from zero. */
 SCENARIO(first_value_not_from_zero) {
     Telemetry.begin(0.35f, 1500);
@@ -2696,6 +2755,44 @@ SCENARIO(layout_generic) {
  * first minute's idle and an everyday 0.4 g corner bring up nothing, and a
  * launch keeps the timers up while the car speeds up. */
 
+/**
+ * A misfire on a layout with the misfire screen as @p rough (from the dash). The ECU's
+ * counter starts from nothing again some seconds after each: a single one brings the
+ * screen up at once, it still says which cylinder once the counter is back at 0 - the
+ * display adds them up over the drive - and the dash is back ten seconds later. A
+ * cylinder that misfires all the time has the display for 20 s, not for ever.
+ */
+static void misfireAlert(int rough) {
+    auto shows = [rough](int cyl) { return std::string(UI._screens[(size_t)rough].bindings[(size_t)cyl - 1].lastText); };
+    car.set(METRIC_ID_SSM_ROUGH_C4, 1);
+    run(350);
+    CHECK((int)UI._active == rough, "a single misfire: on %zu after 0.35 s, want %d", UI._active, rough);
+    run(1000);
+    car.set(METRIC_ID_SSM_ROUGH_C4, 0);                    // the ECU has started counting anew
+    run(1500);
+    shot("daily_misfire");
+    CHECK(shows(4) == "1" && shows(1) == "0", "a misfire in cylinder 4: says '%s' for it, '%s' for the first",
+          shows(4).c_str(), shows(1).c_str());
+    run(8000);
+    CHECK((int)UI._active == rough, "a misfire: gone from the display too soon (%zu)", UI._active);
+    run(1100);
+    CHECK((int)UI._active == 0, "a misfire 10 s ago: on %zu, want the dash", UI._active);
+
+    car.set(METRIC_ID_SSM_ROUGH_C4, 7);
+    run(1000);
+    car.set(METRIC_ID_SSM_ROUGH_C4, 2);                    // begun anew, two more since
+    run(1000);
+    CHECK((int)UI._active == rough && shows(4) == "10", "1, 7 and 2 misfires: on %zu, says '%s'", UI._active, shows(4).c_str());
+
+    car.set(METRIC_ID_SSM_ROUGH_C4, 40);                   // a dead cylinder
+    run(20500);
+    CHECK((int)UI._active == 0, "misfiring for 20 s: on %zu, the display was not given back", UI._active);
+    run(15000);
+    CHECK((int)UI._active == 0, "misfiring for 35 s: on %zu, it came up again by itself", UI._active);
+    car.set(METRIC_ID_SSM_ROUGH_C4, 0);
+    run(12000);
+}
+
 /** Knock, on either daily layout, as the drive of Dec 2 had it. The master
  *  repeats a reading until its next one, 1.2 s later with the car's settings
  *  (master's ssm_alert_pace), so the display counts time: two readings are
@@ -2832,13 +2929,7 @@ SCENARIO(layout_daily) {
 
     knockAlert(engine);
 
-    car.set(METRIC_ID_SSM_ROUGH_C1, 22);                   // a misfire (this engine reads 0)
-    run(700);
-    CHECK((int)UI._active == rough, "daily: misfire, on %zu, want the roughness %d", UI._active, rough);
-    shot("daily_misfire");
-    car.set(METRIC_ID_SSM_ROUGH_C1, 0);
-    run(10600);
-    CHECK((int)UI._active == 0, "daily: misfire gone 10.6 s, on %zu, want the dash", UI._active);
+    misfireAlert(rough);
 
     // The battery: the first minute's 12.9 V at idle brings up nothing; 12.5 V
     // while driving brings up the vitals after 10 s and CHARGING after 20.
@@ -2927,12 +3018,7 @@ SCENARIO(layout_daily) {
     run(5800);
     CHECK((int)UI._active == 0, "daily: level again, on %zu", UI._active);
     knockAlert(engine);
-    car.set(METRIC_ID_SSM_ROUGH_C1, 22);
-    run(700);
-    CHECK((int)UI._active == rough, "daily: misfire, on %zu, want the roughness %d", UI._active, rough);
-    car.set(METRIC_ID_SSM_ROUGH_C1, 0);
-    run(10600);
-    CHECK((int)UI._active == 0, "daily: misfire gone, on %zu", UI._active);
+    misfireAlert(rough);
     for (auto &l : host::logs) CHECK(l[0] != 'E', "daily: error logged: %s", l.c_str());
 }
 #endif

@@ -10881,8 +10881,8 @@ static void scPortalRestarts() {
 }
 
 /**
- * A day with the car, half an hour of it on the clock. The key off and on again
- * at random moments - for a crank's dip or for minutes - the engine computer or
+ * A day with the car, a quarter or half an hour of it on the clock. The key off
+ * and on again at random moments - for a crank's dip or for minutes - the engine computer or
  * the gearbox's away, bus errors, a bus-off, a phone on the portal, an upload
  * cut off, a recording, an app, codes and scans. Every time the car has then
  * been on and left alone for a while, all must be as on the first drive; and
@@ -10909,7 +10909,8 @@ static void scFuzzDay() {
         if (bad++ < 6) std::printf("      at %.0f s: %s | after%s\n", tNow(), t.c_str(), story.size() > 700 ? story.substr(story.size() - 700).c_str() : story.c_str());
     };
     check(usual > 15 && freshNear(METRIC_ID_RPM, sim::truth().rpm, 250, info), "the first drive", fmt("%.0f requests a second, %s", usual, info.c_str()));
-    while (tNow() < 1800) {
+    const double until = std::getenv("FUZZ_SEED") ? 1800 : 900;            // (the suite's own is half as long)
+    while (tNow() < until) {
         for (uint32_t n = 1 + rnd(4); n > 0; n--) {
             const double wait = 0.1 + rnd(1000) / 1000.0 * (rnd(3) ? 3 : 20);
             const uint32_t w = rnd(14);
@@ -10966,11 +10967,12 @@ static void scFuzzDay() {
         }
         // Left alone: as on the first drive again. (A guard that has latched
         // listen-only waits for Resume on the portal, as it says there.)
+        s_speed = rnd(2) ? 0 : 20 + rnd(80);
+        stepFor(15);
         MasterStats st;
         masterGetStats(st);
         if (st.guardSilent || st.rxGuardSilent || st.busOffStorm) { note("Resume,"); ask("POST", "/api/guard/reset"); }
-        s_speed = rnd(2) ? 0 : 20 + rnd(80);
-        stepFor(60);
+        stepFor(45);
         days++;
         const double from = tNow() - 10;
         const double rate = txCount(isObdReq, from, tNow()) / 10.0;
