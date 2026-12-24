@@ -1,0 +1,3389 @@
+{
+ "cfg_ver": 5,
+ "diag_mode": 0,
+ "broadcast_ms": 20,
+ "metric_ttl_ms": 10000,
+ "night_source": 2,
+ "bitrate_kbps": 500,
+ "wifi_channel": 1,
+ "ap_ssid": "Telemetry-Master-Config",
+ "ap_pass": "",
+ "portal_on": true,
+ "ssm_gap": 60,
+ "ssm_batch": 8,
+ "ssm_switches": true,
+ "learn": true,
+ "can_sp875": false,
+ "can_timing": 2,
+ "tx_passive": true,
+ "radio_dbm": 13,
+ "espnow_rate": 6,
+ "guard": false,
+ "guard_errs": 64,
+ "guard_win": 30,
+ "guard_pause": 30,
+ "guard_trips": 3,
+ "rx_guard": false,
+ "rx_guard_rec": 96,
+ "rx_guard_errs": 60,
+ "tx_hold": true,
+ "start_delay_s": 5,
+ "learn_r2": 0.985,
+ "learn_min_n": 40,
+ "learn_steady": 0.1,
+ "learn_phi": 0.95,
+ "verify_n": 30,
+ "learn_recheck_s": 30,
+ "obd_gap": 20,
+ "obd_to": 25,
+ "obd_p2can": 50,
+ "req_max_hz": 40,
+ "obd_addr": 0,
+ "obd_order": 0,
+ "obd_multi": true,
+ "ssm_to": 1000,
+ "cover_ms": 2500,
+ "keepalive_ms": 300,
+ "hold_ms": 500,
+ "ldr_dark": 900,
+ "ldr_light": 1400,
+ "sleep_enabled": false,
+ "sleep_idle_s": 90,
+ "ecu_id": "5B443C4107",
+ "ecu_sys_id": "A11009",
+ "ecu_flags": "F3FAC98C8206FCA80010004ECE54FDB800000F200000000000DC00005D1F7080F0E4000053FB00F5E98E000000012DF1A000A80000000000E0000000000000000000000000000000000000000000000000000000000000000000000000000000",
+ "ecu_cal_id": "D30Z4EC3",
+ "vin": "JF1BM5LC2AG000000",
+ "dtc_poll_s": 60,
+ "dtc_all_ecus": false,
+ "oil_every_km": 7500,
+ "oil_at_km": -1,
+ "log_on": true,
+ "log_hz": 10,
+ "log_max_kb": 8000,
+ "bb_on": true,
+ "bb_events": 3,
+ "elm_on": true,
+ "elm_name": "OBDII",
+ "elm_fast_ms": 100,
+ "elm_slow_ms": 1000,
+ "elm_link": 1,
+ "elm_rx": 18,
+ "elm_tx": 17,
+ "elm_baud": 38400,
+ "elm_key": 7,
+ "elm_state": 8,
+ "can_xcvr": 1,
+ "can_slnt": 16,
+ "can_tx": 4,
+ "can_rx": 5,
+ "log_ids": [
+  268,
+  269,
+  272,
+  273,
+  267,
+  261,
+  8195,
+  8196,
+  8227,
+  8203,
+  8194,
+  8210,
+  8237,
+  8238,
+  8239,
+  8240,
+  270,
+  8222,
+  8223,
+  8224,
+  8225,
+  8214,
+  4101,
+  350
+ ],
+ "reads": [],
+ "ssm_removed": [
+  289
+ ],
+ "learn_excl": [
+  [
+   562,
+   24,
+   8,
+   0,
+   267,
+   10.19775,
+   2
+  ],
+  [
+   595,
+   16,
+   8,
+   0,
+   270,
+   1.66266,
+   2
+  ],
+  [
+   595,
+   16,
+   8,
+   0,
+   322,
+   0.04235,
+   2
+  ],
+  [
+   1105,
+   24,
+   8,
+   0,
+   271,
+   0.409106,
+   2
+  ],
+  [
+   817,
+   45,
+   14,
+   1,
+   8195,
+   -0.001496,
+   2
+  ],
+  [
+   1797,
+   24,
+   16,
+   0,
+   272,
+   0.002195,
+   2
+  ],
+  [
+   595,
+   0,
+   16,
+   0,
+   272,
+   0.029217,
+   1
+  ],
+  [
+   1797,
+   8,
+   8,
+   0,
+   303,
+   0.545206,
+   2
+  ],
+  [
+   562,
+   40,
+   8,
+   0,
+   272,
+   0.357772,
+   2
+  ],
+  [
+   1105,
+   0,
+   16,
+   0,
+   272,
+   0.011754,
+   2
+  ],
+  [
+   1074,
+   40,
+   8,
+   0,
+   303,
+   -0.121446,
+   2
+  ],
+  [
+   561,
+   39,
+   16,
+   1,
+   346,
+   0.000644,
+   1
+  ],
+  [
+   562,
+   0,
+   16,
+   0,
+   329,
+   0.009329,
+   2
+  ],
+  [
+   562,
+   40,
+   8,
+   0,
+   329,
+   0.174071,
+   1
+  ],
+  [
+   562,
+   16,
+   16,
+   0,
+   272,
+   0.0144,
+   2
+  ],
+  [
+   561,
+   0,
+   16,
+   0,
+   272,
+   0.011472,
+   1
+  ],
+  [
+   1798,
+   48,
+   8,
+   0,
+   272,
+   0.889134,
+   1
+  ],
+  [
+   819,
+   29,
+   14,
+   1,
+   272,
+   -0.012953,
+   2
+  ],
+  [
+   1074,
+   7,
+   16,
+   1,
+   272,
+   -0.804832,
+   1
+  ],
+  [
+   561,
+   40,
+   16,
+   0,
+   272,
+   0.392403,
+   1
+  ],
+  [
+   561,
+   32,
+   8,
+   0,
+   302,
+   1.260364,
+   1
+  ],
+  [
+   561,
+   37,
+   14,
+   1,
+   272,
+   0.001065,
+   1
+  ],
+  [
+   561,
+   39,
+   16,
+   1,
+   272,
+   0.00127,
+   2
+  ],
+  [
+   594,
+   32,
+   8,
+   0,
+   272,
+   0.382179,
+   1
+  ],
+  [
+   945,
+   15,
+   16,
+   1,
+   322,
+   -3.3e-05,
+   1
+  ],
+  [
+   594,
+   24,
+   16,
+   0,
+   8222,
+   0.000545,
+   1
+  ],
+  [
+   562,
+   0,
+   16,
+   0,
+   8222,
+   0.01298,
+   1
+  ],
+  [
+   561,
+   39,
+   16,
+   1,
+   329,
+   0.000698,
+   1
+  ]
+ ],
+ "ssm": [
+  {
+   "addr": 14,
+   "bytes": 2,
+   "signed": false,
+   "scale": 0.25,
+   "offset": 0,
+   "metric": 268,
+   "enabled": false,
+   "period": 0,
+   "cap_byte": 1,
+   "cap_bit": 1,
+   "name": "Engine speed"
+  },
+  {
+   "addr": 13,
+   "bytes": 1,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 267,
+   "enabled": true,
+   "period": 2000,
+   "cap_byte": 1,
+   "cap_bit": 2,
+   "name": "Manifold abs press"
+  },
+  {
+   "addr": 12,
+   "bytes": 1,
+   "signed": false,
+   "scale": 0.78125,
+   "offset": -100,
+   "metric": 8201,
+   "enabled": false,
+   "period": 250,
+   "cap_byte": 1,
+   "cap_bit": 3,
+   "name": "A/F learning 2"
+  },
+  {
+   "addr": 11,
+   "bytes": 1,
+   "signed": false,
+   "scale": 0.78125,
+   "offset": -100,
+   "metric": 8200,
+   "enabled": false,
+   "period": 250,
+   "cap_byte": 1,
+   "cap_bit": 4,
+   "name": "A/F correction 2"
+  },
+  {
+   "addr": 10,
+   "bytes": 1,
+   "signed": false,
+   "scale": 0.78125,
+   "offset": -100,
+   "metric": 8195,
+   "enabled": true,
+   "period": 5000,
+   "cap_byte": 1,
+   "cap_bit": 5,
+   "name": "A/F learning 1"
+  },
+  {
+   "addr": 9,
+   "bytes": 1,
+   "signed": false,
+   "scale": 0.78125,
+   "offset": -100,
+   "metric": 8196,
+   "enabled": true,
+   "period": 1000,
+   "cap_byte": 1,
+   "cap_bit": 6,
+   "name": "A/F correction 1"
+  },
+  {
+   "addr": 8,
+   "bytes": 1,
+   "signed": false,
+   "scale": 1,
+   "offset": -40,
+   "metric": 261,
+   "enabled": false,
+   "period": 1000,
+   "cap_byte": 1,
+   "cap_bit": 7,
+   "name": "Coolant temp"
+  },
+  {
+   "addr": 7,
+   "bytes": 1,
+   "signed": false,
+   "scale": 0.392157,
+   "offset": 0,
+   "metric": 260,
+   "enabled": true,
+   "period": 3000,
+   "cap_byte": 1,
+   "cap_bit": 8,
+   "name": "Engine load"
+  },
+  {
+   "addr": 26,
+   "bytes": 2,
+   "signed": false,
+   "scale": 0.005,
+   "offset": 0,
+   "metric": 8204,
+   "enabled": false,
+   "period": 250,
+   "cap_byte": 2,
+   "cap_bit": 1,
+   "name": "Front O2 #2"
+  },
+  {
+   "addr": 24,
+   "bytes": 2,
+   "signed": false,
+   "scale": 0.005,
+   "offset": 0,
+   "metric": 8203,
+   "enabled": true,
+   "period": 5000,
+   "cap_byte": 2,
+   "cap_bit": 2,
+   "name": "Rear O2"
+  },
+  {
+   "addr": 22,
+   "bytes": 2,
+   "signed": false,
+   "scale": 0.005,
+   "offset": 0,
+   "metric": 8202,
+   "enabled": false,
+   "period": 250,
+   "cap_byte": 2,
+   "cap_bit": 3,
+   "name": "Front O2 #1"
+  },
+  {
+   "addr": 21,
+   "bytes": 1,
+   "signed": false,
+   "scale": 0.392157,
+   "offset": 0,
+   "metric": 273,
+   "enabled": false,
+   "period": 0,
+   "cap_byte": 2,
+   "cap_bit": 4,
+   "name": "Throttle angle"
+  },
+  {
+   "addr": 19,
+   "bytes": 2,
+   "signed": false,
+   "scale": 0.01,
+   "offset": 0,
+   "metric": 272,
+   "enabled": false,
+   "period": 100,
+   "cap_byte": 2,
+   "cap_bit": 5,
+   "name": "Mass air flow"
+  },
+  {
+   "addr": 18,
+   "bytes": 1,
+   "signed": false,
+   "scale": 1,
+   "offset": -40,
+   "metric": 271,
+   "enabled": true,
+   "period": 5000,
+   "cap_byte": 2,
+   "cap_bit": 6,
+   "name": "Intake air temp"
+  },
+  {
+   "addr": 17,
+   "bytes": 1,
+   "signed": false,
+   "scale": 0.5,
+   "offset": -64,
+   "metric": 270,
+   "enabled": true,
+   "period": 2000,
+   "cap_byte": 2,
+   "cap_bit": 7,
+   "name": "Ignition timing"
+  },
+  {
+   "addr": 16,
+   "bytes": 1,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 269,
+   "enabled": false,
+   "period": 100,
+   "cap_byte": 2,
+   "cap_bit": 8,
+   "name": "Vehicle speed"
+  },
+  {
+   "addr": 35,
+   "bytes": 1,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 8207,
+   "enabled": false,
+   "period": 1000,
+   "cap_byte": 3,
+   "cap_bit": 1,
+   "name": "Atmospheric press"
+  },
+  {
+   "addr": 34,
+   "bytes": 1,
+   "signed": false,
+   "scale": 0.5,
+   "offset": -64,
+   "metric": 8193,
+   "enabled": false,
+   "period": 100,
+   "cap_byte": 3,
+   "cap_bit": 2,
+   "name": "Knock correction"
+  },
+  {
+   "addr": 33,
+   "bytes": 1,
+   "signed": false,
+   "scale": 0.256,
+   "offset": 0,
+   "metric": 8241,
+   "enabled": false,
+   "period": 250,
+   "cap_byte": 3,
+   "cap_bit": 3,
+   "name": "Inj 2 pulse"
+  },
+  {
+   "addr": 32,
+   "bytes": 1,
+   "signed": false,
+   "scale": 0.256,
+   "offset": 0,
+   "metric": 8254,
+   "enabled": true,
+   "period": 5000,
+   "cap_byte": 3,
+   "cap_bit": 4,
+   "name": "Inj 1 pulse"
+  },
+  {
+   "addr": 30,
+   "bytes": 1,
+   "signed": false,
+   "scale": 0.02,
+   "offset": 0,
+   "metric": 8206,
+   "enabled": false,
+   "period": 250,
+   "cap_byte": 3,
+   "cap_bit": 6,
+   "name": "TPS voltage"
+  },
+  {
+   "addr": 29,
+   "bytes": 1,
+   "signed": false,
+   "scale": 0.02,
+   "offset": 0,
+   "metric": 8205,
+   "enabled": false,
+   "period": 250,
+   "cap_byte": 3,
+   "cap_bit": 7,
+   "name": "MAF voltage"
+  },
+  {
+   "addr": 28,
+   "bytes": 1,
+   "signed": false,
+   "scale": 0.08,
+   "offset": 0,
+   "metric": 322,
+   "enabled": true,
+   "period": 3000,
+   "cap_byte": 3,
+   "cap_bit": 8,
+   "name": "Battery"
+  },
+  {
+   "addr": 42,
+   "bytes": 1,
+   "signed": false,
+   "scale": 1,
+   "offset": -40,
+   "metric": 8212,
+   "enabled": false,
+   "period": 1000,
+   "cap_byte": 4,
+   "cap_bit": 2,
+   "name": "Fuel temp"
+  },
+  {
+   "addr": 41,
+   "bytes": 1,
+   "signed": false,
+   "scale": 0.392157,
+   "offset": 0,
+   "metric": 8211,
+   "enabled": false,
+   "period": 1000,
+   "cap_byte": 4,
+   "cap_bit": 3,
+   "name": "Accel pedal"
+  },
+  {
+   "addr": 40,
+   "bytes": 1,
+   "signed": false,
+   "scale": 0.5,
+   "offset": -64,
+   "metric": 8210,
+   "enabled": true,
+   "period": 5000,
+   "cap_byte": 4,
+   "cap_bit": 4,
+   "name": "Learned timing"
+  },
+  {
+   "addr": 38,
+   "bytes": 1,
+   "signed": false,
+   "scale": 0.025,
+   "offset": -3.2,
+   "metric": 8209,
+   "enabled": false,
+   "period": 1000,
+   "cap_byte": 4,
+   "cap_bit": 6,
+   "name": "Fuel tank press"
+  },
+  {
+   "addr": 36,
+   "bytes": 1,
+   "signed": false,
+   "scale": 1,
+   "offset": -128,
+   "metric": 8208,
+   "enabled": false,
+   "period": 0,
+   "cap_byte": 4,
+   "cap_bit": 8,
+   "name": "Manifold rel"
+  },
+  {
+   "addr": 50,
+   "bytes": 1,
+   "signed": false,
+   "scale": 0.392157,
+   "offset": 0,
+   "metric": 8214,
+   "enabled": true,
+   "period": 5000,
+   "cap_byte": 5,
+   "cap_bit": 2,
+   "name": "CPC valve duty"
+  },
+  {
+   "addr": 49,
+   "bytes": 1,
+   "signed": false,
+   "scale": 0.392157,
+   "offset": 0,
+   "metric": 8213,
+   "enabled": false,
+   "period": 250,
+   "cap_byte": 5,
+   "cap_bit": 3,
+   "name": "Wastegate duty 2"
+  },
+  {
+   "addr": 48,
+   "bytes": 1,
+   "signed": false,
+   "scale": 0.392157,
+   "offset": 0,
+   "metric": 8199,
+   "enabled": false,
+   "period": 0,
+   "cap_byte": 5,
+   "cap_bit": 4,
+   "name": "Wastegate duty"
+  },
+  {
+   "addr": 47,
+   "bytes": 1,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 8245,
+   "enabled": false,
+   "period": 1000,
+   "cap_byte": 5,
+   "cap_bit": 5,
+   "name": "Radiator fan"
+  },
+  {
+   "addr": 46,
+   "bytes": 1,
+   "signed": false,
+   "scale": 0.02,
+   "offset": 0,
+   "metric": 8244,
+   "enabled": false,
+   "period": 2000,
+   "cap_byte": 5,
+   "cap_bit": 6,
+   "name": "Fuel level sender"
+  },
+  {
+   "addr": 59,
+   "bytes": 1,
+   "signed": false,
+   "scale": 0.392157,
+   "offset": 0,
+   "metric": 8221,
+   "enabled": false,
+   "period": 250,
+   "cap_byte": 6,
+   "cap_bit": 1,
+   "name": "Fuel pump duty"
+  },
+  {
+   "addr": 58,
+   "bytes": 1,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 4359,
+   "enabled": false,
+   "period": 250,
+   "cap_byte": 6,
+   "cap_bit": 2,
+   "name": "Alternator duty"
+  },
+  {
+   "addr": 57,
+   "bytes": 1,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 8219,
+   "enabled": false,
+   "period": 500,
+   "cap_byte": 6,
+   "cap_bit": 3,
+   "name": "EGR steps"
+  },
+  {
+   "addr": 56,
+   "bytes": 1,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 8218,
+   "enabled": false,
+   "period": 250,
+   "cap_byte": 6,
+   "cap_bit": 4,
+   "name": "ISC step"
+  },
+  {
+   "addr": 55,
+   "bytes": 1,
+   "signed": false,
+   "scale": 0.392157,
+   "offset": 0,
+   "metric": 8217,
+   "enabled": false,
+   "period": 500,
+   "cap_byte": 6,
+   "cap_bit": 5,
+   "name": "A/F heater duty"
+  },
+  {
+   "addr": 54,
+   "bytes": 1,
+   "signed": false,
+   "scale": 0.392157,
+   "offset": 0,
+   "metric": 8216,
+   "enabled": false,
+   "period": 500,
+   "cap_byte": 6,
+   "cap_bit": 6,
+   "name": "A/F lean corr"
+  },
+  {
+   "addr": 53,
+   "bytes": 1,
+   "signed": false,
+   "scale": 0.5,
+   "offset": 0,
+   "metric": 8215,
+   "enabled": false,
+   "period": 250,
+   "cap_byte": 6,
+   "cap_bit": 7,
+   "name": "ISC valve duty"
+  },
+  {
+   "addr": 66,
+   "bytes": 1,
+   "signed": false,
+   "scale": 0.125,
+   "offset": -16,
+   "metric": 8226,
+   "enabled": false,
+   "period": 150,
+   "cap_byte": 7,
+   "cap_bit": 2,
+   "name": "A/F 1 current"
+  },
+  {
+   "addr": 63,
+   "bytes": 1,
+   "signed": false,
+   "scale": 0.392157,
+   "offset": 0,
+   "metric": 8225,
+   "enabled": true,
+   "period": 5000,
+   "cap_byte": 7,
+   "cap_bit": 5,
+   "name": "Intake OCV L"
+  },
+  {
+   "addr": 62,
+   "bytes": 1,
+   "signed": false,
+   "scale": 0.392157,
+   "offset": 0,
+   "metric": 8224,
+   "enabled": true,
+   "period": 5000,
+   "cap_byte": 7,
+   "cap_bit": 6,
+   "name": "Intake OCV R"
+  },
+  {
+   "addr": 61,
+   "bytes": 1,
+   "signed": false,
+   "scale": 1,
+   "offset": -50,
+   "metric": 8223,
+   "enabled": true,
+   "period": 2000,
+   "cap_byte": 7,
+   "cap_bit": 7,
+   "name": "Intake VVT L"
+  },
+  {
+   "addr": 60,
+   "bytes": 1,
+   "signed": false,
+   "scale": 1,
+   "offset": -50,
+   "metric": 8222,
+   "enabled": true,
+   "period": 2000,
+   "cap_byte": 7,
+   "cap_bit": 8,
+   "name": "Intake VVT R"
+  },
+  {
+   "addr": 71,
+   "bytes": 1,
+   "signed": false,
+   "scale": 0.007813,
+   "offset": 0,
+   "metric": 8228,
+   "enabled": false,
+   "period": 250,
+   "cap_byte": 8,
+   "cap_bit": 5,
+   "name": "A/F 2 lambda"
+  },
+  {
+   "addr": 70,
+   "bytes": 1,
+   "signed": false,
+   "scale": 0.007813,
+   "offset": 0,
+   "metric": 8227,
+   "enabled": true,
+   "period": 2000,
+   "cap_byte": 8,
+   "cap_bit": 6,
+   "name": "A/F 1 lambda"
+  },
+  {
+   "addr": 74,
+   "bytes": 1,
+   "signed": false,
+   "scale": 1,
+   "offset": 1,
+   "metric": 4101,
+   "enabled": false,
+   "period": 200,
+   "cap_byte": 9,
+   "cap_bit": 6,
+   "name": "Gear position"
+  },
+  {
+   "addr": 250,
+   "bytes": 1,
+   "signed": false,
+   "scale": 0.78125,
+   "offset": -100,
+   "metric": 8229,
+   "enabled": false,
+   "period": 250,
+   "cap_byte": 31,
+   "cap_bit": 6,
+   "name": "Throttle motor"
+  },
+  {
+   "addr": 362,
+   "bytes": 1,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 8249,
+   "enabled": false,
+   "period": 1000,
+   "cap_byte": 31,
+   "cap_bit": 8,
+   "name": "SI-Drive mode"
+  },
+  {
+   "addr": 262,
+   "bytes": 1,
+   "signed": false,
+   "scale": 5,
+   "offset": 200,
+   "metric": 4100,
+   "enabled": false,
+   "period": 500,
+   "cap_byte": 33,
+   "cap_bit": 2,
+   "name": "Exhaust gas temp"
+  },
+  {
+   "addr": 261,
+   "bytes": 1,
+   "signed": false,
+   "scale": 2,
+   "offset": 0,
+   "metric": 266,
+   "enabled": false,
+   "period": 250,
+   "cap_byte": 33,
+   "cap_bit": 3,
+   "name": "Fuel pressure"
+  },
+  {
+   "addr": 260,
+   "bytes": 1,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 8232,
+   "enabled": false,
+   "period": 250,
+   "cap_byte": 33,
+   "cap_bit": 4,
+   "name": "Brake booster"
+  },
+  {
+   "addr": 259,
+   "bytes": 1,
+   "signed": false,
+   "scale": 0.02,
+   "offset": 0,
+   "metric": 8231,
+   "enabled": false,
+   "period": 250,
+   "cap_byte": 33,
+   "cap_bit": 5,
+   "name": "Main APS"
+  },
+  {
+   "addr": 257,
+   "bytes": 1,
+   "signed": false,
+   "scale": 0.02,
+   "offset": 0,
+   "metric": 8230,
+   "enabled": false,
+   "period": 250,
+   "cap_byte": 33,
+   "cap_bit": 7,
+   "name": "Main TPS"
+  },
+  {
+   "addr": 270,
+   "bytes": 2,
+   "signed": false,
+   "scale": 2,
+   "offset": 0,
+   "metric": 8250,
+   "enabled": false,
+   "period": 5000,
+   "cap_byte": 34,
+   "cap_bit": 2,
+   "name": "Odometer"
+  },
+  {
+   "addr": 275,
+   "bytes": 1,
+   "signed": false,
+   "scale": 1,
+   "offset": -40,
+   "metric": 348,
+   "enabled": false,
+   "period": 1000,
+   "cap_byte": 35,
+   "cap_bit": 5,
+   "name": "Oil temp"
+  },
+  {
+   "addr": 281,
+   "bytes": 1,
+   "signed": false,
+   "scale": 1,
+   "offset": -50,
+   "metric": 8236,
+   "enabled": false,
+   "period": 250,
+   "cap_byte": 36,
+   "cap_bit": 7,
+   "name": "Exhaust VVT L"
+  },
+  {
+   "addr": 280,
+   "bytes": 1,
+   "signed": false,
+   "scale": 1,
+   "offset": -50,
+   "metric": 8235,
+   "enabled": false,
+   "period": 250,
+   "cap_byte": 36,
+   "cap_bit": 8,
+   "name": "Exhaust VVT R"
+  },
+  {
+   "addr": 409,
+   "bytes": 1,
+   "signed": false,
+   "scale": 0.25,
+   "offset": -32,
+   "metric": 8194,
+   "enabled": true,
+   "period": 1000,
+   "cap_byte": 48,
+   "cap_bit": 1,
+   "name": "Knock corr fine"
+  },
+  {
+   "addr": 249,
+   "bytes": 1,
+   "signed": false,
+   "scale": 0.0625,
+   "offset": 0,
+   "metric": 8246,
+   "enabled": false,
+   "period": 500,
+   "cap_byte": 48,
+   "cap_bit": 2,
+   "name": "Learned ign corr"
+  },
+  {
+   "addr": 217,
+   "bytes": 1,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 8240,
+   "enabled": true,
+   "period": 1000,
+   "cap_byte": 48,
+   "cap_bit": 5,
+   "name": "Roughness cyl 4"
+  },
+  {
+   "addr": 216,
+   "bytes": 1,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 8239,
+   "enabled": true,
+   "period": 1000,
+   "cap_byte": 48,
+   "cap_bit": 6,
+   "name": "Roughness cyl 3"
+  },
+  {
+   "addr": 207,
+   "bytes": 1,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 8238,
+   "enabled": true,
+   "period": 1000,
+   "cap_byte": 48,
+   "cap_bit": 7,
+   "name": "Roughness cyl 2"
+  },
+  {
+   "addr": 206,
+   "bytes": 1,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 8237,
+   "enabled": true,
+   "period": 1000,
+   "cap_byte": 48,
+   "cap_bit": 8,
+   "name": "Roughness cyl 1"
+  },
+  {
+   "addr": 501,
+   "bytes": 1,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 8251,
+   "enabled": false,
+   "period": 500,
+   "cap_byte": 54,
+   "cap_bit": 2,
+   "name": "EPS current"
+  },
+  {
+   "addr": 496,
+   "bytes": 1,
+   "signed": false,
+   "scale": 1,
+   "offset": -128,
+   "metric": 8247,
+   "enabled": false,
+   "period": 0,
+   "cap_byte": 54,
+   "cap_bit": 3,
+   "name": "Boost feedback"
+  },
+  {
+   "addr": 494,
+   "bytes": 2,
+   "signed": false,
+   "scale": 0.25,
+   "offset": 0,
+   "metric": 8248,
+   "enabled": false,
+   "period": 250,
+   "cap_byte": 54,
+   "cap_bit": 4,
+   "name": "Target RPM"
+  },
+  {
+   "addr": 504,
+   "bytes": 2,
+   "signed": false,
+   "scale": 0.001,
+   "offset": 0,
+   "metric": 8252,
+   "enabled": false,
+   "period": 500,
+   "cap_byte": 56,
+   "cap_bit": 8,
+   "name": "Fuel pump current"
+  },
+  {
+   "addr": 626,
+   "bytes": 1,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 8243,
+   "enabled": false,
+   "period": 1000,
+   "cap_byte": 57,
+   "cap_bit": 6,
+   "name": "Alternator mode"
+  },
+  {
+   "addr": 627,
+   "bytes": 1,
+   "signed": false,
+   "scale": 1,
+   "offset": -40,
+   "metric": 4356,
+   "enabled": false,
+   "period": 2000,
+   "cap_byte": 57,
+   "cap_bit": 7,
+   "name": "Battery temp"
+  },
+  {
+   "addr": 625,
+   "bytes": 1,
+   "signed": false,
+   "scale": 1,
+   "offset": -128,
+   "metric": 4353,
+   "enabled": false,
+   "period": 500,
+   "cap_byte": 57,
+   "cap_bit": 8,
+   "name": "Battery current"
+  }
+ ],
+ "pids": [
+  {
+   "pid": 12,
+   "enabled": true,
+   "period": 50,
+   "metrics": [
+    268
+   ],
+   "name": "Engine RPM"
+  },
+  {
+   "pid": 13,
+   "enabled": true,
+   "period": 100,
+   "metrics": [
+    269
+   ],
+   "name": "Vehicle speed"
+  },
+  {
+   "pid": 17,
+   "enabled": true,
+   "period": 100,
+   "metrics": [
+    273
+   ],
+   "name": "Throttle position"
+  },
+  {
+   "pid": 11,
+   "enabled": false,
+   "period": 100,
+   "metrics": [
+    267
+   ],
+   "name": "Intake MAP"
+  },
+  {
+   "pid": 4,
+   "enabled": false,
+   "period": 150,
+   "metrics": [
+    260
+   ],
+   "name": "Calculated load"
+  },
+  {
+   "pid": 16,
+   "enabled": true,
+   "period": 150,
+   "metrics": [
+    272
+   ],
+   "name": "MAF air flow",
+   "learn": false
+  },
+  {
+   "pid": 14,
+   "enabled": false,
+   "period": 150,
+   "metrics": [
+    270
+   ],
+   "name": "Timing advance"
+  },
+  {
+   "pid": 73,
+   "enabled": true,
+   "period": 150,
+   "metrics": [
+    329
+   ],
+   "name": "Accel pedal D"
+  },
+  {
+   "pid": 90,
+   "enabled": true,
+   "period": 150,
+   "metrics": [
+    346
+   ],
+   "name": "Relative pedal"
+  },
+  {
+   "pid": 6,
+   "enabled": false,
+   "period": 250,
+   "metrics": [
+    262
+   ],
+   "name": "STFT bank 1"
+  },
+  {
+   "pid": 7,
+   "enabled": false,
+   "period": 1000,
+   "metrics": [
+    263
+   ],
+   "name": "LTFT bank 1"
+  },
+  {
+   "pid": 8,
+   "enabled": false,
+   "period": 250,
+   "metrics": [
+    264
+   ],
+   "name": "STFT bank 2"
+  },
+  {
+   "pid": 9,
+   "enabled": false,
+   "period": 1000,
+   "metrics": [
+    265
+   ],
+   "name": "LTFT bank 2"
+  },
+  {
+   "pid": 68,
+   "enabled": false,
+   "period": 200,
+   "metrics": [
+    324
+   ],
+   "name": "Commanded lambda"
+  },
+  {
+   "pid": 20,
+   "enabled": false,
+   "period": 250,
+   "metrics": [
+    276,
+    788
+   ],
+   "name": "O2 B1S1"
+  },
+  {
+   "pid": 21,
+   "enabled": false,
+   "period": 500,
+   "metrics": [
+    277,
+    789
+   ],
+   "name": "O2 B1S2"
+  },
+  {
+   "pid": 24,
+   "enabled": false,
+   "period": 250,
+   "metrics": [
+    280,
+    792
+   ],
+   "name": "O2 B2S1"
+  },
+  {
+   "pid": 25,
+   "enabled": false,
+   "period": 500,
+   "metrics": [
+    281,
+    793
+   ],
+   "name": "O2 B2S2"
+  },
+  {
+   "pid": 36,
+   "enabled": false,
+   "period": 150,
+   "metrics": [
+    292,
+    804
+   ],
+   "name": "WB B1S1 lambda"
+  },
+  {
+   "pid": 40,
+   "enabled": false,
+   "period": 150,
+   "metrics": [
+    296,
+    808
+   ],
+   "name": "WB B2S1 lambda"
+  },
+  {
+   "pid": 52,
+   "enabled": false,
+   "period": 150,
+   "metrics": [
+    308,
+    820
+   ],
+   "name": "WB B1S1 lambda (I)"
+  },
+  {
+   "pid": 56,
+   "enabled": false,
+   "period": 150,
+   "metrics": [
+    312,
+    824
+   ],
+   "name": "WB B2S1 lambda (I)"
+  },
+  {
+   "pid": 67,
+   "enabled": false,
+   "period": 250,
+   "metrics": [
+    323
+   ],
+   "name": "Absolute load"
+  },
+  {
+   "pid": 69,
+   "enabled": false,
+   "period": 250,
+   "metrics": [
+    325
+   ],
+   "name": "Relative throttle"
+  },
+  {
+   "pid": 71,
+   "enabled": false,
+   "period": 250,
+   "metrics": [
+    327
+   ],
+   "name": "Throttle B"
+  },
+  {
+   "pid": 72,
+   "enabled": false,
+   "period": 500,
+   "metrics": [
+    328
+   ],
+   "name": "Throttle C"
+  },
+  {
+   "pid": 74,
+   "enabled": false,
+   "period": 250,
+   "metrics": [
+    330
+   ],
+   "name": "Accel pedal E"
+  },
+  {
+   "pid": 75,
+   "enabled": false,
+   "period": 500,
+   "metrics": [
+    331
+   ],
+   "name": "Accel pedal F"
+  },
+  {
+   "pid": 76,
+   "enabled": false,
+   "period": 250,
+   "metrics": [
+    332
+   ],
+   "name": "Commanded throttle"
+  },
+  {
+   "pid": 97,
+   "enabled": false,
+   "period": 200,
+   "metrics": [
+    353
+   ],
+   "name": "Demand torque"
+  },
+  {
+   "pid": 98,
+   "enabled": false,
+   "period": 200,
+   "metrics": [
+    354
+   ],
+   "name": "Actual torque"
+  },
+  {
+   "pid": 99,
+   "enabled": false,
+   "period": 10000,
+   "metrics": [
+    355
+   ],
+   "name": "Reference torque"
+  },
+  {
+   "pid": 93,
+   "enabled": false,
+   "period": 250,
+   "metrics": [
+    349
+   ],
+   "name": "Injection timing"
+  },
+  {
+   "pid": 94,
+   "enabled": false,
+   "period": 500,
+   "metrics": [
+    350
+   ],
+   "name": "Fuel rate"
+  },
+  {
+   "pid": 10,
+   "enabled": false,
+   "period": 1000,
+   "metrics": [
+    266
+   ],
+   "name": "Fuel pressure"
+  },
+  {
+   "pid": 34,
+   "enabled": false,
+   "period": 1000,
+   "metrics": [
+    290
+   ],
+   "name": "Fuel rail (vac)"
+  },
+  {
+   "pid": 35,
+   "enabled": false,
+   "period": 1000,
+   "metrics": [
+    291
+   ],
+   "name": "Fuel rail gauge"
+  },
+  {
+   "pid": 89,
+   "enabled": false,
+   "period": 1000,
+   "metrics": [
+    345
+   ],
+   "name": "Fuel rail abs"
+  },
+  {
+   "pid": 50,
+   "enabled": false,
+   "period": 1000,
+   "metrics": [
+    306
+   ],
+   "name": "Evap vapor press"
+  },
+  {
+   "pid": 83,
+   "enabled": false,
+   "period": 1000,
+   "metrics": [
+    339
+   ],
+   "name": "Evap abs press"
+  },
+  {
+   "pid": 46,
+   "enabled": true,
+   "period": 1000,
+   "metrics": [
+    302
+   ],
+   "name": "Evap purge"
+  },
+  {
+   "pid": 44,
+   "enabled": false,
+   "period": 1000,
+   "metrics": [
+    300
+   ],
+   "name": "EGR commanded"
+  },
+  {
+   "pid": 45,
+   "enabled": false,
+   "period": 1000,
+   "metrics": [
+    301
+   ],
+   "name": "EGR error"
+  },
+  {
+   "pid": 5,
+   "enabled": true,
+   "period": 1000,
+   "metrics": [
+    261
+   ],
+   "name": "Coolant"
+  },
+  {
+   "pid": 15,
+   "enabled": false,
+   "period": 1000,
+   "metrics": [
+    271
+   ],
+   "name": "Intake air temp"
+  },
+  {
+   "pid": 92,
+   "enabled": false,
+   "period": 1000,
+   "metrics": [
+    348
+   ],
+   "name": "Oil temp"
+  },
+  {
+   "pid": 70,
+   "enabled": true,
+   "period": 2000,
+   "metrics": [
+    326
+   ],
+   "name": "Ambient air"
+  },
+  {
+   "pid": 60,
+   "enabled": false,
+   "period": 1000,
+   "metrics": [
+    316
+   ],
+   "name": "Cat temp B1S1"
+  },
+  {
+   "pid": 61,
+   "enabled": false,
+   "period": 1000,
+   "metrics": [
+    317
+   ],
+   "name": "Cat temp B2S1"
+  },
+  {
+   "pid": 62,
+   "enabled": false,
+   "period": 2000,
+   "metrics": [
+    318
+   ],
+   "name": "Cat temp B1S2"
+  },
+  {
+   "pid": 63,
+   "enabled": false,
+   "period": 2000,
+   "metrics": [
+    319
+   ],
+   "name": "Cat temp B2S2"
+  },
+  {
+   "pid": 66,
+   "enabled": false,
+   "period": 500,
+   "metrics": [
+    322
+   ],
+   "name": "Module voltage"
+  },
+  {
+   "pid": 51,
+   "enabled": true,
+   "period": 2000,
+   "metrics": [
+    307
+   ],
+   "name": "Barometric"
+  },
+  {
+   "pid": 47,
+   "enabled": true,
+   "period": 2000,
+   "metrics": [
+    303
+   ],
+   "name": "Fuel level"
+  },
+  {
+   "pid": 82,
+   "enabled": false,
+   "period": 10000,
+   "metrics": [
+    338
+   ],
+   "name": "Ethanol"
+  },
+  {
+   "pid": 91,
+   "enabled": false,
+   "period": 5000,
+   "metrics": [
+    347
+   ],
+   "name": "Hybrid pack"
+  },
+  {
+   "pid": 1,
+   "enabled": true,
+   "period": 2000,
+   "metrics": [
+    257,
+    769
+   ],
+   "name": "MIL lamp"
+  },
+  {
+   "pid": 3,
+   "enabled": true,
+   "period": 1000,
+   "metrics": [
+    259
+   ],
+   "name": "Fuel system status"
+  },
+  {
+   "pid": 31,
+   "enabled": true,
+   "period": 5000,
+   "metrics": [
+    287
+   ],
+   "name": "Run time"
+  },
+  {
+   "pid": 33,
+   "enabled": true,
+   "period": 10000,
+   "metrics": [
+    289
+   ],
+   "name": "Distance, MIL on"
+  },
+  {
+   "pid": 77,
+   "enabled": true,
+   "period": 10000,
+   "metrics": [
+    333
+   ],
+   "name": "Time, MIL on"
+  },
+  {
+   "pid": 48,
+   "enabled": true,
+   "period": 10000,
+   "metrics": [
+    304
+   ],
+   "name": "Warm-ups since clear"
+  },
+  {
+   "pid": 49,
+   "enabled": true,
+   "period": 10000,
+   "metrics": [
+    305
+   ],
+   "name": "Distance since clear"
+  },
+  {
+   "pid": 78,
+   "enabled": true,
+   "period": 10000,
+   "metrics": [
+    334
+   ],
+   "name": "Time since clear"
+  },
+  {
+   "pid": 81,
+   "enabled": true,
+   "period": 30000,
+   "metrics": [
+    337
+   ],
+   "name": "Fuel type"
+  },
+  {
+   "pid": 166,
+   "enabled": false,
+   "period": 10000,
+   "metrics": [
+    422
+   ],
+   "name": "Odometer"
+  }
+ ],
+ "signals": [
+  {
+   "can_id": 561,
+   "ext": false,
+   "start": 0,
+   "len": 16,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 268,
+   "mode": 3,
+   "ref": 268,
+   "learned": true,
+   "vtol": 100,
+   "vsp": 500,
+   "name": "RPM"
+  },
+  {
+   "can_id": 1201,
+   "ext": false,
+   "start": 1,
+   "len": 1,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 4613,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Handbrake"
+  },
+  {
+   "can_id": 849,
+   "ext": false,
+   "start": 43,
+   "len": 1,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 8456,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Light switch"
+  },
+  {
+   "can_id": 562,
+   "ext": false,
+   "start": 40,
+   "len": 8,
+   "be": false,
+   "signed": false,
+   "scale": 0.265641,
+   "offset": 10.26016,
+   "metric": 273,
+   "mode": 3,
+   "ref": 273,
+   "learned": true,
+   "vtol": 3,
+   "vsp": 15,
+   "name": "Throttle"
+  },
+  {
+   "can_id": 562,
+   "ext": false,
+   "start": 40,
+   "len": 8,
+   "be": false,
+   "signed": false,
+   "scale": 0.26462,
+   "offset": 10.63889,
+   "metric": 327,
+   "mode": 3,
+   "ref": 327,
+   "learned": true,
+   "vtol": 3,
+   "vsp": 15,
+   "name": "Abs throttle B"
+  },
+  {
+   "can_id": 562,
+   "ext": false,
+   "start": 40,
+   "len": 8,
+   "be": false,
+   "signed": false,
+   "scale": 0.267329,
+   "offset": -0.107333,
+   "metric": 325,
+   "mode": 3,
+   "ref": 325,
+   "learned": true,
+   "vtol": 3,
+   "vsp": 15,
+   "name": "Rel throttle"
+  },
+  {
+   "can_id": 562,
+   "ext": false,
+   "start": 40,
+   "len": 8,
+   "be": false,
+   "signed": false,
+   "scale": 0.391405,
+   "offset": 0.006535,
+   "metric": 332,
+   "mode": 3,
+   "ref": 332,
+   "learned": true,
+   "vtol": 3,
+   "vsp": 15,
+   "name": "Cmd throttle"
+  },
+  {
+   "can_id": 1105,
+   "ext": false,
+   "start": 24,
+   "len": 8,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": -40,
+   "metric": 261,
+   "mode": 3,
+   "ref": 261,
+   "learned": true,
+   "vtol": 1.02,
+   "vsp": 5,
+   "name": "Coolant"
+  },
+  {
+   "can_id": 1074,
+   "ext": false,
+   "start": 1,
+   "len": 1,
+   "be": false,
+   "signed": false,
+   "scale": -1,
+   "offset": 1,
+   "metric": 4614,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Seatbelt"
+  },
+  {
+   "can_id": 819,
+   "ext": false,
+   "start": 0,
+   "len": 16,
+   "be": false,
+   "signed": false,
+   "scale": 0.05625,
+   "offset": 0,
+   "metric": 269,
+   "mode": 3,
+   "ref": 269,
+   "learned": true,
+   "vtol": 4,
+   "vsp": 20,
+   "name": "Speed"
+  },
+  {
+   "can_id": 849,
+   "ext": false,
+   "start": 42,
+   "len": 1,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 4611,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "High beam"
+  },
+  {
+   "can_id": 849,
+   "ext": false,
+   "start": 47,
+   "len": 1,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 8465,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Wiper switch"
+  },
+  {
+   "can_id": 1074,
+   "ext": false,
+   "start": 2,
+   "len": 1,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 4624,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Door FL"
+  },
+  {
+   "can_id": 1074,
+   "ext": false,
+   "start": 3,
+   "len": 1,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 4625,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Door FR"
+  },
+  {
+   "can_id": 1074,
+   "ext": false,
+   "start": 5,
+   "len": 1,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 4626,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Door RL"
+  },
+  {
+   "can_id": 1074,
+   "ext": false,
+   "start": 4,
+   "len": 1,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 4627,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Door RR"
+  },
+  {
+   "can_id": 1074,
+   "ext": false,
+   "start": 6,
+   "len": 1,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 4628,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Trunk"
+  },
+  {
+   "can_id": 1074,
+   "ext": false,
+   "start": 13,
+   "len": 1,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 4631,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Passenger belt"
+  },
+  {
+   "can_id": 2,
+   "ext": false,
+   "start": 7,
+   "len": 16,
+   "be": true,
+   "signed": true,
+   "scale": 0.1,
+   "offset": 0,
+   "metric": 12327,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Steering SAS"
+  },
+  {
+   "can_id": 595,
+   "ext": false,
+   "start": 16,
+   "len": 4,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 4111,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Gear lever",
+   "bits": [
+    16,
+    18,
+    28,
+    29
+   ],
+   "map": [
+    [
+     1,
+     68
+    ],
+    [
+     2,
+     77
+    ],
+    [
+     3,
+     68
+    ],
+    [
+     5,
+     78
+    ],
+    [
+     9,
+     82
+    ],
+    [
+     13,
+     80
+    ]
+   ]
+  },
+  {
+   "can_id": 819,
+   "ext": false,
+   "start": 16,
+   "len": 8,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 4103,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Brake"
+  },
+  {
+   "can_id": 565,
+   "ext": false,
+   "start": 51,
+   "len": 1,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 8449,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Brake switch"
+  },
+  {
+   "can_id": 819,
+   "ext": false,
+   "start": 53,
+   "len": 1,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 8467,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Stop lamp"
+  },
+  {
+   "can_id": 561,
+   "ext": false,
+   "start": 16,
+   "len": 8,
+   "be": false,
+   "signed": false,
+   "scale": 0.1702,
+   "offset": 0.4,
+   "metric": 346,
+   "mode": 3,
+   "ref": 346,
+   "learned": true,
+   "vtol": 3,
+   "vsp": 15,
+   "name": "Relative pedal"
+  },
+  {
+   "can_id": 657,
+   "ext": false,
+   "start": 0,
+   "len": 1,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 8452,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "A/C switch"
+  },
+  {
+   "can_id": 1105,
+   "ext": false,
+   "start": 0,
+   "len": 16,
+   "be": false,
+   "signed": false,
+   "scale": 0.00308,
+   "offset": 0,
+   "metric": 350,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Fuel rate"
+  },
+  {
+   "can_id": 595,
+   "ext": false,
+   "start": 40,
+   "len": 8,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": -40,
+   "metric": 4113,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "ATF temp"
+  },
+  {
+   "can_id": 820,
+   "ext": false,
+   "start": 0,
+   "len": 16,
+   "be": false,
+   "signed": false,
+   "scale": 0.05625,
+   "offset": 0,
+   "metric": 4104,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Wheel FL"
+  },
+  {
+   "can_id": 820,
+   "ext": false,
+   "start": 16,
+   "len": 16,
+   "be": false,
+   "signed": false,
+   "scale": 0.05625,
+   "offset": 0,
+   "metric": 4105,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Wheel FR"
+  },
+  {
+   "can_id": 820,
+   "ext": false,
+   "start": 32,
+   "len": 16,
+   "be": false,
+   "signed": false,
+   "scale": 0.05625,
+   "offset": 0,
+   "metric": 4106,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Wheel RL"
+  },
+  {
+   "can_id": 820,
+   "ext": false,
+   "start": 48,
+   "len": 16,
+   "be": false,
+   "signed": false,
+   "scale": 0.05625,
+   "offset": 0,
+   "metric": 4107,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Wheel RR"
+  },
+  {
+   "can_id": 817,
+   "ext": false,
+   "start": 48,
+   "len": 8,
+   "be": false,
+   "signed": true,
+   "scale": 0.02,
+   "offset": 0,
+   "metric": 4108,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Lateral G"
+  },
+  {
+   "can_id": 819,
+   "ext": false,
+   "start": 24,
+   "len": 8,
+   "be": false,
+   "signed": true,
+   "scale": -0.0117,
+   "offset": 0,
+   "metric": 4109,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Longitudinal G"
+  },
+  {
+   "can_id": 817,
+   "ext": false,
+   "start": 16,
+   "len": 16,
+   "be": false,
+   "signed": true,
+   "scale": 0.2697,
+   "offset": 0,
+   "metric": 4110,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Yaw rate"
+  },
+  {
+   "can_id": 595,
+   "ext": false,
+   "start": 28,
+   "len": 2,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 4616,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Reverse",
+   "bits": [
+    28,
+    29
+   ],
+   "map": [
+    [
+     2,
+     1
+    ],
+    [
+     3,
+     0
+    ],
+    [
+     1,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ]
+  },
+  {
+   "can_id": 594,
+   "ext": false,
+   "start": 12,
+   "len": 4,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 4101,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Gear",
+   "bits": [
+    12,
+    13,
+    14,
+    15
+   ],
+   "map": [
+    [
+     8,
+     0
+    ],
+    [
+     7,
+     -1
+    ],
+    [
+     0,
+     0
+    ],
+    [
+     1,
+     1
+    ],
+    [
+     2,
+     2
+    ],
+    [
+     3,
+     3
+    ],
+    [
+     4,
+     4
+    ],
+    [
+     6,
+     1
+    ]
+   ]
+  },
+  {
+   "can_id": 595,
+   "ext": false,
+   "start": 0,
+   "len": 16,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 4114,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Turbine RPM"
+  },
+  {
+   "can_id": 595,
+   "ext": false,
+   "start": 38,
+   "len": 1,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 4632,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "TC lock-up"
+  },
+  {
+   "can_id": 1073,
+   "ext": false,
+   "start": 43,
+   "len": 1,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 4617,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Lever in P"
+  },
+  {
+   "can_id": 595,
+   "ext": false,
+   "start": 28,
+   "len": 1,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 8451,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Neutral switch"
+  },
+  {
+   "can_id": 849,
+   "ext": false,
+   "start": 55,
+   "len": 1,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 8463,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Rear defogger"
+  },
+  {
+   "can_id": 561,
+   "ext": false,
+   "start": 56,
+   "len": 1,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 8459,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "A/C compressor"
+  },
+  {
+   "can_id": 565,
+   "ext": false,
+   "start": 50,
+   "len": 1,
+   "be": false,
+   "signed": false,
+   "scale": -1,
+   "offset": 1,
+   "metric": 8453,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Idle switch"
+  },
+  {
+   "can_id": 1105,
+   "ext": false,
+   "start": 49,
+   "len": 1,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 8469,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Power steering"
+  },
+  {
+   "can_id": 565,
+   "ext": false,
+   "start": 56,
+   "len": 1,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 8464,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Blower"
+  },
+  {
+   "can_id": 1797,
+   "ext": false,
+   "start": 8,
+   "len": 8,
+   "be": false,
+   "signed": false,
+   "scale": 0.545206,
+   "offset": -8.132792,
+   "metric": 4125,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Fuel main"
+  },
+  {
+   "can_id": 1798,
+   "ext": false,
+   "start": 0,
+   "len": 8,
+   "be": false,
+   "signed": false,
+   "scale": 0.545206,
+   "offset": -8.132792,
+   "metric": 303,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Fuel level",
+   "na": [
+    0
+   ]
+  },
+  {
+   "can_id": 849,
+   "ext": false,
+   "start": 45,
+   "len": 1,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 12310,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Low beam"
+  },
+  {
+   "can_id": 657,
+   "ext": false,
+   "start": 1,
+   "len": 3,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 12311,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Blower speed"
+  },
+  {
+   "can_id": 561,
+   "ext": false,
+   "start": 59,
+   "len": 1,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 12312,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Starter crank"
+  },
+  {
+   "can_id": 562,
+   "ext": false,
+   "start": 52,
+   "len": 1,
+   "be": false,
+   "signed": false,
+   "scale": -1,
+   "offset": 1,
+   "metric": 12307,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Engine running"
+  },
+  {
+   "can_id": 1169,
+   "ext": false,
+   "start": 40,
+   "len": 24,
+   "be": false,
+   "signed": false,
+   "scale": 0.1,
+   "offset": 0,
+   "metric": 422,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Odometer"
+  },
+  {
+   "can_id": 1797,
+   "ext": false,
+   "start": 16,
+   "len": 8,
+   "be": false,
+   "signed": false,
+   "scale": 0.545206,
+   "offset": -8.132792,
+   "metric": 4126,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Fuel sub sender"
+  },
+  {
+   "can_id": 1797,
+   "ext": false,
+   "start": 24,
+   "len": 24,
+   "be": false,
+   "signed": false,
+   "scale": 0.0006129,
+   "offset": 0,
+   "metric": 4128,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Fuel flow"
+  },
+  {
+   "can_id": 817,
+   "ext": false,
+   "start": 63,
+   "len": 1,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 12314,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "VDC active"
+  },
+  {
+   "can_id": 565,
+   "ext": false,
+   "start": 16,
+   "len": 8,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 12315,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "0x235 byte 2"
+  },
+  {
+   "can_id": 595,
+   "ext": false,
+   "start": 48,
+   "len": 8,
+   "be": false,
+   "signed": false,
+   "scale": 2.7027,
+   "offset": -170.27,
+   "metric": 4123,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Reverse engage",
+   "na": [
+    0,
+    255
+   ]
+  },
+  {
+   "can_id": 1797,
+   "ext": false,
+   "start": 48,
+   "len": 16,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 12317,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Meter tach RPM"
+  },
+  {
+   "can_id": 1169,
+   "ext": false,
+   "start": 8,
+   "len": 8,
+   "be": false,
+   "signed": false,
+   "scale": 0.5,
+   "offset": -40,
+   "metric": 12318,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Outside raw",
+   "na": [
+    254,
+    255
+   ]
+  },
+  {
+   "can_id": 594,
+   "ext": false,
+   "start": 55,
+   "len": 1,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 12319,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "TCU P/N flag"
+  },
+  {
+   "can_id": 849,
+   "ext": false,
+   "start": 40,
+   "len": 1,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 12320,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "BIU brake sw"
+  },
+  {
+   "can_id": 1073,
+   "ext": false,
+   "start": 40,
+   "len": 1,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 12321,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Any door"
+  },
+  {
+   "can_id": 1074,
+   "ext": false,
+   "start": 11,
+   "len": 1,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 12322,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Driver belt"
+  },
+  {
+   "can_id": 562,
+   "ext": false,
+   "start": 16,
+   "len": 12,
+   "be": false,
+   "signed": false,
+   "scale": 0.1,
+   "offset": -160,
+   "metric": 4117,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Torque ind."
+  },
+  {
+   "can_id": 1169,
+   "ext": false,
+   "start": 0,
+   "len": 8,
+   "be": false,
+   "signed": false,
+   "scale": 0.5,
+   "offset": -40,
+   "metric": 326,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Outside temp",
+   "na": [
+    254,
+    255
+   ]
+  },
+  {
+   "can_id": 561,
+   "ext": false,
+   "start": 40,
+   "len": 12,
+   "be": false,
+   "signed": false,
+   "scale": 0.1,
+   "offset": -160,
+   "metric": 4115,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Torque actual"
+  },
+  {
+   "can_id": 562,
+   "ext": false,
+   "start": 0,
+   "len": 12,
+   "be": false,
+   "signed": false,
+   "scale": 0.1,
+   "offset": -160,
+   "metric": 4116,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Torque request"
+  },
+  {
+   "can_id": 562,
+   "ext": false,
+   "start": 60,
+   "len": 1,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 4633,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Fuel cut"
+  },
+  {
+   "can_id": 562,
+   "ext": false,
+   "start": 61,
+   "len": 1,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 12323,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Fuel cut exit"
+  },
+  {
+   "can_id": 595,
+   "ext": false,
+   "start": 24,
+   "len": 4,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 4118,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Manual gear",
+   "map": [
+    [
+     1,
+     1
+    ],
+    [
+     2,
+     2
+    ],
+    [
+     3,
+     3
+    ],
+    [
+     4,
+     4
+    ],
+    [
+     5,
+     5
+    ],
+    [
+     9,
+     6
+    ]
+   ]
+  },
+  {
+   "can_id": 595,
+   "ext": false,
+   "start": 35,
+   "len": 1,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 4634,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Upshift OK"
+  },
+  {
+   "can_id": 595,
+   "ext": false,
+   "start": 34,
+   "len": 1,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 4635,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Downshift OK"
+  },
+  {
+   "can_id": 595,
+   "ext": false,
+   "start": 16,
+   "len": 8,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 4121,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "CVT mode",
+   "map": [
+    [
+     49,
+     0
+    ],
+    [
+     52,
+     1
+    ],
+    [
+     61,
+     2
+    ],
+    [
+     1,
+     3
+    ],
+    [
+     17,
+     4
+    ]
+   ]
+  },
+  {
+   "can_id": 595,
+   "ext": false,
+   "start": 19,
+   "len": 1,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 4636,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Neutral idle"
+  },
+  {
+   "can_id": 595,
+   "ext": false,
+   "start": 36,
+   "len": 3,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 4122,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Converter",
+   "bits": [
+    36,
+    37,
+    38
+   ],
+   "map": [
+    [
+     1,
+     0
+    ],
+    [
+     2,
+     1
+    ],
+    [
+     4,
+     2
+    ]
+   ]
+  },
+  {
+   "can_id": 594,
+   "ext": false,
+   "start": 52,
+   "len": 4,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 4119,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Target gear",
+   "map": [
+    [
+     8,
+     0
+    ],
+    [
+     7,
+     -1
+    ],
+    [
+     0,
+     0
+    ],
+    [
+     1,
+     1
+    ],
+    [
+     2,
+     2
+    ],
+    [
+     3,
+     3
+    ],
+    [
+     4,
+     4
+    ],
+    [
+     6,
+     1
+    ]
+   ]
+  },
+  {
+   "can_id": 594,
+   "ext": false,
+   "start": 0,
+   "len": 8,
+   "be": false,
+   "signed": false,
+   "scale": 0.0273,
+   "offset": -0.01,
+   "metric": 4120,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "CVT ratio"
+  },
+  {
+   "can_id": 1105,
+   "ext": false,
+   "start": 51,
+   "len": 1,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 4637,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Engine cold"
+  },
+  {
+   "can_id": 1201,
+   "ext": false,
+   "start": 0,
+   "len": 8,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 4124,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "EPB state"
+  },
+  {
+   "can_id": 1201,
+   "ext": false,
+   "start": 11,
+   "len": 1,
+   "be": false,
+   "signed": false,
+   "scale": 1,
+   "offset": 0,
+   "metric": 4638,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "EPB lamp"
+  },
+  {
+   "can_id": 817,
+   "ext": false,
+   "start": 0,
+   "len": 16,
+   "be": false,
+   "signed": true,
+   "scale": -0.1,
+   "offset": 0,
+   "metric": 4102,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Steering"
+  },
+  {
+   "can_id": 1798,
+   "ext": false,
+   "start": 56,
+   "len": 8,
+   "be": false,
+   "signed": false,
+   "scale": 0.177,
+   "offset": 0,
+   "metric": 4132,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Econ this km",
+   "na": [
+    254,
+    255
+   ]
+  },
+  {
+   "can_id": 1798,
+   "ext": false,
+   "start": 48,
+   "len": 8,
+   "be": false,
+   "signed": false,
+   "scale": 0.177,
+   "offset": 0,
+   "metric": 4133,
+   "mode": 1,
+   "ref": 0,
+   "learned": false,
+   "name": "Econ last km",
+   "na": [
+    254,
+    255
+   ]
+  }
+ ]
+}

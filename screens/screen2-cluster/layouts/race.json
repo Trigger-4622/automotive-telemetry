@@ -1,5 +1,5 @@
 {
- "_doc": "RACE rectangle (480x272) for the 2010 Legacy BM 2.0 CVT - on the centre console, out of the driver's sight beside the two round screens, which carry every alert: the rest of the information, to swipe through when stopped or for a passenger. The track dash (speed, RPM, gear; coolant, CVT fluid, IAT, battery; knock, torque, throttle, brake), car info (consumption this km and last, flow, fuel, odometer, oil change due, outside, trouble codes), vitals as bars, engine (knock, timing, learned timing, A/F learning and correction, lambda, load, MAP), AVCS and fuel (both intake cams and their valves, injector pulse, purge, rear O2, MAF), powertrain (torque made and asked, power, throttle, pedal, turbine speed, converter slip, ratio), chassis (the four wheels, G both ways, steering, yaw), the cylinders' roughness, driver inputs over 30 s, the CVT, attitude, G-meter, timers, diagnostics. Its one rule: car info while the car stands in P (it is safe to look then), the track dash back on driving off. Never a card; the lamps light on its strip.",
+ "_doc": "RACE rectangle (480x272) for the 2010 Legacy BM 2.0 CVT - on the centre console, out of the driver's sight beside the two round screens, which carry every alert: the rest of the information, to swipe through when stopped or for a passenger. The track dash (speed, RPM, gear; coolant, CVT fluid, IAT, battery; knock, torque, throttle, brake), car info (consumption this km and last, flow, fuel, odometer, oil change due, outside, trouble codes), vitals as bars, engine (knock, timing, learned timing, A/F learning and correction, lambda, load, MAP), AVCS and fuel (both intake cams and their valves, injector pulse, purge, rear O2, MAF), powertrain (torque made and asked, power, throttle, pedal, turbine speed, converter slip, ratio), chassis (the four wheels, G both ways, steering, yaw), the drive's misfires by cylinder, driver inputs over 30 s, the CVT, attitude, G-meter, timers, diagnostics. Its one rule: car info while the car stands in P (it is safe to look then), the track dash back on driving off. Never a card; the lamps light on its strip.",
  "version": 7,
  "global": {
   "smoothing_alpha": 0.5,
@@ -755,79 +755,83 @@
   {
    "id": "rough",
    "type": "bars",
-   "label": "MISFIRE",
+   "label": "MISFIRES THIS DRIVE, BY CYLINDER",
    "rows": [
     {
      "metric_id": "0x202D",
-     "label": "CYL 1",
+     "label": "MISFIRE 1",
      "units": "",
      "decimals": 0,
      "min": 0,
      "max": 30,
      "thresholds": {
       "warning": {
-       "value": 5,
-       "hysteresis": 1
+       "value": 1,
+       "hysteresis": 0.5
       },
       "critical": {
-       "value": 10,
-       "hysteresis": 1
+       "value": 20,
+       "hysteresis": 0.5
       }
-     }
+     },
+     "count": true
     },
     {
      "metric_id": "0x202E",
-     "label": "CYL 2",
+     "label": "MISFIRE 2",
      "units": "",
      "decimals": 0,
      "min": 0,
      "max": 30,
      "thresholds": {
       "warning": {
-       "value": 5,
-       "hysteresis": 1
+       "value": 1,
+       "hysteresis": 0.5
       },
       "critical": {
-       "value": 10,
-       "hysteresis": 1
+       "value": 20,
+       "hysteresis": 0.5
       }
-     }
+     },
+     "count": true
     },
     {
      "metric_id": "0x202F",
-     "label": "CYL 3",
+     "label": "MISFIRE 3",
      "units": "",
      "decimals": 0,
      "min": 0,
      "max": 30,
      "thresholds": {
       "warning": {
-       "value": 5,
-       "hysteresis": 1
+       "value": 1,
+       "hysteresis": 0.5
       },
       "critical": {
-       "value": 10,
-       "hysteresis": 1
+       "value": 20,
+       "hysteresis": 0.5
       }
-     }
+     },
+     "count": true
     },
     {
      "metric_id": "0x2030",
-     "label": "CYL 4",
+     "label": "MISFIRE 4",
      "units": "",
      "decimals": 0,
      "min": 0,
      "max": 30,
      "thresholds": {
       "warning": {
-       "value": 5,
-       "hysteresis": 1
+       "value": 1,
+       "hysteresis": 0.5
       },
       "critical": {
-       "value": 10,
-       "hysteresis": 1
+       "value": 20,
+       "hysteresis": 0.5
       }
-     }
+     },
+     "count": true
     }
    ]
   },
@@ -910,9 +914,10 @@
    },
    "knock": {
     "metric_id": "0x2002",
-    "threshold": -3.0,
+    "threshold": -4.0,
     "hysteresis": 0.5,
-    "debounce_ms": 500,
+    "engine": true,
+    "debounce_ms": 3200,
     "hold_ms": 5000
    },
    "custom_1": {

@@ -75,7 +75,7 @@ enum : uint8_t { LOST_BUFFER = 1, LOST_CONTROLLER = 2 };
 enum : uint8_t { H_NONE = 0, H_WINDOW, H_HELD, H_SAVING };
 
 /** An ID's last frame as recorded: what its next one is coded against. */
-struct Ref { uint32_t id; uint8_t ext, tx, dlc; uint8_t d[8]; };   ///< tx: an index of the master's own frames
+struct Ref { uint32_t id; uint8_t ext, tx, dlc; Payload d; };   ///< tx: an index of the master's own frames
 
 static const esp_partition_t *s_part = nullptr;
 static volatile RawRecState s_state = RR_NONE;
@@ -92,6 +92,7 @@ static uint8_t  s_nIds = 0;
  * at partition data offset (position + s_fdelta).
  */
 static uint64_t s_pos  = 0;
+static uint32_t s_ringAt = 0;  /**< s_pos in the ring: s_pos % RING, kept beside it. */
 static uint64_t s_mpos = 0;
 static uint64_t s_fpos = 0;
 static uint64_t s_fend = 0;    /**< 0: no recording to write; UINT64_MAX while one runs. */
@@ -105,7 +106,7 @@ static uint32_t s_lostBuf = 0, s_lostCtrl = 0;   /**< Lost, not yet in the recor
  *  a flash write, reset mode, a reinstall), and when the first was. Their own
  *  lock: masterBusBlind() is called from anywhere, and takes nothing else. */
 static portMUX_TYPE s_deafMux = portMUX_INITIALIZER_UNLOCKED;
-static uint32_t s_deafN = 0;
+static volatile uint32_t s_deafN = 0;
 static uint64_t s_deafUs = 0;
 static volatile bool    s_armReq = false;
 static bool             s_armHistory = false;
@@ -156,6 +157,14 @@ static size_t uleb(uint8_t *p, uint64_t v) {
     return n;
 }
 static uint64_t nowUs() { return (uint64_t)esp_timer_get_time(); }
+/** Tens of microseconds from @p a to @p b, 0 if it is earlier. In 32 bits where
+ *  they fit (71 minutes): the chip divides 64 bits in software, and every frame
+ *  recorded asked for two such divisions, and the ring for two more. */
+static inline uint64_t tensSince(uint64_t a, uint64_t b) {
+    if (b <= a) return 0;
+    const uint64_t d = b - a;
+    return d <= 0xFFFFFFFFu ? (uint32_t)d / 10u : d / 10u;
+}
 
 /** The encoder places records: a recording runs, or a black box rolls. */
 static inline bool encoding() {
@@ -175,22 +184,32 @@ static inline void resetIdsLocked() {
     memset(s_idHash, 0, sizeof(s_idHash));
 }
 
+/** The stream goes on (or starts again) at @p pos, with nothing in the ring. */
+static void streamFrom(uint64_t pos) {
+    s_pos = s_mpos = s_fpos = pos;
+    s_ringAt = (uint32_t)(pos % RING);
+}
 static uint32_t ringFree() { return RING - (uint32_t)(s_pos - s_mpos); }
+static inline void ringStep(uint32_t n) {
+    s_pos += n;
+    s_ringAt += n;
+    if (s_ringAt >= RING) s_ringAt -= RING;
+}
 static void ringPut(const uint8_t *p, size_t n) {
     if (!n) return;
-    const uint32_t at = (uint32_t)(s_pos % RING);
+    const uint32_t at = s_ringAt;
     const size_t k1 = n < RING - at ? n : RING - at;
     memcpy(s_ring + at, p, k1);
     if (k1 < n) memcpy(s_ring, p + k1, n - k1);
-    s_pos += n;
+    ringStep((uint32_t)n);
 }
 static void ringPad(uint32_t n) {
     if (!n) return;
-    const uint32_t at = (uint32_t)(s_pos % RING);
+    const uint32_t at = s_ringAt;
     const uint32_t k1 = n < RING - at ? n : RING - at;
     memset(s_ring + at, T_PAD, k1);
     if (k1 < n) memset(s_ring, T_PAD, n - k1);
-    s_pos += n;
+    ringStep(n);
 }
 static void ringTakePage(uint64_t from, uint8_t dst[PAGE]) {
     const uint32_t at = (uint32_t)(from % RING);
@@ -244,20 +263,16 @@ static void syncLocked(uint64_t tUs) {
 static bool placeLocked(uint8_t tag, uint64_t tUs, const uint8_t *body, size_t blen, bool timed) {
     if (!encoding()) return false;
     uint8_t head[12];
-    size_t hn = 1;
     head[0] = tag;
     uint64_t base = s_lastUs;
-    auto build = [&]() {
-        hn = 1;
-        if (timed) hn += uleb(head + 1, tUs > base ? (tUs - base) / 10 : 0);
-    };
-    build();
+    uint64_t dt = timed ? tensSince(base, tUs) : 0;
+    size_t hn = timed ? 1 + uleb(head + 1, dt) : 1;
     uint32_t pad = 0;
     const uint32_t in = (uint32_t)(s_pos % PAGE);
     if (in && in + hn + blen > PAGE) pad = PAGE - in;
     const uint64_t at = s_pos + pad;
     const bool sync = at % SECTOR == 0 && tag != T_SYNC && tag != T_SESSION;
-    if (sync) { base = tUs; build(); }
+    if (sync && timed) { base = tUs; dt = 0; hn = 1 + uleb(head + 1, 0); }   // the sync says when
     const uint32_t need = pad + (sync ? SYNC_LEN : 0) + (uint32_t)(hn + blen);
     if (overCapLocked(need)) { fullLocked(); return false; }
     if (need > ringFree()) return false;
@@ -265,7 +280,7 @@ static bool placeLocked(uint8_t tag, uint64_t tUs, const uint8_t *body, size_t b
     if (sync) syncLocked(tUs);
     ringPut(head, hn);
     ringPut(body, blen);
-    if (timed) s_lastUs = base + (tUs > base ? (tUs - base) / 10 * 10 : 0);
+    if (timed) s_lastUs = base + dt * 10;
     return true;
 }
 
@@ -305,6 +320,7 @@ static bool lostLocked(uint64_t tUs) {
 
 /** The deaf moments since the last record, as one record at the first one. */
 static void deafLocked() {
+    if (!s_deafN) return;                       // none, for nearly every frame: no lock to see it
     uint32_t n;
     uint64_t at;
     portENTER_CRITICAL(&s_deafMux);
@@ -342,7 +358,7 @@ static void insertIdHashLocked(uint8_t idx) {
 }
 
 /** One frame, the bus's or ours. */
-static void frameLocked(const twai_message_t &m, uint64_t tUs, bool ours) {
+static void frameLocked(const twai_message_t &m, const Payload &data, uint64_t tUs, bool ours) {
     if (!encoding()) return;
     bool room = lostLocked(tUs);
     if (room) {
@@ -356,24 +372,30 @@ static void frameLocked(const twai_message_t &m, uint64_t tUs, bool ours) {
     // The DLC as it was on the wire: 9-15 is legal there and carries 8 bytes.
     const uint8_t dlc = m.data_length_code > 15 ? 15 : m.data_length_code;
     const uint8_t nb  = dlc > 8 ? 8 : dlc;
-    const bool data = !m.rtr;
-    int idx = data ? findLocked(m.identifier, m.extd, ours) : -1;
+    const bool remote = m.rtr;
+    int idx = remote ? -1 : findLocked(m.identifier, m.extd, ours);
     uint8_t b[20];
     bool ok;
     if (idx >= 0 && s_ids[idx].dlc == dlc) {
         // As the bytes that changed since its last frame.
+        Ref &r = s_ids[idx];
         uint8_t mask = 0;
         size_t n = 1;
-        for (uint8_t i = 0; i < nb; i++)
-            if (m.data[i] != s_ids[idx].d[i]) { mask |= (uint8_t)(1u << i); b[n++] = m.data[i]; }
+        uint32_t diff = data.lo ^ r.d.lo, word = data.lo;
+        for (uint8_t bit = 1; diff; bit <<= 1, diff >>= 8, word >>= 8)
+            if (diff & 0xFF) { mask |= bit; b[n++] = (uint8_t)word; }
+        diff = data.hi ^ r.d.hi;
+        word = data.hi;
+        for (uint8_t bit = 16; diff; bit <<= 1, diff >>= 8, word >>= 8)
+            if (diff & 0xFF) { mask |= bit; b[n++] = (uint8_t)word; }
         b[0] = mask;
         ok = placeLocked((uint8_t)idx, tUs, b, n, true);
-        if (ok) memcpy(s_ids[idx].d, m.data, nb);
+        if (ok) r.d = data;
     } else {
         // In full: a new ID or length (it becomes the reference), a remote
         // frame, or an ID past the table. The master's own frames get indices
         // of their own: their delta records are its frames too.
-        const bool define = data && (idx >= 0 || s_nIds < MAX_IDX);
+        const bool define = !remote && (idx >= 0 || s_nIds < MAX_IDX);
         if (define && idx < 0) idx = s_nIds;
         size_t n = 0;
         b[n++] = (uint8_t)((m.extd ? 1 : 0) | (m.rtr ? 2 : 0) | (ours ? 4 : 0) | (define ? 8 : 0));
@@ -381,13 +403,13 @@ static void frameLocked(const twai_message_t &m, uint64_t tUs, bool ours) {
         if (m.extd) { put32(b + n, m.identifier); n += 4; }
         else        { put16(b + n, (uint16_t)m.identifier); n += 2; }
         b[n++] = dlc;
-        if (data) { memcpy(b + n, m.data, nb); n += nb; }
+        if (!remote) { memcpy(b + n, m.data, nb); n += nb; }
         ok = placeLocked(T_FULL, tUs, b, n, true);
         if (ok && define) {
             const bool isNew = (idx == s_nIds);
             Ref &r = s_ids[idx];
             r.id = m.identifier; r.ext = m.extd; r.tx = ours; r.dlc = dlc;
-            memcpy(r.d, m.data, 8);
+            r.d = data;
             if (isNew) {
                 s_nIds++;
                 insertIdHashLocked((uint8_t)idx);
@@ -503,9 +525,10 @@ static void bbRollAgain() {
     portEXIT_CRITICAL(&s_mux);
 }
 
-/** The header of a recording: @p size is the space its records had. */
-static void headerBytes(uint8_t *h, uint32_t size) {
-    memset(h, 0xFF, STOP_OFF + 1);
+/** The header of a recording, its stop byte still open: @p size is the space
+ *  its records had. */
+static void headerBytes(uint8_t (&h)[STOP_OFF + 1], uint32_t size) {
+    memset(h, 0xFF, sizeof h);
     memcpy(h, MAGIC, 8);
     put16(h + 8, VERSION);
     put16(h + 10, PAGE);
@@ -581,13 +604,16 @@ static void saveStep(bool all) {
         uint8_t h[STOP_OFF + 1];
         headerBytes(h, bytes);               // the space it had: the file, as a partition
         h[STOP_OFF] = 0x00;                  // complete
-        masterBusStall();
-        bool ok = s_saveFile.write(h, sizeof h) == sizeof h;
-        uint8_t ff[64];
-        memset(ff, 0xFF, sizeof ff);
-        for (uint32_t at = sizeof h; ok && at < DATA_OFF; at += sizeof ff) {
-            const size_t k = DATA_OFF - at < sizeof ff ? DATA_OFF - at : sizeof ff;
-            ok = s_saveFile.write(ff, k) == k;
+        bool ok;
+        {
+            const FlashWrite writing;
+            ok = s_saveFile.write(h, sizeof h) == sizeof h;
+            uint8_t ff[64];
+            memset(ff, 0xFF, sizeof ff);
+            for (uint32_t at = sizeof h; ok && at < DATA_OFF; at += sizeof ff) {
+                const size_t k = DATA_OFF - at < sizeof ff ? DATA_OFF - at : sizeof ff;
+                ok = s_saveFile.write(ff, k) == k;
+            }
         }
         if (!ok) { saveAbort("a write failed"); return; }
         s_savePos = s_holdLo;
@@ -617,9 +643,12 @@ static void saveStep(bool all) {
         // Straight from PSRAM (held: nothing overwrites it), split where the ring wraps.
         const uint32_t at = (uint32_t)(s_savePos % s_bbSize);
         const size_t k1 = k < s_bbSize - at ? k : s_bbSize - at;
-        masterBusStall();                    // the write may erase: the CAN interrupt held off
-        bool ok = s_saveFile.write(s_bb + at, k1) == k1;
-        if (ok && k1 < k) ok = s_saveFile.write(s_bb, k - k1) == k - k1;
+        bool ok;
+        {
+            const FlashWrite writing;        // it may erase: the CAN interrupt held off
+            ok = s_saveFile.write(s_bb + at, k1) == k1;
+            if (ok && k1 < k) ok = s_saveFile.write(s_bb, k - k1) == k - k1;
+        }
         if (!ok) { saveAbort("a write failed (the logs partition full?)"); return; }
         s_savePos += k;
         driveLogAuxOwe((size_t)(s_holdHi - s_savePos));
@@ -742,9 +771,9 @@ static void doArm() {
         }
         vTaskDelay(1);                       // the receive task drains what came meanwhile
     }
-    uint8_t h[STOP_OFF];
+    uint8_t h[STOP_OFF + 1];
     headerBytes(h, size);
-    if (esp_partition_write(s_part, 0, h, sizeof h) != ESP_OK) {
+    if (esp_partition_write(s_part, 0, h, STOP_OFF) != ESP_OK) {     // the stop byte stays erased
         strlcpy(s_note, "the header would not write - try again", sizeof s_note);
         s_state = RR_STOPPED;
         s_armReq = false;
@@ -784,7 +813,7 @@ static void doArm() {
         s_fpos = start;
         s_fdelta = -(int64_t)start;
     } else {
-        s_pos = s_mpos = s_fpos = 0;
+        streamFrom(0);
         s_fdelta = 0;
         s_session = 0;
     }
@@ -887,7 +916,7 @@ void rawRecBegin() {
             s_state = RR_OFF;
         } else {
             const uint32_t end = findEnd();
-            s_pos = s_mpos = s_fpos = end;
+            streamFrom(end);
             s_fdelta = 0;
             s_session = lastSession(end);
             if (h[STOP_OFF] == 0x00) {
@@ -918,7 +947,7 @@ void rawRecBegin() {
     if (Cfg.bbOn && memPsram()) {
         MemStats ms;
         memStats(ms);
-        const size_t keep = BB_LEAVE + learnerPsramNeed();
+        const size_t keep = BB_LEAVE + learnerPsramNeed() + MEM_PS_SMALL;
         size_t want = ms.psFree > keep ? ms.psFree - keep : 0;
         if (want > BB_MAX) want = BB_MAX;
         want = want / SECTOR * SECTOR;
@@ -932,7 +961,7 @@ void rawRecBegin() {
                 // A stream of its own from 0; a recording on the partition (stopped
                 // or full) keeps its length there: nothing of it to write.
                 const int64_t onFlash = (int64_t)s_fpos + s_fdelta;
-                s_pos = s_mpos = s_fpos = 0;
+                streamFrom(0);
                 s_fend = 0;
                 s_fdelta = onFlash;
             }
@@ -961,19 +990,19 @@ bool rawRecActive() {
     return s == RR_ERASING || s == RR_RECORDING;
 }
 
-void rawRecRx(const twai_message_t &m) {
+void rawRecRx(const twai_message_t &m, const Payload &data, uint64_t tUs) {
     if (!encoding()) return;
-    const uint64_t t = nowUs();
     portENTER_CRITICAL(&s_mux);
-    frameLocked(m, t, false);
+    frameLocked(m, data, tUs, false);
     portEXIT_CRITICAL(&s_mux);
 }
 
 void rawRecTx(const twai_message_t &m) {
     if (!encoding()) return;
     const uint64_t t = nowUs();
+    const Payload data = payloadOf(m.data, m.data_length_code);
     portENTER_CRITICAL(&s_mux);
-    frameLocked(m, t, true);
+    frameLocked(m, data, t, true);
     portEXIT_CRITICAL(&s_mux);
 }
 
@@ -1005,7 +1034,7 @@ void rawRecDeaf() {
     const uint64_t t = nowUs();
     portENTER_CRITICAL(&s_deafMux);
     if (!s_deafN) s_deafUs = t;
-    s_deafN++;
+    s_deafN = s_deafN + 1;
     portEXIT_CRITICAL(&s_deafMux);
 }
 

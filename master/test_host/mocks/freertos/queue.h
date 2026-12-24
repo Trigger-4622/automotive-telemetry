@@ -8,3 +8,4 @@ BaseType_t xQueueSend(QueueHandle_t q, const void *item, TickType_t ticks);
 BaseType_t xQueueReceive(QueueHandle_t q, void *buf, TickType_t ticks);
 void vQueueDelete(QueueHandle_t q);
 UBaseType_t uxQueueMessagesWaiting(QueueHandle_t q);
+inline UBaseType_t uxQueueMessagesWaitingFromISR(QueueHandle_t q) { return uxQueueMessagesWaiting(q); }

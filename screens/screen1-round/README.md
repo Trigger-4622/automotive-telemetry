@@ -129,6 +129,13 @@ once above 15 km/h (`src/ui/AutoScreen.h` has the details). *Only by itself*
 (`"swipe": false`) leaves a screen out of the swipe order and the page dots,
 so only its rule brings it up.
 
+**Counters that start again.** Some of the car's counters fall back to 0 by
+themselves: the engine computer's misfires of a cylinder, seconds after the
+last one. A gauge ticked *A counter: show its total this drive* (`"count":
+true`) shows what its value has gone up by, added up here on the display - the
+master passes on what the car says and nothing of its own. The regular round's
+misfire screen has one for each cylinder, and comes up on a single misfire.
+
 **Trouble codes and the oil change.** The check-engine card names the codes the
 master read (`P1718 TCM 2/2`, then what it means), one every 3 s; with the
 car's lamp off, a `codes` card shows pending or remaining codes once. The

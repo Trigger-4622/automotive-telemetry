@@ -11,11 +11,15 @@ Every metric is one the car's master publishes (config26); every rule threshold 
 from the car's own drives (master/tools/drive_stats.py on Dec 2 08:55, Dec 2 09:34 and Dec 4):
 normal driving peaked at 0.44 g across, 0.25 g braking, 0.30 g accelerating, a 9.6 %
 grade held 3 s, coolant 96 C, CVT fluid 62 C, 14.0-14.5 V charging (12.9-13.4 V for the
-first minute at idle), fine knock dips to -6.75 deg for one reading only (49 of them
-in one drive, none held 0.3 s), roughness 7 once; the pedal reading stops at 44 % and the
-throttle at 78 % (wide open), so launches are judged on the throttle.
+first minute at idle), roughness 7 once; the pedal reading stops at 44 % and the
+throttle at 78 % (wide open), so launches are judged on the throttle. Fine knock is what
+the ECU has learned, not knock as it happens: at the lights on Dec 2 it went on showing
+-3.0 deg for 73 s; the one real pull was -5 to -6.75 at 1500 rpm under load. And a value
+the master asks for is repeated until its next reading (every 1.2 s for knock and the
+roughness with the settings of 2026-12-23, 4 to 8 s before), so a hold_ms counts repeats.
 
-Thresholds from new drives: master/tools/drive_stats.py on their candump logs.
+Thresholds from new drives: master/tools/drive_stats.py on their candump logs, and the
+layouts written here played over a drive with its --layout.
 
 usage: python scripts/make_layouts.py [repo root]
 """
@@ -30,7 +34,7 @@ OUTSIDE, FUEL, ODO, PEDAL, DTC = "0x0146", "0x012F", "0x01A6", "0x015A", "0x0400
 KNOCK, AF_LEARN, AF_CORR, O2_REAR, LEARNED_IGN = "0x2002", "0x2003", "0x2004", "0x200B", "0x2012"
 CPC, VVT_R, VVT_L, OCV_R, OCV_L, LAMBDA, INJ = ("0x2016", "0x201E", "0x201F", "0x2020", "0x2021",
                                                 "0x2023", "0x203E")
-ROUGH = ("0x202D", "0x202E", "0x202F", "0x2030")
+ROUGH = ("0x202D", "0x202E", "0x202F", "0x2030")          # the ECU's misfire counters, by cylinder
 GEAR, STEER, BRAKE = "0x1005", "0x1006", "0x1007"
 WFL, WFR, WRL, WRR, LATG, LONG, YAW = "0x1008", "0x1009", "0x100A", "0x100B", "0x100C", "0x100D", "0x100E"
 ATF, TURBINE, TORQUE, TORQUE_REQ, CVT_RATIO = "0x1011", "0x1012", "0x1013", "0x1014", "0x1018"
@@ -105,7 +109,8 @@ C = {
     "steer": cell(STEER, "STEER", "°", 0, -540, 540),
     "yaw": cell(YAW, "YAW", "°/s", 0, -60, 60),
     "wheels": [cell(m, n, "km/h", 0, 0, 200) for m, n in ((WFL, "FL"), (WFR, "FR"), (WRL, "RL"), (WRR, "RR"))],
-    "rough": [cell(m, "CYL %d" % (i + 1), "", 0, 0, 30, th(5, 10, hyst=1)) for i, m in enumerate(ROUGH)],
+    # the display adds the ECU's counter up ("count"): the drive's misfires
+    "misfire": [cell(m, "MISFIRE %d" % (i + 1), "", 0, 0, 30, th(1, 20, hyst=0.5), count=True) for i, m in enumerate(ROUGH)],
 }
 
 
@@ -127,10 +132,15 @@ R_COOLANT_HOT = {"hold_ms": 3000, "max_s": 20, "back_after_s": 10,
 R_CVT_HOT = {"hold_ms": 5000, "max_s": 20, "back_after_s": 10,
              "show_when": [{"metric_id": ATF, "op": ">=", "value": ATF_WARN}],
              "back_now_when": [{"metric_id": ATF, "op": "<=", "value": ATF_WARN - 6}]}
-R_MISFIRE = {"match": "any", "hold_ms": 400, "max_s": 20, "back_after_s": 10,
-             "show_when": [{"metric_id": m, "op": ">=", "value": 10} for m in ROUGH]}
-R_KNOCK = {"hold_ms": 500, "max_s": 12, "back_after_s": 6,          # three readings in a row
-           "show_when": [{"metric_id": KNOCK, "op": "<=", "value": -3.0}]}
+# A single misfire (the owner, 2026-12-23), at once: the ECU's counter off 0, which it is
+# back at some seconds later. The screen shows the drive's total, so the cylinder still
+# stands there then. One that misfires all the time has the display for 20 s, not for ever.
+R_MISFIRE = {"match": "any", "hold_ms": 0, "max_s": 20, "back_after_s": 10,
+             "show_when": [{"metric_id": m, "op": ">=", "value": 1} for m in ROUGH]}
+KNOCK_HOLD_MS = 3200                 # three readings, 1.2 s apart
+R_KNOCK = {"hold_ms": KNOCK_HOLD_MS, "max_s": 12, "back_after_s": 6,     # driving: not what idle repeats
+           "show_when": [{"metric_id": KNOCK, "op": "<=", "value": -4.0},
+                         {"metric_id": RPM, "op": ">=", "value": 1000}]}
 R_FUEL_LOW = {"hold_ms": 10000, "max_s": 10, "back_after_s": 2,
               "show_when": [{"metric_id": FUEL, "op": "<=", "value": 12}]}
 R_CHARGING = {"hold_ms": 10000, "max_s": 15, "back_after_s": 5,     # driving, not the first idle
@@ -177,7 +187,8 @@ def quad(sid, label, cs, rule=None, **kw):
 
 
 # ── lamps and the watchdog ────────────────────────────────────────────────────
-KNOCK_LAMP = {"metric_id": KNOCK, "threshold": -3.0, "hysteresis": 0.5, "debounce_ms": 500, "hold_ms": 5000}
+KNOCK_LAMP = {"metric_id": KNOCK, "threshold": -4.0, "hysteresis": 0.5, "engine": True,
+              "debounce_ms": KNOCK_HOLD_MS, "hold_ms": 5000}
 L_ICE = {"enabled": True, "metric_id": OUTSIDE, "rule": "below", "threshold": 3, "hysteresis": 1,
          "tone": "blue", "icon": "warn", "title": "ICE RISK", "detail": "ROADS MAY BE ICY", "units": "°C",
          "popup": "once", "popup_secs": 6, "debounce_ms": 10000}
@@ -277,8 +288,8 @@ regular = {
             "vitals (coolant, CVT fluid, battery, intake air), fuel (this km, last km, level, flow), the CVT, "
             "engine (knock, timing, A/F learning, load), trip (odometer, oil change due, outside, trouble "
             "codes), diagnostics. By itself, only for the car's own condition: coolant at 103 C (held 3 s), "
-            "the CVT with its fluid at 110 C (held 5 s), the cylinders' roughness on a misfire (any at 10 "
-            "for 0.4 s), the engine figures when the ECU pulls 3 deg of timing for three readings in a row, "
+            "the CVT with its fluid at 110 C (held 5 s), the drive's misfires by cylinder on a single one "
+            "(and 10 s after it), the engine figures when the ECU has pulled 4 deg of timing for three readings above 1000 rpm, "
             "the fuel at 12 % (10 s, once), the vitals when the battery reads 12.8 V or less above 1500 rpm "
             "for 10 s; and the car with its path in R, the car from above in P or with a door open. The "
             "only one of the three that pops a card: the car's lamps, the watchdog's coolant (103 / 108) and "
@@ -294,7 +305,7 @@ regular = {
         quad("engine", "ENGINE", cells("knock", "timing", "af_learn", "load"), R_KNOCK, **GT),
         screen("trip", "text_list", "TRIP", rows=[dict(C["odo"], label="ODO")] + cells("oil_due", "outside", "codes"),
                **GT),
-        quad("rough", "MISFIRE", cells("rough"), dict(R_MISFIRE, swipe=False), **GT),
+        quad("rough", "MISFIRES", cells("misfire"), dict(R_MISFIRE, swipe=False), **GT),
         rev, parked,
         screen("diag", "diag"),
     ],
@@ -360,7 +371,7 @@ race_rect = {
             "(knock, timing, learned timing, A/F learning and correction, lambda, load, MAP), AVCS and fuel "
             "(both intake cams and their valves, injector pulse, purge, rear O2, MAF), powertrain (torque made "
             "and asked, power, throttle, pedal, turbine speed, converter slip, ratio), chassis (the four wheels, "
-            "G both ways, steering, yaw), the cylinders' roughness, driver inputs over 30 s, the CVT, attitude, "
+            "G both ways, steering, yaw), the drive's misfires by cylinder, driver inputs over 30 s, the CVT, attitude, "
             "G-meter, timers, diagnostics. Its one rule: car info while the car stands in P (it is safe to look "
             "then), the track dash back on driving off. Never a card; the lamps light on its strip.",
     "version": 7,
@@ -375,7 +386,7 @@ race_rect = {
         quad("powertrain", "POWERTRAIN",
              cells("torque", "torque_req", "power", "throttle", "pedal", "turbine", "slip", "ratio")),
         quad("chassis", "CHASSIS", cells("wheels", "latg", "long", "steer", "yaw")),
-        screen("rough", "bars", "MISFIRE", rows=cells("rough")),
+        screen("rough", "bars", "MISFIRES THIS DRIVE, BY CYLINDER", rows=cells("misfire")),
         screen("inputs", "chart", "DRIVER INPUTS", min=0, max=80, points=120, sample_ms=250,
                series=[{"metric_id": THROTTLE, "label": "THROTTLE", "units": "%", "decimals": 0, "color": "#69F0AE"},
                        {"metric_id": PEDAL, "label": "PEDAL", "units": "%", "decimals": 0, "color": "#00E5FF"},
@@ -414,8 +425,8 @@ daily_rect = {
             "the rectangle runs race.json beside two round screens). Swipe: the BM's digital dash (coolant, "
             "CVT fluid, outside, battery; this km and the last, knock, fuel), the analog dash, economy and "
             "trip, engine, the CVT, attitude, G-meter, timers, diagnostics. By themselves: the CVT screen in "
-            "the manual gate or with its fluid at 110 C, the engine figures on knock, the cylinders' roughness "
-            "on a misfire (not in the swipe order), the attitude on a 10 % road, the car with its path in R, "
+            "the manual gate or with its fluid at 110 C, the engine figures on knock, the drive's misfires by "
+            "cylinder on a single one (not in the swipe order), the attitude on a 10 % road, the car with its path in R, "
             "the car from above in P or with a door open. Cards: the car's lamps, ICE RISK, CVT HOT, VOLTAGE "
             "HIGH, the watchdog's coolant and CVT fluid.",
     "version": 7,
@@ -433,7 +444,7 @@ daily_rect = {
         screen("horizon", "horizon", "ATTITUDE", R_STEEP, range=20),
         screen("gmeter", "gmeter", "G-METER", max_g=0.8),
         screen("perf", "perf", "TIMERS"),
-        screen("rough", "bars", "MISFIRE", dict(R_MISFIRE, swipe=False), rows=cells("rough", "knock", "lambda")),
+        screen("rough", "bars", "MISFIRES THIS DRIVE, BY CYLINDER", dict(R_MISFIRE, swipe=False), rows=cells("misfire", "knock", "lambda")),
         rev, parked,
         screen("diag", "diag"),
     ],

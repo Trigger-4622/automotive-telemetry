@@ -448,6 +448,8 @@ canvas#lgCv{width:100%;height:310px;display:block;cursor:crosshair;touch-action:
 
 /* ── Responsive Mobile Ergonomics (Thumb Bottom Dock) ── */
 @media(max-width:860px){.g2{grid-template-columns:1fr}}
+/* On a phone the drive's buttons and the evidence log's last column were off the edge. */
+@media(max-width:560px){#lgTab td:nth-child(3),th.nophone{display:none}#evTab td:nth-child(n+3){white-space:normal}}
 @media(max-width:720px){
  body{padding-bottom:calc(88px + env(safe-area-inset-bottom))}
  main{padding:10px}
@@ -774,7 +776,7 @@ canvas#lgCv{width:100%;height:310px;display:block;cursor:crosshair;touch-action:
    </div>
    <div class="bar" id="lgBarBox" hidden style="margin-bottom:10px"><i id="lgBar" style="width:0"></i></div>
    <p class="say" id="lgSay"></p>
-   <div class="wrap"><table><thead><tr><th>Drive</th><th>Duration</th><th>Rows</th><th>Size</th><th>Actions</th></tr></thead><tbody id="lgTab"></tbody></table></div>
+   <div class="wrap"><table><thead><tr><th>Drive</th><th>Duration</th><th class="nophone">Rows</th><th>Size</th><th>Actions</th></tr></thead><tbody id="lgTab"></tbody></table></div>
   </div>
   <div class="card">
    <div class="ch"><div class="ch-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33"/></svg></div>
@@ -1016,10 +1018,13 @@ const compAddr=a=>a>0x7FF&&a<0x1000?'29-bit '+h2(a&0xFF):a>0xFFF?hex(a,8):hex(a,
 const canName=id=>isDidRow(id)?`${hex(0x700|id>>16&0xFF,3)} 22 ${h2(id>>8&0xFF)}${h2(id&0xFF)}`:
  isPseudo(id)?`${compAddr(id>>12&0xFFF)} 21 ${h2(id>>4&0xFF)} · ${(id&0xF)*8}-${(id&0xF)*8+7}`:hex(id,3);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const nm=id=>META[id]?META[id][0]:hex(id,4);
+/* A custom channel (0x30xx) goes by the name its signal was given, with the decimals its scale has. */
+const own=id=>META[id]&&(id&0xFF00)!==0x3000?null:(C.signals||[]).find(s=>s.metric===id&&s.name)||null;
+const nm=id=>{const s=own(id);return s?s.name:META[id]?META[id][0]:hex(id,4)};
 const un=id=>META[id]?META[id][1]:'';
 const fmt=(id,v)=>{if(id===0x100F&&v>32&&v<127)return String.fromCharCode(Math.round(v));
- if(id>0x400&&id<=0x408)return dtcName(v);const d=META[id]?META[id][3]:2;return (+v).toFixed(d)};
+ if(id>0x400&&id<=0x408)return dtcName(v);
+ const s=own(id),d=s?Math.min(3,(String(+(+s.scale).toFixed(4)).split('.')[1]||'').length):META[id]?META[id][3]:2;return (+v).toFixed(d)};
 const SRC={1:['SSM2','ssm'],2:['OBD-II','obd'],3:['calc','calc'],4:['bus','raw']};
 let C={},ORIG={},L=null,LOADED=false,DIRTY=false,TAB='home',PREV=null,RATES={load:0,tx:0,errs:0,fps:0},LSIG='',LLOAD=Date.now();
 const SUB={sig:'learn',src:'bus',bus:'live',car:'codes',set:'main'};
@@ -1037,7 +1042,28 @@ async function req(u,o,ms){
 const BUSY={};
 let UPD=false;
 async function solo(k,fn){if(BUSY[k])return;BUSY[k]=1;try{await fn()}finally{BUSY[k]=0}}
-async function post(u,msg,then){try{await req(u,{method:'POST'},8000);toast(msg);if(then)setTimeout(then,500)}catch(e){toast('Failed')}}
+/* An action: done, or the master's own reason why not; then a look at what it did. */
+async function post(u,msg,then,ms=500){
+ let ok=false;
+ try{await req(u,{method:'POST'},8000);ok=true;toast(msg)}catch(e){toast(e.message||'Failed',4000)}
+ if(then)setTimeout(then,ms);
+ return ok}
+/* A file of the master's, however long it takes, until nothing comes for 15 s; nothing else is asked meanwhile. */
+async function getBin(u,say){
+ if(UPD)throw new Error('one transfer at a time');UPD=true;
+ const c=new AbortController();let t=setTimeout(()=>c.abort(),15000);
+ try{const r=await fetch(u,{signal:c.signal});
+  if(!r.ok){let m='HTTP '+r.status;try{m=(await r.json()).error||m}catch(e){}throw new Error(m)}
+  const total=+r.headers.get('Content-Length')||0,rd=r.body.getReader(),parts=[];let got=0,shown=0;
+  for(;;){const {done,value}=await rd.read();if(done)break;
+   clearTimeout(t);t=setTimeout(()=>c.abort(),15000);
+   parts.push(value);got+=value.length;
+   if(Date.now()-shown>300){shown=Date.now();say(`Downloading… ${kb(got)}${total?' / '+kb(total):''}`)}}
+  if(total&&got!==total)throw new Error('cut off');
+  return new Blob(parts,{type:'application/octet-stream'})}
+ catch(e){throw e.name==='AbortError'?new Error('no answer from the master'):e}
+ finally{clearTimeout(t);UPD=false}}
+function saveAs(blob,name){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
 
 function setDirty(v){DIRTY=v;$('#save').classList.toggle('on',v);if(!v)return;
  const rb=Object.keys(C).filter(k=>REBOOT_KEYS.includes(k)&&!same(C[k],ORIG[k])).length;
@@ -1190,7 +1216,7 @@ const SET_ADV=[
   ['obd_p2can','After an unanswered request, wait at least (ISO 15765-4 P2CAN)','num',[0,2000],'ms from the send · 0 = off'],
   ['req_max_hz','Request budget','num',[0,200],'requests/s · 0 = no cap'],
   ['ssm_gap','Pause between SSM2 requests','num',[50,5000],'ms'],
-  ['ssm_batch','Values per SSM2 request','num',[1,33],'1–33 (1 for ECUs refusing multi-address 0xA8)'],
+  ['ssm_batch','Values per SSM2 request','num',[1,33],'At most. The master finds out by itself what the ECU takes: fewer, or blocks of addresses (1: always one)'],
   ['ssm_to','SSM2 reply timeout','num',[100,5000],'ms'],
   ['cover_ms','Skip a request while a better source is fresher than','num',[100,30000],'ms'],
   ['dtc_poll_s','Read the trouble codes every','num',[0,3600],'s while the car is on · 0 = only when asked']]],
@@ -1334,7 +1360,7 @@ function updateBadges(d){
 
 function valCardHtml(m){
  const s=SRC[m.src]||['?','no'];
- const sw=isSwitch(m.id);
+ const sw=isSwitch(m.id)||(own(m.id)||{}).len===1;
  const stale=m.age>2500?' stale':'';
  const badge=`<span class="tag ${s[1]}">${s[0]}</span>`;
  if(m.id===0x100F||m.id===0x1005){
@@ -1399,7 +1425,7 @@ function renderHome(){
 
  const q=$('#vq').value.trim().toLowerCase();
  const allM=d.metrics.filter(m=>(m.id&0xFF00)!==0x1F00&&(!q||nm(m.id).toLowerCase().includes(q)));
- const groups={};allM.forEach(m=>{const g=META[m.id]?META[m.id][2]:'Other';(groups[g]=groups[g]||[]).push(m)});
+ const groups={};allM.forEach(m=>{const g=META[m.id]?META[m.id][2]:(m.id&0xFF00)===0x3000?'Custom':'Other';(groups[g]=groups[g]||[]).push(m)});
  const GO=['Engine','Fuel & mixture','Temperatures','Driving','Electrical','Status & switches','Custom','Other'];
  const avail=GO.filter(g=>groups[g]);
  if(VCAT!=='All'&&!groups[VCAT])VCAT='All';
@@ -2136,8 +2162,8 @@ function renderSources(){
 function updateSourceText(){
  if(!L)return;const o=L.obd,s=L.ssm;
  $('#oSub').textContent=o.answers===1?`Supports ${o.supported} PIDs · ${o.active?'active':'idle'} · ${o.physical?(o.ids29?'0x18DA10F1 only':'0x7E0 only'):(o.ids29?'all ECUs, 29-bit':'all ECUs')}`+
-  (o.lat?` · ${o.lat.toFixed(0)} ms (max ${o.lat_max.toFixed(0)} ms)`:'')+(o.late?` · ${o.late} late`:''):o.answers===2?'ECU does not answer':'not asked yet';
- $('#mSub').textContent=(s.gated?`not asked: ${L.make&&L.make!=='Subaru'?'a '+L.make+' - SSM2 is Subaru\'s':'the engine computer does not speak it'}`:s.init?`Supports ${s.supported}/${s.total} · ${s.active?(s.rate||0).toFixed(0)+' req/s, batch '+s.batch:'idle (OBD-II covers)'}`:s.answers===2?'ECU does not answer':'waits for OBD-II')+
+  (o.lat?` · ${o.lat.toFixed(0)} ms (max ${o.lat_max.toFixed(0)} ms)`:'')+(o.late?` · ${o.late} late`:'')+(o.multi?` · ${o.multi>1?o.multi+' PIDs':'one PID'} a request`:''):o.answers===2?'ECU does not answer':'not asked yet';
+ $('#mSub').textContent=(s.gated?`not asked: ${L.make&&L.make!=='Subaru'?'a '+L.make+' - SSM2 is Subaru\'s':'the engine computer does not speak it'}`:s.init?`Supports ${s.supported}/${s.total} · ${s.active?(s.rate||0).toFixed(0)+' req/s, '+(s.block?`blocks of ${s.block} addresses`:s.batch>1?s.batch+' addresses each':'one address each'):'idle (OBD-II covers)'}`:s.answers===2?'ECU does not answer':'waits for OBD-II')+
   (s.refused?` · ${s.refused} refused`:'')+(s.last_err?` · ${s.last_err}`:'');
  $('#sEcu').innerHTML=s.ecu_id?`ECU <b>${esc(s.ecu_id)}</b> · SYS <b>${esc(s.sys_id)}</b> · ${s.flags} cap bytes · Master MAC <span class="mono">${esc(L.mac)}</span>`:`Master MAC <span class="mono">${esc(L.mac)}</span>`;
  $('#hdrSub').textContent=(L.make?`${L.make} · `:'')+(s.ecu_id?`ECU ${s.ecu_id} · `:'')+`${L.bus&&L.bus.bitrate||C.bitrate_kbps||500} kbps${L.bus&&L.bus.rate_found===false?' (finding the rate)':''} · ${L.mac||''}`}
@@ -2219,9 +2245,7 @@ function renderBb(){
   (x.saved?b(`Saved snapshot (${kb(x.saved)})`,'rawGet(\'/api/rawrec/bb/saved\',\'blackbox-saved\')')+
    b('Delete saved','if(confirm(\'Delete saved black box snapshot?\'))rawAct(\'/api/rawrec/bb/delete\',\'Deleted\')','d'):'')}
 function bbGet(){rawGet('/api/rawrec/bb','blackbox')}
-async function rawAct(u,msg){
- try{const r=await fetch(u,{method:'POST'}),j=await r.json();toast(r.ok?msg:j.error||'Failed')}catch(e){toast('Failed')}
- setTimeout(pollRaw,500)}
+const rawAct=(u,msg)=>post(u,msg,pollRaw);
 function rawArm(){
  const hist=RR&&RR.bb&&RR_HIST;
  if(confirm('Erase the 8 MB log partition (all Drive Logs) and start raw CAN capture?'))
@@ -2229,21 +2253,9 @@ function rawArm(){
 function rawStop(){if(confirm('Stop raw recording?'))rawAct('/api/rawrec/stop','Stopped')}
 function rawRelease(){if(confirm('Erase raw capture and restore space to Drive Logs?'))rawAct('/api/rawrec/release','Drive logs restored')}
 async function rawGet(url='/api/rawrec/file',name='canrec'){
- if(UPD)return;UPD=true;
- const c=new AbortController();let stall=setTimeout(()=>c.abort(),15000);
- try{const r=await fetch(url,{signal:c.signal});
-  if(!r.ok)throw new Error('HTTP '+r.status);
-  const total=+r.headers.get('Content-Length')||0,rd=r.body.getReader(),parts=[];let got=0,shown=0;
-  for(;;){const {done,value}=await rd.read();if(done)break;
-   clearTimeout(stall);stall=setTimeout(()=>c.abort(),15000);
-   parts.push(value);got+=value.length;
-   if(Date.now()-shown>300){shown=Date.now();$('#rrSay').textContent=`Downloading… ${kb(got)}${total?' / '+kb(total):''}`}}
-  if(total&&got!==total)throw new Error('cut off');
-  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(parts,{type:'application/octet-stream'}));
-  a.download=name+'-'+new Date().toISOString().slice(0,16).replace(/[-:]/g,'').replace('T','-')+'.bin';a.click();
-  setTimeout(()=>URL.revokeObjectURL(a.href),1000);toast('Downloaded')}
- catch(e){toast('Download failed')}
- finally{clearTimeout(stall);UPD=false;pollRaw()}}
+ try{saveAs(await getBin(url,m=>$('#rrSay').textContent=m),name+'-'+new Date().toISOString().slice(0,16).replace(/[-:]/g,'').replace('T','-')+'.bin');toast('Downloaded')}
+ catch(e){toast('Download failed: '+e.message,4000)}
+ pollRaw()}
 
 /* ───────────── Car Tab: DTCs, Oil Service, Drive Logs & Chart ───────────── */
 const KIND=['stored','pending','permanent'],
@@ -2302,21 +2314,20 @@ function renderCodes(){
   (at.p0||at.r0?` <span class="muted">· level offsets ${(+at.p0).toFixed(1)}° / ${(+at.r0).toFixed(1)}°</span>`:'')}
 async function attLevel(){
  if(!confirm('Is the car standing on level ground? What it reads here becomes the attitude indicator\'s zero.'))return;
- try{const r=await fetch('/api/attitude/level',{method:'POST'}),j=await r.json();toast(r.ok?'Levelled':j.error||'Failed');
-  if(r.ok)await load(true);pollCodes()}catch(e){toast('Failed')}}
-async function codesClear(slot=-1){
+ if(await post('/api/attitude/level','Levelled'))await load(true);
+ pollCodes()}
+function codesClear(slot=-1){
  const ecus=(CODES&&CODES.ecus)||[],target=slot>=0?ecus[slot]:null,isSrs=target&&target.mod===5;
  const msg=slot<0?
   'Clear trouble codes across all answering computers (Airbag SRS is skipped for safety unless cleared directly)?\n\nSwitch engine OFF and leave ignition ON (KOEO).':
   `Clear trouble codes in ${target?target.label+' ('+compAddr(target.tx)+')':'computer #'+slot}?`+
   (isSrs?'\n\nWARNING: Targets Airbag (SRS). Only clear after repairing the fault with ignition ON, engine OFF.':'\n\nKeep car stationary (ignition ON, engine OFF if refused).');
  if(!confirm(msg))return;
- const u=slot>=0?`/api/codes/clear?slot=${slot}`:'/api/codes/clear';
- try{const r=await fetch(u,{method:'POST'}),j=await r.json();toast(r.ok?'Clearing…':j.error||'Failed');setTimeout(pollCodes,2500)}catch(e){toast('Failed')}}
+ post(slot>=0?`/api/codes/clear?slot=${slot}`:'/api/codes/clear','Clearing…',pollCodes,2500)}
 async function serviceReset(){
  if(!confirm('Mark oil changed now and restart the reminder from current odometer?'))return;
- try{const r=await fetch('/api/service/reset',{method:'POST'}),j=await r.json();toast(r.ok?'Reminder reset':j.error||'Failed');
-  if(r.ok)await load(true);pollCodes()}catch(e){toast('Failed')}}
+ if(await post('/api/service/reset','Reminder reset'))await load(true);
+ pollCodes()}
 
 /* ───────────── BIU & Car's Computers (ECU Lab) ───────────── */
 function pollBiu(){return solo('biu',pollBiuOnce)}
@@ -2362,27 +2373,22 @@ function renderBiu(){
    <div class="mono muted">TX: ${(cm.req||[]).map(h2).join(' ')}</div>
    ${(cm.rsp||[]).length?`<div class="hx" style="margin-top:4px">${hexDiff(cm.rsp,cm.prev)}${asc?` <span class="muted">"${esc(asc)}"</span>`:''}</div>`:''}</div>`}}
 const biuIds=()=>[parseInt($('#biuTx').value),parseInt($('#biuRx').value)];
-async function biuProbe(){
+function biuProbe(){
  const [tx,rx]=biuIds();if(!(tx>0)||!(rx>0)){toast('Pick an ECU or enter TX and RX IDs');return}
- try{const r=await fetch(`/api/biu/probe?tx=${tx}&rx=${rx}`,{method:'POST'}),j=await r.json();toast(r.ok?'Probing…':j.error||'Failed')}
- catch(e){toast('Failed')}setTimeout(pollBiu,400)}
-async function biuRefresh(){
- try{const r=await fetch('/api/biu/refresh',{method:'POST'}),j=await r.json();toast(r.ok?'Refreshing blocks…':j.error||'Failed')}
- catch(e){toast('Failed')}setTimeout(pollBiu,400)}
-async function biuActuate(){
+ post(`/api/biu/probe?tx=${tx}&rx=${rx}`,'Probing…',pollBiu,400)}
+const biuRefresh=()=>post('/api/biu/refresh','Refreshing blocks…',pollBiu,400);
+function biuActuate(){
  const id=$('#biuOutId').value.trim(),val=$('#biuOutVal').value.trim(),ms=$('#biuOutMs').value;
  if(!(parseInt(id)>0)){toast('Enter output ID');return}
  if(!confirm(`Actuate output ${id} on ${compAddr(BIU&&BIU.tx||0)} to ${val} for ${(ms/1000).toFixed(1)} s (KOEO, standing)?`))return;
- try{const r=await fetch(`/api/biu/actuate?id=${encodeURIComponent(id)}&val=${encodeURIComponent(val)}&ms=${ms}`,{method:'POST'}),j=await r.json();
-  toast(r.ok?'Actuating output…':j.error||'Refused');setTimeout(pollBiu,350)}catch(e){toast('Failed')}}
+ post(`/api/biu/actuate?id=${encodeURIComponent(id)}&val=${encodeURIComponent(val)}&ms=${ms}`,'Actuating output…',pollBiu,350)}
 function biuPickTarget(){const p=$('#biuTarget').value.split(',');if(p.length===2){$('#biuTx').value=compAddrIn(+p[0]);$('#biuRx').value=compAddrIn(+p[1])}}
 const compAddrIn=n=>'0x'+n.toString(16).toUpperCase();
 function biuPickPreset(){const v=$('#biuPreset').value;if(!v)return;$('#biuHex').value=v;$('#biuPreset').value=''}
-async function biuSend(){
+function biuSend(){
  const tx=$('#biuTx').value.trim(),rx=$('#biuRx').value.trim(),hx=$('#biuHex').value.trim();
  if(!hx){toast('Enter hex bytes first');return}
- try{const u=`/api/biu/send?tx=${encodeURIComponent(tx)}&rx=${encodeURIComponent(rx)}&hex=${encodeURIComponent(hx)}`;
-  const r=await fetch(u,{method:'POST'}),j=await r.json();toast(r.ok?'Sent':j.error||'Refused');setTimeout(pollBiu,350)}catch(e){toast('Failed')}}
+ post(`/api/biu/send?tx=${encodeURIComponent(tx)}&rx=${encodeURIComponent(rx)}&hex=${encodeURIComponent(hx)}`,'Sent',pollBiu,350)}
 
 const ASKS=['OBD-II','SSM','KWP2000','UDS name','UDS part no.','its name (1A A0)'];
 const hexj=a=>(a||[]).map(h2).join('');
@@ -2444,7 +2450,7 @@ function renderComp(){
    <div class="ls"><span>${s?`${s.reads} replies (${s.len} B), ${s.fails} fail · ${s.age==null?'pending':s.age<2000?'live':ago(Math.round(s.age/1000))}`:'not polled yet'}</span></div></div>`}).join('')+'</div>':
   '<p class="say">No polled blocks/DIDs yet. Click Read on any discovered block or click Read everything below.</p>';
  $('#ccRead').innerHTML+='<div class="row" style="margin-top:10px"><button class="b s" onclick="compReadAll()">Read everything found</button></div>'}
-async function compLearn(){try{const r=await fetch('/api/computers/learn',{method:'POST'}),j=await r.json();toast(r.ok?'Probing every ECU…':j.error||'Failed');if(r.ok)CC_LEARN=true}catch(e){toast('Failed')}setTimeout(pollComp,500)}
+async function compLearn(){if(await post('/api/computers/learn','Probing every ECU…',pollComp))CC_LEARN=true}
 async function compReadAll(){
  if(!LOADED||!CC)return;const rd=(C.reads||[]).slice();let n=0;
  for(const f of CC.found||[]){
@@ -2453,15 +2459,15 @@ async function compReadAll(){
   for(const [id,len] of f.dl||[]){if(rd.length>=48)break;if(!len||isRead(f.tx,f.rx,0,id)||rd.some(r=>r.rx===f.rx&&r.tx!==f.tx))continue;rd.push({tx:f.tx,rx:f.rx,lid:0,did:id,ms:2000});n++}}
  if(!n){toast('Nothing new to read');return}
  C.reads=rd;setDirty(true);await save();renderComp();toast(`Added ${n} reads to frame table`)}
-async function compScan(){try{const r=await fetch('/api/computers/scan',{method:'POST'}),j=await r.json();toast(r.ok?'Scanning addresses…':j.error||'Failed')}catch(e){toast('Failed')}setTimeout(pollComp,500)}
+const compScan=()=>post('/api/computers/scan','Scanning addresses…',pollComp);
 const NRC_SAY={0x12:'subfunction unsupported',0x22:'conditions not right',0x33:'security locked',0x7F:'wrong session',0x80:'wrong session',0x31:'out of range'};
 const nrcSay=c=>(NRC_SAY[c]||'refused')+` (${h2(c)})`;
-async function compOutputs(i){try{const r=await fetch('/api/computers/outputs?i='+i,{method:'POST'}),j=await r.json();toast(r.ok?'Reading output states…':j.error||'Failed')}catch(e){toast('Failed')}setTimeout(pollComp,500)}
-async function compDids(i){try{const r=await fetch('/api/computers/dids?i='+i,{method:'POST'}),j=await r.json();toast(r.ok?'Reading identifiers…':j.error||'Failed')}catch(e){toast('Failed')}setTimeout(pollComp,500)}
-async function compAdd(){const tx=parseInt($('#ccAddTx').value),rx=parseInt($('#ccAddRx').value);
+const compOutputs=i=>post('/api/computers/outputs?i='+i,'Reading output states…',pollComp);
+const compDids=i=>post('/api/computers/dids?i='+i,'Reading identifiers…',pollComp);
+function compAdd(){const tx=parseInt($('#ccAddTx').value),rx=parseInt($('#ccAddRx').value);
  if(!(tx>0)||!(rx>0)){toast('Enter request and reply IDs, e.g. 0x7DE / 0x764');return}
- try{const r=await fetch(`/api/computers/add?tx=${tx}&rx=${rx}`,{method:'POST'}),j=await r.json();toast(r.ok?'Querying ECU…':j.error||'Failed')}catch(e){toast('Failed')}setTimeout(pollComp,500)}
-async function compSearch(i){try{const r=await fetch('/api/computers/search?i='+i,{method:'POST'}),j=await r.json();toast(r.ok?'Probing blocks…':j.error||'Failed')}catch(e){toast('Failed')}setTimeout(pollComp,500)}
+ post(`/api/computers/add?tx=${tx}&rx=${rx}`,'Querying ECU…',pollComp)}
+const compSearch=i=>post('/api/computers/search?i='+i,'Probing blocks…',pollComp);
 async function compRead(tx,rx,lid,did){
  if(!LOADED){toast('Not loaded yet');return}const rd=C.reads||[],sameR=r=>(r.lid||0)===(did?0:lid)&&(r.did||0)===(did||0);
  const dup=rd.find(r=>(r.tx===tx&&sameR(r))||(r.rx===rx&&(sameR(r)||r.tx!==tx)));
@@ -2489,13 +2495,11 @@ async function pollLogsOnce(){
   <td class="tnum">${dur(f.secs)}</td><td class="tnum">${f.rows}</td><td class="tnum">${kb(f.bytes)}</td>
   <td class="row"><button class="b s p" onclick="logChartOpen('${esc(f.name)}')">Chart</button><button class="b s" onclick="logGet('${esc(f.name)}')">CSV</button><button class="b s d" onclick="logDel('${esc(f.name)}')">Delete</button></td></tr>`).join(''):
   '<tr><td colspan="5" class="empty">No drives recorded yet.</td></tr>'}
-async function logGet(n){
- toast('Downloading drive…');
- try{const b=await fetch('/api/log?f='+encodeURIComponent(n)).then(r=>{if(!r.ok)throw 0;return r.arrayBuffer()});
-  const csv=tlgToCsv(new Uint8Array(b),id=>nm(id)+(un(id)?' ('+un(id)+')':''));if(!csv)throw 0;
-  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));
-  a.download='drive-'+n.replace('.tlg','')+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
- catch(e){toast('Download failed')}}
+const logBytes=async n=>new Uint8Array(await(await getBin('/api/log?f='+encodeURIComponent(n),m=>toast(m,5000))).arrayBuffer());
+function logCsv(n,b){
+ const csv=tlgToCsv(b,id=>nm(id)+(un(id)?' ('+un(id)+')':''));if(!csv)throw new Error('an empty log');
+ saveAs(new Blob([csv],{type:'text/csv'}),'drive-'+n.replace('.tlg','')+'.csv')}
+async function logGet(n){try{logCsv(n,await logBytes(n));toast('Downloaded')}catch(e){toast('Download failed: '+e.message,4000)}}
 function logDel(n){if(confirm('Delete drive '+n.replace('.tlg','')+'?'))post('/api/log/delete?f='+encodeURIComponent(n),'Deleted',pollLogs)}
 function renderLogIds(){
  const ids=C.log_ids||[];if(!$('#lgIds'))return;
@@ -2522,8 +2526,7 @@ function parseTlg(b){
  return{bytes:b,ids,t,series}}
 async function logChartOpen(name){
  toast('Loading drive chart…');
- try{const buf=await fetch('/api/log?f='+encodeURIComponent(name)).then(r=>{if(!r.ok)throw 0;return r.arrayBuffer()});
-  const p=parseTlg(new Uint8Array(buf));if(!p||!p.t.length)throw new Error('empty log');
+ try{const p=parseTlg(await logBytes(name));if(!p||!p.t.length)throw new Error('an empty log');
   const pref=[0x010C,0x010D,0x1005,0x0111,0x1002,0x010B,0x0105];
   const sel=new Set();
   pref.forEach(id=>{const idx=p.ids.indexOf(id);if(idx>=0&&sel.size<4)sel.add(idx)});
@@ -2534,13 +2537,10 @@ async function logChartOpen(name){
   $('#lgDlgMeta').textContent=`${p.t.length} samples · ${dur(span)} · ${p.ids.length} channels`;
   $('#logDlg').hidden=false;$('#toast').style.display='none';
   renderLgChans();drawLgChart();
- }catch(e){toast('Could not open drive chart')}}
+ }catch(e){toast('Could not open the chart: '+e.message,4000)}}
 function logChartClose(){$('#logDlg').hidden=true;LG_CUR=null}
 function logChartCsv(){
- if(!LG_CUR)return;
- const csv=tlgToCsv(LG_CUR.p.bytes,id=>nm(id)+(un(id)?' ('+un(id)+')':''));
- const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));
- a.download='drive-'+LG_CUR.name.replace('.tlg','')+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
+ if(LG_CUR)logCsv(LG_CUR.name,LG_CUR.p.bytes)}
 function renderLgChans(){
  if(!LG_CUR)return;
  $('#lgChans').innerHTML=LG_CUR.p.ids.map((id,i)=>{
@@ -2700,6 +2700,12 @@ function fwWait(old,done){const t0=Date.now();
 
 renderSettings();
 go(location.hash.slice(1));
-load();poll();setInterval(poll,1000);setInterval(pollBus,1000);setInterval(pollEvlog,3000);setInterval(pollRaw,2000);
-setInterval(pollCodes,3000);setInterval(pollBiu,3000);setInterval(pollLogs,3000);setInterval(pollComp,3000);
+/* Nothing is asked while the page is not on screen - another app in front, the
+   phone locked: the master would answer every second for nobody, on the core and
+   the radio the displays' values go out by. A teach or an update under way does
+   its own asking and goes on. */
+const POLLS=[[poll,1000],[pollBus,1000],[pollEvlog,3000],[pollRaw,2000],[pollCodes,3000],[pollBiu,3000],[pollLogs,3000],[pollComp,3000]];
+for(const[f,ms]of POLLS)setInterval(()=>{if(!document.hidden)f()},ms);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){PREV=null;ZT=0;for(const[f]of POLLS)f()}});
+load();poll();
 </script></body></html>

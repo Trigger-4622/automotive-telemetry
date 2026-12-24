@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [sync, master, master-psram, screen1, screen2, nodes]
+        suite: [sync, master, master-psram, master-asan, screen1, screen2, nodes]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

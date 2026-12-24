@@ -57,7 +57,7 @@ static struct Ctrl {
     uint32_t alertsEnabled = 0, alerts = 0;
     size_t rxLen = 5;
     std::deque<twai_message_t> rx;
-    uint32_t tec = 0, rec = 0, busErrors = 0, rxMissed = 0;
+    uint32_t tec = 0, rec = 0, busErrors = 0, rxMissed = 0, rxOverrun = 0;
     uint32_t rateKbps = 500;                            ///< As installed.
     simrtos::Waitable rxw, alertw;
     int waitingRx = 0, waitingAlerts = 0;
@@ -246,6 +246,7 @@ esp_err_t twai_get_status_info(twai_status_info_t *s) {
     s->tx_error_counter = lom ? 0 : C.tec;
     s->rx_error_counter = lom ? 0 : C.rec;
     s->rx_missed_count = C.rxMissed;
+    s->rx_overrun_count = C.rxOverrun;
     s->bus_error_count = C.busErrors;
     return ESP_OK;
 }
@@ -313,7 +314,31 @@ void sim::injectFrame(const twai_message_t &m) { schedule(simrtos::nowUs(), m); 
 /** A frame on its way is an answer to a request (scheduled), not the car's own
  *  traffic: what a gateway (ecu.gateway) lets through to the OBD port. */
 static bool s_isReply = false;
-static void deliver(const twai_message_t &m) {
+/* A flash erase holds the driver's interrupt off (sim::flashStall). */
+static uint64_t s_flashDeafUntil = 0;
+static int s_flashFifo = 0;
+namespace sim {
+uint32_t flashStalls = 0, flashLost = 0, flashLostAnswers = 0;
+void flashStall(uint64_t us) {
+    const uint64_t now = simrtos::nowUs();
+    if (now >= s_flashDeafUntil) s_flashFifo = 0;
+    s_flashDeafUntil = now + us;
+    flashStalls++;
+}
+}
+static void deliver(const twai_message_t &sent) {
+    twai_message_t m = sent;
+    if (s_isReply && faults.answerGarble > 0 && urand() < faults.answerGarble) {
+        switch (rng() % 7) {
+            case 0: m.data[rng() % 8] ^= (uint8_t)(1u << (rng() % 8)); break;
+            case 1: for (uint8_t &b : m.data) b = (uint8_t)rng(); break;
+            case 2: m.data_length_code = (uint8_t)(rng() % 16); break;
+            case 3: m.data[0] = (uint8_t)rng(); break;
+            case 4: m.data[1] = (uint8_t)rng(); break;
+            case 5: m.data[2] = (uint8_t)rng(); m.data[3] = (uint8_t)rng(); break;
+            default: m.rtr = 1; break;
+        }
+    }
     if (ecu.gateway && !s_isReply) return;              // behind the gateway: never on the port
     if (!C.installed || C.state != TWAI_STATE_RUNNING || C.inReset) return;
     if ((int)C.rateKbps != sim::busKbps) {             // the wrong bitrate: errors, no frames
@@ -339,6 +364,12 @@ static void deliver(const twai_message_t &m) {
     if (C.mode == TWAI_MODE_LISTEN_ONLY && faults.lomTecDrain && C.tec) {
         C.tec--;
         flagCheck();
+    }
+    if (simrtos::nowUs() < s_flashDeafUntil && ++s_flashFifo > 5) {
+        C.rxOverrun++;
+        sim::flashLost++;
+        if (s_isReply) sim::flashLostAnswers++;
+        return;
     }
     if (C.rx.size() >= C.rxLen) { C.rxMissed++; raiseAlert(TWAI_ALERT_RX_QUEUE_FULL); return; }
     C.rx.push_back(m);
@@ -879,6 +910,10 @@ static void obdReply(uint32_t fromId, uint8_t pid, const uint8_t *data, int n, u
     schedule(at, m);
 }
 
+/** The ECU is on a slow SSM2 answer until then (ecu.ssmSlow): what is
+ *  asked meanwhile is answered after it. */
+static uint64_t s_ecmBusyUntil = 0;
+
 static void obdRequest(uint32_t id, uint8_t pid) {
     obdRequests++;
     const uint64_t now = simrtos::nowUs();
@@ -888,12 +923,13 @@ static void obdRequest(uint32_t id, uint8_t pid) {
     // Engine ECU.
     if (ecu.obdEnabled && (functional || ecu.obdPhysical) && !drop) {
         uint8_t d[4];
+        const uint64_t from = std::max(now, s_ecmBusyUntil);
         if ((pid & 0x1F) == 0 && pid <= 0xC0) {
-            if (pid == 0 || has(ECM_PIDS, pid)) { bitmap(ECM_PIDS, pid, d); obdReply(0x7E8, pid, d, 4, now + ecu.replyLatencyUs); }
+            if (pid == 0 || has(ECM_PIDS, pid)) { bitmap(ECM_PIDS, pid, d); obdReply(0x7E8, pid, d, 4, from + ecu.replyLatencyUs); }
         } else if (has(ECM_PIDS, pid)) {
             const int k = obdData(pid, d);
             if (pid == 0x01 && ecu.ecmMilOn) d[0] = 0x81;          // lamp on, one code
-            uint64_t at = now + ecu.replyLatencyUs;
+            uint64_t at = from + ecu.replyLatencyUs;
             if (!functional && ecu.pendingPid && pid == ecu.pendingPid) {
                 // "Still working" first, the value later.
                 schedule(at, frame(0x7E8, {0x03, 0x7F, 0x01, 0x78, 0, 0, 0, 0}));
@@ -952,6 +988,10 @@ int sim::wrongRateTx = 0;
 int sim::obd29Requests = 0;
 
 static uint8_t ssmByte(uint32_t a) {
+    if (ecu.ssmOverride) {
+        const int own = ecu.ssmOverride(a);
+        if (own >= 0) return (uint8_t)own;
+    }
     const Truth v = truth();
     const uint16_t rpm4 = (uint16_t)(v.rpm * 4);
     const uint16_t odo2 = (uint16_t)(ecu.odometerKm / 2);
@@ -1019,9 +1059,22 @@ static void nodeSend(IsoNode &n, const std::vector<uint8_t> &msg, uint64_t at) {
     n.tx.msg = msg; n.tx.off = 6; n.tx.sn = 1; n.tx.waitingFc = true;   // CFs follow our flow control
 }
 
+uint32_t sim::ssmLost = 0, sim::ssmSlowed = 0, sim::ssmBlocks = 0;
+/** @return false when the answer to this read never comes (ecu.ssmLoseEveryN);
+ *          else @p at put off if it is a slow one (ecu.ssmSlow). */
+static bool ssmReadGoes(uint32_t addr, uint32_t n, uint64_t &at) {
+    static int lose = 0;
+    if (ecu.ssmIgnore && addr <= ecu.ssmIgnore && ecu.ssmIgnore < addr + n) return false;
+    if (ecu.ssmLoseEveryN && ++lose % ecu.ssmLoseEveryN == 0) { sim::ssmLost++; return false; }
+    if (const uint32_t us = ecu.ssmSlow ? ecu.ssmSlow(addr) : 0) {
+        sim::ssmSlowed++;
+        at = s_ecmBusyUntil = std::max(simrtos::nowUs(), s_ecmBusyUntil) + us;
+    }
+    return true;
+}
 static void ssmHandle(const std::vector<uint8_t> &req) {
     ssmRequests++;
-    const uint64_t at = simrtos::nowUs() + ecu.replyLatencyUs;
+    uint64_t at = std::max(simrtos::nowUs(), s_ecmBusyUntil) + (ecu.ssmLatencyUs ? ecu.ssmLatencyUs : ecu.replyLatencyUs);
     if (req[0] == 0xAA) {
         std::vector<uint8_t> r = {0xEA, 0xA1, 0x10, 0x09, 0x5B, 0x44, 0x3C, 0x41, 0x07};
         if (ecu.ssmPartialCaps) {
@@ -1039,6 +1092,8 @@ static void ssmHandle(const std::vector<uint8_t> &req) {
         } else {
             for (int i = 0; i < 96; i++) r.push_back(0xFF);   // every parameter supported
         }
+        if (ecu.ssmShortInit) r.resize(9 + ecu.ssmShortInit);
+        if (ecu.ssmDamagedInit) for (size_t i = 9; i < r.size(); i += 2) r[i] = 0;
         nodeSend(s_ecmNode, r, at);
         return;
     }
@@ -1058,8 +1113,27 @@ static void ssmHandle(const std::vector<uint8_t> &req) {
             nodeSend(s_ecmNode, {0x7F, 0xA8, nrc}, at);
             return;
         }
-        nodeSend(s_ecmNode, r, at);
+        if (ssmReadGoes((uint32_t)req[2] << 16 | req[3] << 8 | req[4], 1, at)) nodeSend(s_ecmNode, r, at);
         return;
+    }
+    if (req[0] == 0xA0) {
+        sim::ssmBlocks++;
+        if (ecu.ssmBlock == EcuConfig::BLOCK_SILENT) return;
+        if (ecu.ssmBlock != EcuConfig::BLOCK_NONE && req.size() == 6) {
+            const uint32_t a = (uint32_t)req[2] << 16 | req[3] << 8 | req[4];
+            const int n = req[5] + 1;
+            if (ecu.ssmBlockHole && a <= ecu.ssmBlockHole && ecu.ssmBlockHole < a + n) {
+                nodeSend(s_ecmNode, {0x7F, 0xA0, 0x31}, at);
+                return;
+            }
+            std::vector<uint8_t> r = {0xE0};
+            for (int i = 0; i < n; i++) {
+                sim::ssmAddrReads[a + i]++;
+                r.push_back(ecu.ssmBlock == EcuConfig::BLOCK_WRONG ? (uint8_t)(0x0C + 29 * i) : ssmByte(a + i));
+            }
+            if (ssmReadGoes(a, (uint32_t)n, at)) nodeSend(s_ecmNode, r, at);
+            return;
+        }
     }
     nodeSend(s_ecmNode, {0x7F, req[0], 0x11}, at);       // service not supported
 }
@@ -1097,8 +1171,9 @@ static void obdIsoHandle(IsoNode &n, const std::vector<uint8_t> &req, bool funct
         if (!ecu.obdMultiPid) { refuse(0x12); return; }
         static int dropMulti = 0;
         if (ecu.dropReplyEveryN && ++dropMulti % ecu.dropReplyEveryN == 0) return;
+        if (ecu.obdMultiLose > 0) { ecu.obdMultiLose--; return; }
         std::vector<uint8_t> r = {0x41};
-        for (size_t i = 1; i < req.size(); i++) {
+        for (size_t i = 1; i < req.size() && (int)i <= ecu.obdMultiMax; i++) {
             const uint8_t pid = req[i];
             uint8_t d[4];
             if ((pid & 0x1F) == 0 && pid <= 0xC0) {
@@ -1422,7 +1497,7 @@ static void nodeHandle(IsoNode &n, const std::vector<uint8_t> &req, bool functio
         return;
     }
     const bool tcm = &n == &s_tcmNode;
-    if (!tcm && (req[0] == 0xAA || req[0] == 0xA8)) {
+    if (!tcm && (req[0] == 0xAA || req[0] == 0xA8 || req[0] == 0xA0)) {
         if (!functional && ecu.ssmEnabled) ssmHandle(req);
         else if (!functional && ecu.ssmRefuse)
             nodeSend(n, {0x7F, req[0], 0x11}, simrtos::nowUs() + ecu.replyLatencyUs);
@@ -1443,7 +1518,8 @@ static void nodeFrame(IsoNode &n, const twai_message_t &m, bool functional) {
         if (!n.tx.waitingFc) { simLog('E', "SIM-BUG: flow control to the %s with no reply in progress", n.name); return; }
         if ((m.data[0] & 0x0F) == 2) { n.tx.waitingFc = false; return; }   // overflow: abort
         n.tx.waitingFc = false;
-        uint64_t t = now + 500;
+        const bool ecm = &n == &s_ecmNode;
+        uint64_t t = now + (ecm ? ecu.cfFirstUs : 500);
         static int replies = 0;
         size_t end = n.tx.msg.size();
         // Cut: after its first consecutive frame - or, for a reply that would
@@ -1458,7 +1534,7 @@ static void nodeFrame(IsoNode &n, const twai_message_t &m, bool functional) {
             std::memcpy(&cf.data[1], &n.tx.msg[n.tx.off], k);
             n.tx.off += k;
             schedule(t, cf);
-            t += 600;
+            t += ecm ? ecu.cfGapUs : 600;
         }
         return;
     }

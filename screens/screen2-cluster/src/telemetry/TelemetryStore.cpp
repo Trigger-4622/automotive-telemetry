@@ -13,34 +13,35 @@ void TelemetryStore::begin(float emaAlpha, uint32_t staleTimeoutMs) {
 }
 
 TelemetryStore::Slot *TelemetryStore::find(uint16_t id) {
-    // Slots are claimed in order and never given back, so the first free one
-    // ends the search: a packet's lookups (under the spinlock, interrupts off)
-    // cost the metrics heard, not all MAX_SLOTS.
-    for (auto &s : _slots) {
-        if (!s.used) return nullptr;
-        if (s.id == id) return &s;
+    if (_used && _slots[0].id == id) return &_slots[0];
+    for (size_t p = placeOf(id);; p = (p + 1) % PLACES) {     // half of them are free: it ends
+        const uint8_t i = _where[p];
+        if (!i) return nullptr;
+        if (_slots[i].id == id) return &_slots[i];
     }
-    return nullptr;
 }
 
 TelemetryStore::Slot *TelemetryStore::findOrAlloc(uint16_t id) {
     Slot *slot = find(id);
     if (slot) return slot;
-    for (auto &s : _slots) {
-        if (!s.used) {
-            s = Slot{};
-            s.used    = true;
-            s.id      = id;
-            // Unset, so the first valid value seeds the average. Slot{} left
-            // it at 0, which made every gauge glide up from zero on first
-            // contact: 90 degrees of coolant read 31 at first.
-            s.ema     = NAN;
-            s.display = NAN;   // first sample() snaps straight to the EMA
-            s.peak    = -INFINITY;
-            return &s;
-        }
+    if (_used >= MAX_SLOTS) return nullptr;    // every slot in use — ignore extras
+    Slot &s = _slots[_used];
+    s = Slot{};
+    s.used    = true;
+    s.id      = id;
+    // Unset, so the first valid value seeds the average. Slot{} left
+    // it at 0, which made every gauge glide up from zero on first
+    // contact: 90 degrees of coolant read 31 at first.
+    s.ema     = NAN;
+    s.display = NAN;   // first sample() snaps straight to the EMA
+    s.peak    = -INFINITY;
+    if (_used) {
+        size_t p = placeOf(id);
+        while (_where[p]) p = (p + 1) % PLACES;
+        _where[p] = (uint8_t)_used;
     }
-    return nullptr;            // every slot in use — ignore extras
+    _used++;
+    return &s;
 }
 
 void TelemetryStore::ingestRaw(const uint8_t *mac, const uint8_t *data, int len) {
@@ -63,20 +64,19 @@ void TelemetryStore::ingestRaw(const uint8_t *mac, const uint8_t *data, int len)
         pkt->sequence_id > _stats.lastSequenceId + 1) {
         _stats.packetsDropped += pkt->sequence_id - _stats.lastSequenceId - 1;
     }
+    if (_stats.packetsReceived && now - _stats.lastRxMs > DRIVE_GAP_MS)
+        for (uint16_t i = 0; i < _used; i++) _slots[i].counted = 0;
     _stats.lastSequenceId = pkt->sequence_id;
     _stats.packetsReceived++;
     _stats.lastRxMs = now;
     _windowCount++;
     if (now - _windowStartMs >= 1000) {
-        // Guard the divisor explicitly rather than via max(): uint32_t is
-        // `unsigned int` on Xtensa and the literal 1UL is `unsigned long`, so
-        // template deduction fails there even though it compiled on RISC-V.
         const uint32_t span = now - _windowStartMs;
-        _stats.packetsPerSecond =
-            _windowCount * 1000.0f / (float)(span ? span : 1u);
+        _stats.packetsPerSecond = _windowCount * 1000.0f / (float)(span ? span : 1u);
         _windowStartMs = now;
         _windowCount   = 0;
     }
+    portEXIT_CRITICAL(&_mux);
 
     // ---- metric ingestion ---------------------------------------------------
     for (uint8_t i = 0; i < pkt->metric_count; i++) {
@@ -84,13 +84,18 @@ void TelemetryStore::ingestRaw(const uint8_t *mac, const uint8_t *data, int len)
         // Not a number, or infinite: no value at all. An infinity would stick
         // as the peak for good (a peak only rises) and poison the average.
         if (!isfinite(e.value)) continue;
+        portENTER_CRITICAL(&_mux);
         Slot *s = findOrAlloc(e.metric_id);
-        if (!s) continue;
+        if (!s) { portEXIT_CRITICAL(&_mux); continue; }
 
         s->flags        = e.flags;
         s->lastUpdateMs = now;
         s->srcMs        = pkt->timestamp_ms;
         if (e.flags & METRIC_FLAG_VALID) {
+            // As a counter: what it went up by, or - lower than it was: begun
+            // anew - what it has counted since.
+            if (e.value > s->raw)      s->counted += e.value - s->raw;
+            else if (e.value < s->raw && e.value > 0) s->counted += e.value;
             s->raw = e.value;
             // Exponential moving average at packet rate
             s->ema = isnan(s->ema) ? e.value
@@ -98,26 +103,31 @@ void TelemetryStore::ingestRaw(const uint8_t *mac, const uint8_t *data, int len)
             if (e.value > s->peak) s->peak = e.value;
             if (e.flags & METRIC_FLAG_NIGHT) night = true;
         }
+        portEXIT_CRITICAL(&_mux);
     }
     _night = night;
-
-    portEXIT_CRITICAL(&_mux);
 }
 
-bool TelemetryStore::sample(uint16_t id, float lerpFactor, MetricSample &out) {
-    const uint32_t now = millis();
+bool TelemetryStore::sample(uint16_t id, float lerpFactor, MetricSample &out, uint8_t tick) {
     bool found = false;
 
     portENTER_CRITICAL(&_mux);
+    const uint32_t now = millis();             // under the lock. Read before it, a packet
+                                               // that came in between was "newer than now":
+                                               // 49 days old, and the gauge "--" for a tick
     Slot *s = find(id);
     if (s) {
         // Linear interpolation toward the EMA target, one UI tick's worth.
-        if (isnan(s->display)) s->display = s->ema;
-        else                   s->display += (s->ema - s->display) * lerpFactor;
+        if (!tick || tick != s->tick) {
+            s->tick = tick;
+            if (isnan(s->display)) s->display = s->ema;
+            else if (s->display != s->ema) s->display += (s->ema - s->display) * lerpFactor;
+        }
 
         out.value = s->display;
         out.raw   = s->raw;
         out.peak  = s->peak;
+        out.counted = s->counted;
         out.flags = s->flags;
         out.stale = (now - s->lastUpdateMs) > _staleMs;
         found = true;
@@ -127,15 +137,18 @@ bool TelemetryStore::sample(uint16_t id, float lerpFactor, MetricSample &out) {
 }
 
 bool TelemetryStore::peek(uint16_t id, MetricSample &out) {
-    const uint32_t now = millis();
     bool found = false;
 
     portENTER_CRITICAL(&_mux);
+    const uint32_t now = millis();             // under the lock. Read before it, a packet
+                                               // that came in between was "newer than now":
+                                               // 49 days old, and the gauge "--" for a tick
     Slot *s = find(id);
     if (s) {
         out.value = isnan(s->display) ? s->ema : s->display;
         out.raw   = s->raw;
         out.peak  = s->peak;
+        out.counted = s->counted;
         out.flags = s->flags;
         out.stale = (now - s->lastUpdateMs) > _staleMs;
         found = true;
@@ -145,9 +158,9 @@ bool TelemetryStore::peek(uint16_t id, MetricSample &out) {
 }
 
 bool TelemetryStore::stamped(uint16_t id, float &raw, uint32_t &masterMs) {
-    const uint32_t now = millis();
     bool ok = false;
     portENTER_CRITICAL(&_mux);
+    const uint32_t now = millis();
     Slot *s = find(id);
     if (s && (s->flags & METRIC_FLAG_VALID) && now - s->lastUpdateMs <= _staleMs) {
         raw      = s->raw;
@@ -159,11 +172,11 @@ bool TelemetryStore::stamped(uint16_t id, float &raw, uint32_t &masterMs) {
 }
 
 size_t TelemetryStore::snapshot(MetricView *out, size_t max) {
-    const uint32_t now = millis();
     size_t n = 0;
     portENTER_CRITICAL(&_mux);
-    for (auto &s : _slots) {
-        if (!s.used || n >= max) continue;
+    const uint32_t now = millis();
+    for (uint16_t i = 0; i < _used && n < max; i++) {
+        const Slot &s = _slots[i];
         out[n].id    = s.id;
         out[n].raw   = s.raw;
         out[n].peak  = s.peak;
@@ -177,14 +190,13 @@ size_t TelemetryStore::snapshot(MetricView *out, size_t max) {
 
 void TelemetryStore::resetPeaks() {
     portENTER_CRITICAL(&_mux);
-    for (auto &s : _slots)
-        if (s.used) s.peak = s.raw;
+    for (uint16_t i = 0; i < _used; i++) _slots[i].peak = _slots[i].raw;
     portEXIT_CRITICAL(&_mux);
 }
 
 bool TelemetryStore::linkUp() const {
-    return _stats.packetsReceived > 0 &&
-           (millis() - _stats.lastRxMs) < _staleMs;
+    const uint32_t at = _stats.lastRxMs;       // the stamp, then the clock
+    return _stats.packetsReceived > 0 && millis() - at < _staleMs;
 }
 
 String TelemetryStore::peerMac() {

@@ -3,8 +3,8 @@
  * @brief AP, REST API and the embedded configuration page.
  *
  * The page source lives in the project as a readable HTML file and is folded
- * into this file by a build script; what is compiled is the single string
- * below. Four tabs: Dashboard (what is happening, in plain words), Bus (the
+ * into this file by a build script, compressed; what is compiled is the one
+ * array below. Four tabs: Dashboard (what is happening, in plain words), Bus (the
  * raw traffic and hand mapping), Sources (where each value comes from, in the
  * order the master prefers them) and Settings.
  */
@@ -14,6 +14,7 @@
 #include <DNSServer.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#include <lwip/sockets.h>
 
 #include <LittleFS.h>
 
@@ -56,29 +57,112 @@ static size_t parseHexBytes(const char *s, uint8_t *out, size_t maxBytes) {
 WebPortal Portal;
 
 /**
- * The library's server handles one connection at a time, and one that has
- * connected but not yet sent its request holds every other one up for up to
- * HTTP_MAX_DATA_WAIT (5 s). Browsers open such connections ahead of need
- * (Chrome's preconnect), so the page's requests queued behind an idle socket
- * and the portal froze for seconds at a time. Here that socket is let go as
- * soon as another connection is waiting; a browser opens a fresh one when it
- * has something to ask.
+ * The library's server handles one connection at a time, in the loop task, and
+ * waits for the other end in ways that matter in a car (core 2.0.17; found by
+ * reading it, 2026-12-23):
+ *
+ *  - One that has connected but not yet sent its request holds every other one
+ *    up for up to HTTP_MAX_DATA_WAIT (5 s). Browsers open such connections
+ *    ahead of need (Chrome's preconnect), so the page's requests queued behind
+ *    an idle socket and the portal froze for seconds at a time. Let go here as
+ *    soon as another connection is waiting; a browser opens a fresh one when
+ *    it has something to ask.
+ *  - A request of which only a part has come is read in a loop that never gives
+ *    the core back (Stream::timedRead), up to 5 s a line - and 5 s without core
+ *    0's idle task is a watchdog restart, in the middle of a drive. So the
+ *    library is handed a request only once its head and the first of its body
+ *    are there (requestArrived), and waits less for the rest: the most a request
+ *    that is none can come to is four such waits.
+ *  - A phone out of range still looks connected: TCP's keep-alive asks after
+ *    two hours. An upload it was in the middle of was waited for that long, and
+ *    meanwhile nothing of the loop task ran - no portal, no saving, and the
+ *    master would not sleep. Asked after 5 s now, given up after 13.
  */
 class PortalServer : public WebServer {
 public:
     using WebServer::WebServer;
     void handleClient() {
-        if (_currentStatus == HC_WAIT_READ && millis() - _statusChange >= IDLE_MS &&
-            !_currentClient.available() && _server.hasClient()) {
-            _currentClient.stop();
-            _currentClient = WiFiClient();
-            _currentStatus = HC_NONE;
+        if (_currentStatus == HC_NONE && _server.hasClient()) {
+            _currentClient = _server.available();
+            if (_currentClient) {
+                int idle = 5, every = 2, probes = 4;           // seconds, seconds, how many
+                _currentClient.setOption(TCP_KEEPIDLE, &idle);
+                _currentClient.setOption(TCP_KEEPINTVL, &every);
+                _currentClient.setOption(TCP_KEEPCNT, &probes);
+                _currentStatus = HC_WAIT_READ;
+                _statusChange = millis();
+                _have = 0;
+            }
         }
+        if (_currentStatus == HC_WAIT_READ && _currentClient.connected()) {
+            const bool some = _currentClient.available() > 0;
+            if (!some || !requestArrived()) {
+                const uint32_t patience = !_server.hasClient() ? HTTP_MAX_DATA_WAIT : some ? PART_MS : IDLE_MS;
+                if (millis() - _statusChange >= patience) {
+                    _currentClient.stop();
+                    _currentStatus = HC_NONE;
+                }
+                return;
+            }
+        }
+        _currentClient.Stream::setTimeout(_waitMs);
         WebServer::handleClient();
     }
+
+    /**
+     * The piece of an upload that has just come, to @p take: a form's file (the
+     * page's) and a bare body (curl's) alike. The library keeps one or the
+     * other, and upload() or raw() asked for the one it has not is a null
+     * reference: a firmware sent as a bare body restarted the master.
+     */
+    void piece(void (*take)(HTTPRawStatus, const uint8_t *, size_t)) {
+        if (_currentUpload) {
+            const HTTPUpload &u = *_currentUpload;
+            take(u.status == UPLOAD_FILE_START ? RAW_START : u.status == UPLOAD_FILE_WRITE ? RAW_WRITE
+                 : u.status == UPLOAD_FILE_END ? RAW_END : RAW_ABORTED, u.buf, u.currentSize);
+        } else if (_currentRaw) {
+            take(_currentRaw->status, _currentRaw->buf, _currentRaw->currentSize);
+        }
+    }
 private:
-    /** A request normally follows its connection within milliseconds. */
-    static constexpr uint32_t IDLE_MS = 150;
+    /** A request normally follows its connection within milliseconds; the rest
+     *  of one within a second, whatever the link had to send again. */
+    static constexpr uint32_t IDLE_MS = 150, PART_MS = 2000;
+    /** As much of a body as an upload's own headings take. */
+    static constexpr size_t BODY_FIRST = 512;
+
+    size_t   _have   = 0;                 ///< What had come at the last look...
+    uint32_t _haveMs = 0;                 ///< ...and since when no more has.
+    uint32_t _waitMs = 800;               ///< The library's wait for the next byte.
+
+    bool requestArrived() {
+        const size_t have = _currentClient.available();
+        const uint32_t now = millis();
+        if (have != _have) { _have = have; _haveMs = now; }
+        // Only looked at: the library reads it.
+        char b[1024];
+        const int n = recv(_currentClient.fd(), b, sizeof b - 1, MSG_PEEK | MSG_DONTWAIT);
+        if (n <= 0) return false;
+        b[n] = '\0';
+        const char *end = strstr(b, "\r\n\r\n");
+        if (!end) {
+            // lwIP shows the first segment, and there is more behind it: a head
+            // sent in pieces, or no request at all. Once nothing more comes, with
+            // little patience: its lines are waited for one by one.
+            _waitMs = 300;
+            return have > (size_t)n && now - _haveMs > 200;
+        }
+        _waitMs = 800;
+        size_t body = 0;
+        static const char KEY[] = "content-length:";
+        for (const char *l = b; l < end; ) {
+            size_t k = 0;
+            while (KEY[k] && tolower((unsigned char)l[k]) == KEY[k]) k++;
+            if (!KEY[k]) { body = strtoul(l + k, nullptr, 10); break; }
+            l = strstr(l, "\r\n") + 2;                          // at the latest end's own
+        }
+        return have >= (size_t)(end + 4 - b) + (body < BODY_FIRST ? body : BODY_FIRST);
+    }
 };
 
 static PortalServer s_server(80);
@@ -89,7 +173,9 @@ static DNSServer s_dns;
  * only when the firmware does, and keeping it here means the master needs no
  * `uploadfs` step — see the note in MasterConfig.h about why that matters.
  */
-static const char PORTAL_HTML[] PROGMEM = R"HTML(@@PAGE@@)HTML";
+/** Compressed only: every browser takes it so, and the plain copy beside it was
+ *  195 KB of every firmware - uploaded with each update, and checked by the
+ *  boot loader at every start. */
 static const uint8_t PORTAL_HTML_GZ[] PROGMEM = {@@PAGE_GZ@@};
 
 void WebPortal::begin() {
@@ -139,6 +225,8 @@ void WebPortal::loop() {
  * @brief Hands the client one TCP MSS (1436 B) at a time with Nagle disabled.
  *        ArduinoJson writes in small pieces; coalescing with memcpy into exact
  *        lwIP segments avoids per-byte calls and 40-200 ms Nagle stalls.
+ *        A piece that is not taken in the 10 s write() gives it ends the
+ *        answer: the phone is gone, and each piece after it would wait as long.
  */
 class ClientBuffer : public Print {
 public:
@@ -162,27 +250,30 @@ public:
         }
         return n;
     }
-    void push() { if (_n) { _c.write(_b, _n); _n = 0; } }
+    void push() {
+        if (_n && !_gone) _gone = _c.write(_b, _n) != _n;
+        _n = 0;
+    }
 private:
     WiFiClient &_c;
     uint8_t     _b[1436];
     size_t      _n = 0;
+    bool        _gone = false;
 };
 
 /**
- * @brief Send a JSON document to the client. Small/medium replies (<= 1435 B)
- *        serialize once into a stack MSS buffer, skipping the duplicate
- *        measureJson() tree walk; large documents (/api/config, /api/live)
- *        stream directly through ClientBuffer without heap allocation.
+ * @brief Send a JSON document to the client, through one TCP segment's worth
+ *        of stack at a time, no heap. Measured, then written: a try at fitting
+ *        a big one (/api/config, /api/live) into a small buffer first walked
+ *        it a third time. One that ran out of memory is not sent: half a list
+ *        looks like all of it - and the page's Save, which merges its changes
+ *        into the settings it has just read, would drop the signals missing.
  */
 static void __attribute__((noinline)) sendJson(JsonDocument &doc, int code = 200) {
-    char fast[1436];
-    const size_t n = serializeJson(doc, fast, sizeof(fast));
-    if (n < sizeof(fast)) {
-        s_server.client().setNoDelay(true);
-        s_server.setContentLength(n);
-        s_server.send(code, "application/json", "");
-        if (n) s_server.client().write((const uint8_t *)fast, n);
+    s_server.client().setNoDelay(true);
+    if (doc.overflowed()) {
+        log_w("portal: out of memory for an answer");
+        s_server.send(503, "application/json", "{\"error\":\"the master is short of memory - try again\"}");
         return;
     }
     s_server.setContentLength(measureJson(doc));
@@ -195,6 +286,39 @@ static void __attribute__((noinline)) sendJson(JsonDocument &doc, int code = 200
 static void sendOk() {
     s_server.client().setNoDelay(true);
     s_server.send(200, "application/json", "{\"ok\":true}");
+}
+
+/**
+ * @brief A download: @p size bytes as @p read(at, buffer, n) gives them, 2 KB
+ *        at a time from the heap. Ends with the first piece the phone does not
+ *        take (the library's streamFile() goes on to the end of the file, 10 s
+ *        a piece). @p name: what the browser saves it as.
+ */
+template <typename Read>
+static void sendDownload(uint32_t size, const char *none, const char *name, Read read) {
+    uint8_t *buf = size ? (uint8_t *)malloc(2048) : nullptr;
+    if (!buf) {
+        JsonDocument d(memJson());
+        d["error"] = size ? "no memory for the download" : none;
+        sendJson(d, size ? 503 : 404);
+        return;
+    }
+    s_server.sendHeader("Content-Disposition", String("attachment; filename=\"") + name + "\"");
+    s_server.setContentLength(size);
+    s_server.send(200, "application/octet-stream", "");
+    WiFiClient client = s_server.client();
+    for (uint32_t at = 0; at < size && client.connected();) {
+        const size_t n = size - at < 2048 ? size - at : 2048;
+        if (!read(at, buf, n) || client.write(buf, n) != n) break;
+        at += n;
+    }
+    free(buf);
+}
+/** ...a file's. */
+static void sendDownload(File f, const char *none, const char *name) {
+    sendDownload(f ? f.size() : 0, none, name,
+                 [&f](uint32_t, uint8_t *b, size_t n) { return f.read(b, n) == n; });
+    if (f) f.close();
 }
 
 /*
@@ -328,31 +452,25 @@ static void __attribute__((noinline)) addCensusRows(JsonArray ca, bool edges) {
 }
 
 void WebPortal::setupRoutes() {
-    static const char *HEADERS[] = {"Content-Type", "If-None-Match", "Accept-Encoding"};
-    s_server.collectHeaders(HEADERS, 3);
+    static const char *HEADERS[] = {"If-None-Match"};
+    s_server.collectHeaders(HEADERS, 1);
 
     s_server.on("/", HTTP_GET, []() {
         FwStatus fs;
         fwStatus(fs);
-        const bool gz = s_server.header("Accept-Encoding").indexOf("gzip") >= 0;
         char etag[44];
-        snprintf(etag, sizeof etag, "\"p-%s-%u%s\"", fs.build[0] ? fs.build : "0",
-                 (unsigned)sizeof(PORTAL_HTML_GZ), gz ? "-gz" : "");
+        snprintf(etag, sizeof etag, "\"p-%s-%u\"", fs.build[0] ? fs.build : "0",
+                 (unsigned)sizeof(PORTAL_HTML_GZ));
         s_server.client().setNoDelay(true);
         s_server.sendHeader("ETag", etag);
         s_server.sendHeader("Cache-Control", "no-cache");
-        s_server.sendHeader("Vary", "Accept-Encoding");
         if (s_server.header("If-None-Match") == etag) {
             s_server.send(304, "text/plain", "");
             return;
         }
-        if (gz) {
-            s_server.sendHeader("Content-Encoding", "gzip");
-            s_server.send_P(200, "text/html; charset=utf-8",
-                            (const char *)PORTAL_HTML_GZ, sizeof(PORTAL_HTML_GZ));
-            return;
-        }
-        s_server.send_P(200, "text/html; charset=utf-8", PORTAL_HTML);
+        s_server.sendHeader("Content-Encoding", "gzip");
+        s_server.send_P(200, "text/html; charset=utf-8",
+                        (const char *)PORTAL_HTML_GZ, sizeof(PORTAL_HTML_GZ));
     });
 
     s_server.on("/api/config", HTTP_GET, []() {
@@ -383,18 +501,7 @@ void WebPortal::setupRoutes() {
         JsonDocument d(memJson());
         d["error"] = why;
         sendJson(d, 400);
-    }, []() {
-        // A form's file (the page) or a bare body (anything else): the server
-        // keeps one or the other, and says which only in the content type.
-        if (s_server.header("Content-Type").startsWith("multipart/")) {
-            HTTPUpload &u = s_server.upload();
-            upChunk(u.status == UPLOAD_FILE_START ? RAW_START : u.status == UPLOAD_FILE_WRITE ? RAW_WRITE
-                    : u.status == UPLOAD_FILE_END ? RAW_END : RAW_ABORTED, u.buf, u.currentSize);
-        } else {
-            HTTPRaw &r = s_server.raw();
-            upChunk(r.status, r.buf, r.currentSize);
-        }
-    });
+    }, []() { s_server.piece(upChunk); });
 
     /*
      * Everything the Dashboard, Sources and Settings tabs show, in one
@@ -578,6 +685,7 @@ void WebPortal::setupRoutes() {
         o["lat"]       = st.obdLatUs / 1000.0f;
         o["lat_max"]   = st.obdLatMaxUs / 1000.0f;
         o["late"]      = st.obdLate;
+        o["multi"]     = st.obdMulti;
 
         JsonObject so = doc["ssm"].to<JsonObject>();
         so["answers"]   = st.ssmAnswers;
@@ -595,6 +703,7 @@ void WebPortal::setupRoutes() {
         so["nrc"]       = ss.nrcs;
         so["refused"]   = ss.refused;
         so["batch"]     = ss.batch;
+        so["block"]     = ss.block;
         so["last_err"]  = ss.lastErr;
 
         JsonObject e = doc["esp"].to<JsonObject>();
@@ -668,9 +777,10 @@ void WebPortal::setupRoutes() {
      * flash, so one drive can say which fault it is.
      */
     s_server.on("/api/evlog", HTTP_GET, []() {
+        static constexpr size_t MAX_EV = 48;
+        EvView *ev = (EvView *)malloc(MAX_EV * sizeof(EvView));    // for this answer only
+        const size_t n = ev ? masterEventLog(ev, MAX_EV) : 0;
         JsonDocument doc(memJson());
-        static EvView ev[48];
-        const size_t n = masterEventLog(ev, 48);
         doc["now"] = millis();
         JsonArray a = doc["events"].to<JsonArray>();
         for (size_t i = 0; i < n; i++) {
@@ -682,6 +792,7 @@ void WebPortal::setupRoutes() {
             o["a"]   = ev[i].a;
             o["b"]   = ev[i].b;
         }
+        free(ev);
         sendJson(doc);
     });
     /*
@@ -773,10 +884,8 @@ void WebPortal::setupRoutes() {
         char why[80];
         if (masterServiceReset(why, sizeof why)) { sendOk(); return; }
         JsonDocument d(memJson());
-        d["error"] = why;
-        String out;
-        serializeJson(d, out);
-        s_server.send(409, "application/json", out);
+        d["error"] = (const char *)why;
+        sendJson(d, 409);
     });
 
     s_server.on("/api/logs", HTTP_GET, []() {
@@ -817,14 +926,8 @@ void WebPortal::setupRoutes() {
     s_server.on("/api/log", HTTP_GET, []() {
         char path[32];
         driveLogFlush();                       // the rows still in RAM, too
-        if (!driveLogPath(s_server.arg("f").c_str(), path, sizeof path)) {
-            s_server.send(404, "application/json", "{\"error\":\"no such log\"}");
-            return;
-        }
-        File f = driveLogOpen(path);         // on the logs' own partition
-        if (!f) { s_server.send(404, "application/json", "{\"error\":\"no such log\"}"); return; }
-        s_server.streamFile(f, "application/octet-stream");
-        f.close();
+        const bool ok = driveLogPath(s_server.arg("f").c_str(), path, sizeof path);
+        sendDownload(ok ? driveLogOpen(path) : File(), "no such log", ok ? strrchr(path, '/') + 1 : "");
     });
     s_server.on("/api/log/delete", HTTP_POST, []() {
         if (driveLogDelete(s_server.arg("f").c_str())) sendOk();
@@ -1106,27 +1209,10 @@ void WebPortal::setupRoutes() {
         d["error"] = why;
         sendJson(d, 409);
     });
-    // The header sector and every record so far, read 2 KB at a time (from
-    // the heap for the length of the download).
+    // The header sector and every record so far.
     s_server.on("/api/rawrec/file", HTTP_GET, []() {
         rawRecFlush();
-        const uint32_t size = rawRecSize();
-        uint8_t *buf = size ? (uint8_t *)malloc(2048) : nullptr;
-        if (!buf) {
-            s_server.send(size ? 503 : 404, "application/json",
-                          size ? "{\"error\":\"no memory for the download\"}" : "{\"error\":\"no recording\"}");
-            return;
-        }
-        s_server.sendHeader("Content-Disposition", "attachment; filename=\"canrec.bin\"");
-        s_server.setContentLength(size);
-        s_server.send(200, "application/octet-stream", "");
-        WiFiClient client = s_server.client();
-        for (uint32_t at = 0; at < size && client.connected();) {
-            const size_t n = size - at < 2048 ? size - at : 2048;
-            if (!rawRecRead(at, buf, n) || client.write(buf, n) != n) break;
-            at += n;
-        }
-        free(buf);
+        sendDownload(rawRecSize(), "no recording", "canrec.bin", rawRecRead);
     });
     /*
      * The black box (PSRAM): straight from PSRAM as a file of the recording's
@@ -1134,32 +1220,12 @@ void WebPortal::setupRoutes() {
      * partition, downloaded or deleted.
      */
     s_server.on("/api/rawrec/bb", HTTP_GET, []() {
-        const uint32_t size = rawRecBbSize();
-        uint8_t *buf = size ? (uint8_t *)malloc(2048) : nullptr;
-        if (!buf) {
-            s_server.send(size ? 503 : 404, "application/json",
-                          size ? "{\"error\":\"no memory for the download\"}" : "{\"error\":\"no black box\"}");
-            return;
-        }
-        s_server.sendHeader("Content-Disposition", "attachment; filename=\"blackbox.rec\"");
-        s_server.setContentLength(size);
-        s_server.send(200, "application/octet-stream", "");
-        WiFiClient client = s_server.client();
-        for (uint32_t at = 0; at < size && client.connected();) {
-            const size_t n = size - at < 2048 ? size - at : 2048;
-            if (!rawRecBbRead(at, buf, n) || client.write(buf, n) != n) break;
-            at += n;
-        }
-        free(buf);
+        sendDownload(rawRecBbSize(), "no black box", "blackbox.rec", rawRecBbRead);
     });
     s_server.on("/api/rawrec/bb/keep", HTTP_POST, []() { rawRecTrigger(BBW_MANUAL); sendOk(); });
     s_server.on("/api/rawrec/bb/resume", HTTP_POST, []() { rawRecBbResume(); sendOk(); });
     s_server.on("/api/rawrec/bb/saved", HTTP_GET, []() {
-        File f = driveLogAuxOpen(rawRecBbSavedPath());
-        if (!f) { s_server.send(404, "application/json", "{\"error\":\"no black box saved\"}"); return; }
-        s_server.sendHeader("Content-Disposition", "attachment; filename=\"blackbox-saved.rec\"");
-        s_server.streamFile(f, "application/octet-stream");
-        f.close();
+        sendDownload(driveLogAuxOpen(rawRecBbSavedPath()), "no black box saved", "blackbox-saved.rec");
     });
     s_server.on("/api/rawrec/bb/delete", HTTP_POST, []() {
         driveLogAuxRemove(rawRecBbSavedPath());
@@ -1276,35 +1342,34 @@ void WebPortal::setupRoutes() {
     static bool s_updOk = false;
     static char s_updWhy[96] = "";
     s_server.on("/api/update", HTTP_POST, []() {
-        if (!s_updOk) {
-            JsonDocument d(memJson());
-            d["error"] = s_updWhy[0] ? s_updWhy : "no firmware received";
-            String out;
-            serializeJson(d, out);
-            s_server.send(409, "application/json", out);
-            return;
-        }
-        masterPlannedRestart(sendOk);
+        const bool ok = s_updOk;
+        s_updOk = false;
+        if (ok) { masterPlannedRestart(sendOk); return; }
+        JsonDocument d(memJson());
+        d["error"] = s_updWhy[0] ? (const char *)s_updWhy : "no firmware received";
+        s_updWhy[0] = '\0';
+        sendJson(d, 409);
     }, []() {
         // Called as the upload arrives: the whole of it, before the answer above.
-        HTTPUpload &up = s_server.upload();
-        switch (up.status) {
-            case UPLOAD_FILE_START:
-                s_updWhy[0] = '\0';
-                s_updOk = fwUpdateBegin(s_updWhy, sizeof s_updWhy);
-                break;
-            case UPLOAD_FILE_WRITE:
-                if (s_updOk) s_updOk = fwUpdateWrite(up.buf, up.currentSize, s_updWhy, sizeof s_updWhy);
-                break;
-            case UPLOAD_FILE_END:
-                if (s_updOk) s_updOk = fwUpdateEnd(s_updWhy, sizeof s_updWhy);
-                break;
-            default:                                  // UPLOAD_FILE_ABORTED: the connection went
-                fwUpdateAbort();
-                s_updOk = false;
-                snprintf(s_updWhy, sizeof s_updWhy, "the upload was cut off");
-                break;
-        }
+        s_server.piece([](HTTPRawStatus st, const uint8_t *buf, size_t n) {
+            switch (st) {
+                case RAW_START:
+                    s_updWhy[0] = '\0';
+                    s_updOk = fwUpdateBegin(s_updWhy, sizeof s_updWhy);
+                    break;
+                case RAW_WRITE:
+                    if (s_updOk) s_updOk = fwUpdateWrite(buf, n, s_updWhy, sizeof s_updWhy);
+                    break;
+                case RAW_END:
+                    if (s_updOk) s_updOk = fwUpdateEnd(s_updWhy, sizeof s_updWhy);
+                    break;
+                case RAW_ABORTED:                         // the connection went
+                    fwUpdateAbort();
+                    s_updOk = false;
+                    snprintf(s_updWhy, sizeof s_updWhy, "the upload was cut off");
+                    break;
+            }
+        });
     });
 
     s_server.on("/api/reboot", HTTP_POST, []() { masterPlannedRestart(sendOk); });

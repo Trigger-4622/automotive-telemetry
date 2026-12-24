@@ -97,7 +97,7 @@ Do **not** run `pio run -t uploadfs` on either display; it wipes their settings 
 ```bash
 # Host simulators (no hardware needed)
 SKIP_PIO=1 bash scripts/cloud-setup.sh --force   # once on Linux
-python3 scripts/test_all.py                      # sync + master + master-psram + screen1 + screen2 + nodes
+python3 scripts/test_all.py                      # sync + master + master-psram + master-asan + screen1 + screen2 + nodes
 ```
 
 GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs all five test suites and builds all three firmwares - the master also as its generic and Subaru forks - on every PR and push to `main`, attaching screen renders and the OTA `master-firmware` binary (and one per fork). A pull request from `general` must also leave the 2010 Legacy's master frame-for-frame the same as `main` ([`scripts/owner_car_unchanged.py`](scripts/owner_car_unchanged.py)).

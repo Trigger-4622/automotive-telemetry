@@ -9,6 +9,7 @@
 #include <esp_heap_caps.h>
 
 #include "ConfigManager.h"
+#include "FastDraw.h"
 #include "PsramSupport.h"
 
 DisplayManager Display;
@@ -197,6 +198,7 @@ void DisplayManager::begin() {
     _dispDrv.rounder_cb = rounderCb;
     _dispDrv.draw_buf  = &_drawBuf;
     _dispDrv.user_data = this;
+    fastDrawInstall(&_dispDrv);
     _disp = lv_disp_drv_register(&_dispDrv);
 
     registerLvglFilesystem();

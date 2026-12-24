@@ -23,6 +23,12 @@ reference ran as another fork (generic, subaru) drive other cars: they are
 listed with their differences, which work for other cars is meant to make,
 and not counted against his.
 
+A scenario stops at the first turn of the master's own loop past its time. A
+change that has the loop wait a few milliseconds somewhere has it stop that much
+later, with a frame or two more at the end: when the totals differ both are run
+again frame by frame, and one whose every frame up to there is the same, at the
+same moment, is the same ("same~", and how much longer it ran).
+
 The reference is checked out into a temporary git worktree (never the branch
 itself) and gets two one-line hooks and sim_trace.cpp, test-harness files
 only. Needs what master/test_host/run.py needs (g++, ArduinoJson from one
@@ -159,6 +165,22 @@ def fork_of(head):
     return parts.get("fork", OWNER)
 
 
+def runs_on(a, b):
+    """How two full traces that differ go on after the last frame they share, if
+    that is all there is to it: "this checkout 12 ms", or None."""
+    says = []
+    for kind in "TR":                                   # the bus, the radio
+        x = [line for line in a if line.startswith(kind)]
+        y = [line for line in b if line.startswith(kind)]
+        n = min(len(x), len(y))
+        if not n or x[:n] != y[:n]:
+            return None
+        if len(x) != len(y):
+            who, more = ("this checkout", x) if len(x) > n else ("the reference", y)
+            says.append("%s %.0f ms" % (who, (int(more[-1].split()[1]) - int(more[n - 1].split()[1])) / 1000))
+    return ", ".join(sorted(set(says))) or None
+
+
 def first_difference(a, b):
     for i, (x, y) in enumerate(zip(a, b)):
         if x != y:
@@ -203,7 +225,7 @@ def main():
                 jobs.append((ex.submit(run_traced, ref_mod, ref_env, n, cfg, out_ref, full),
                              ex.submit(run_traced, here_mod, here_env, n, cfg, out_here, full)))
             same, differ, broken, other, otherDiffer = [], [], [], [], []
-            for jr, jh in jobs:
+            for (n, cfg), (jr, jh) in zip(runs, jobs):
                 lr, cr, hr, br = jr.result()
                 _, ch, hh, bh = jh.result()
                 sr, sh = summary(hr), summary(hh)
@@ -222,6 +244,17 @@ def main():
                 if sr == sh:
                     same.append(lr)
                     print("  same %-44s can %s  radio %s" % (lr, sh[0].split(":")[0], sh[1].split(":")[0]))
+                    continue
+                if not full:                            # frame by frame: does one only run on?
+                    fr = ex.submit(run_traced, ref_mod, ref_env, n, cfg, out_ref, True)
+                    fh = ex.submit(run_traced, here_mod, here_env, n, cfg, out_here, True)
+                    br, bh = fr.result()[3], fh.result()[3]
+                on = runs_on(bh, br)
+                for d in (() if a.keep else (out_ref, out_here)):       # a full trace is megabytes
+                    os.remove(os.path.join(d, lr + ".trace"))
+                if on:
+                    same.append(lr)
+                    print("  same~ %-43s every frame; %s longer" % (lr, on))
                 else:
                     differ.append(lr)
                     print("  DIFF %-44s can %s vs %s, radio %s vs %s" % (

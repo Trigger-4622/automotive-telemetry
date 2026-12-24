@@ -21,12 +21,15 @@ values), sharing `nodes/lib/TelemetryListener/`.
 
 ```bash
 python scripts/test_all.py                    # everything: sync checks + the harnesses
-python scripts/test_all.py sync master        # or any of: sync master master-psram screen1 screen2 nodes
+python scripts/test_all.py sync master        # or any of: sync master master-psram master-asan screen1 screen2 nodes
 python nodes/test_host/run.py                 # the listener nodes' logic (listener, relay rules, Home Assistant)
 python3 -m platformio run -d nodes/home-station   # a listener node's firmware (also nodes/relay-controller)
 python scripts/check_sync.py                  # just the copies-and-generated-files rules below
 python master/test_host/run.py [scenario] [-v]                 # master in a simulated car (device_config: every fixture)
 python master/test_host/run.py --psram                         # ...every scenario on a module with 8 MB of PSRAM
+python master/test_host/run.py --asan                          # ...with the memory-error detector (a write past a buffer; own build directory)
+FUZZ_SEED=7 python master/test_host/run.py --asan fuzz_day fuzz_portal   # another random run (also fuzz_bus _settings _stored _elm); without it the suite's own, always the same
+python master/test_host/portal_live.py                         # the master's portal in a browser, on the simulated car (http://localhost:8080; build it with run.py first)
 python master/test_host/run.py portal_teach                    # the portal's teach-by-doing analysis, in Node
 python screens/screen1-round/test_host/run.py [scenario]       # screen renders -> test_host/shots/*.png
 python screens/screen1-round/test_host/run.py studio_page      # the studio page against the firmware, in Node
@@ -40,10 +43,13 @@ python master/test_qemu/run.py --ota                # ...a Wi-Fi firmware update
 python master/test_qemu/run.py --settings cfg.json --upload   # ...the portal's settings upload at falling free heap, now and as it was
 python master/test_qemu/run.py --psram              # ...the PSRAM build on a machine with 8 MB of octal PSRAM
 python master/test_qemu/run.py --psram --blackbox   # ...the black box kept, the car stopping, saved through LittleFS
+python master/test_qemu/run.py --psram --replay d.log --settings cfg.json --profile   # ...what each core is doing, 5,000 looks a second
+python master/test_qemu/trace.py --replay d.log --settings cfg.json --task twai_rx   # every instruction the chip executes for 0.4 s, counted, with its code cache
 python master/tools/build_portal.py           # after editing master/tools/portal_page.html or WebPortal.cpp.in
 python master/tools/known_catalogue.py        # after adding metric IDs to MasterPacket.h
 python master/tools/canrec.py canrec.bin [--events]   # a raw bus recording or a black box (portal Bus tab) -> candump log
 python master/tools/drive_stats.py settings.json drive.log   # what the screens' rules would see in a recorded drive
+python master/tools/drive_stats.py settings.json --layout layout.json drive.log   # ...a layout's rules and lamps played over it: how often, when, how long
 python master/tools/dbc_to_config.py car.dbc [--base settings.json]   # a car's DBC (opendbc) -> the master's signals
 python scripts/make_layouts.py                # the shipped screen layouts (screens/*/layouts/ and vehicles/generic/layouts/), from one script
 ```
@@ -67,7 +73,7 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
    - the latter is shared, so the same file goes in both screens).
 2. `python scripts/test_all.py` must pass before you finish.
 3. Open a pull request and explain what changed and how it was tested. CI
-   (`.github/workflows/ci.yml`) runs `Tests - sync/master/master-psram/screen1/screen2` and
+   (`.github/workflows/ci.yml`) runs `Tests - sync/master/master-psram/master-asan/screen1/screen2` and
    `Build - <project>`; all must be green. Screen renders are attached to the
    run as artifacts - look at them after any UI change.
 4. Say plainly what still needs the hardware: nothing here can flash a board.
@@ -83,11 +89,24 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   anything on `general`: `python scripts/owner_car_unchanged.py` (and
   `--psram`) must report every scenario of `main` that runs as his car the
   same - every CAN frame and ESP-NOW packet his master sends, at the same
-  moment (CI runs it on the `general` pull request). A scenario run as
+  moment (CI runs it on the `general` pull request; `same~`: every one of them,
+  the run only stops some milliseconds later). A scenario run as
   another fork (`vehicleSelect`; the trace's `fork=`) drives another car: it
   is listed, its differences are what work for other cars is meant to make,
   and it does not count. A difference in his is a change to his car: find it
   (`--show <scenario>`) and put it behind a fork, never accept it.
+- **The master passes on what the car says and nothing of its own** ("the master
+  never sends a special signal, other than the signals the ecu gives, it just
+  passes that and stream it on esp now ... All of this kind of logic to find out
+  the counter should be in the screens! That's a law!!", 2026-12-23, when the
+  master had been made to count misfires). No new value worked out by the master
+  - no count, event, total or "just now": what a reading means is for the
+  displays to find out (a counter's rise: `MetricSample::counted` in the
+  screens, a gauge's `"count"`). The values the master
+  already derived by then (power, converter slip, boost, AFR, the road's slope
+  and bank, G until it is taught, the lever and "a door open" from single bits,
+  the oil change, the trouble codes) stay as they are until he decides; none are
+  added.
 - **Never disable or reduce what the master does on the active bus.** New
   safety behaviour must add to it (the bus guard, the power-on settle wait,
   listen-only are all opt-out-able extras), never remove requests or learning.
@@ -98,7 +117,12 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   migration that touches only what changed, and never re-seed tables for a
   newer version (that once erased every learned signal). The harness scenario
   `device_config` replays every settings file read off the car
-  (`master/test_host/fixtures/`) and must show 0 differences for each.
+  (`master/test_host/fixtures/`) and must show 0 differences for each. The
+  settings before the last save stay beside them (`/config.bak`), a file that
+  will not read is set aside (`/config.bad`), and a boot takes the first of
+  config.json, config.tmp and config.bak that reads (`config_unreadable`); one
+  that did not read for want of memory is never written over by a save of the
+  master's own, whatever stands in for it that boot (`_keepStored`).
 - **Colours: the round screen's cyan scheme is the reference.**
   `include/Palette.h` is identical in both screens; an amber re-theme was
   rejected outright. Match the round board, don't redesign it.
@@ -123,7 +147,8 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   project includes it (DiagCodes.cpp, Telltales.cpp, HomePublish.cpp).
 - Shared by the two screens, change both: `include/Palette.h`,
   `include/TelltaleIcons.h`, `src/ui/Telltales.*`, `src/ui/PerfTimer.*`,
-  `src/ui/DriveViews.*`, `src/ui/AutoScreen.*`, `tools/embed_studio.py`, `tools/make_icons.py`,
+  `src/ui/DriveViews.*`, `src/ui/AutoScreen.*`, `src/ui/FastDraw.*`, `src/ui/NumText.h`,
+  `src/telemetry/TelemetryStore.*`, `tools/embed_studio.py`, `tools/make_icons.py`,
   `tools/telltale_icons.json` and all of `test_host/`.
 - Generated, never edit by hand: `master/src/WebPortal.cpp` (from
   `master/tools/portal_page.html` + `WebPortal.cpp.in` via build_portal.py),
@@ -152,6 +177,15 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   in every platformio.ini. Do not upgrade: the ESP-NOW callback signature
   changes in core 3, and the cluster's `GFX Library for Arduino` must stay at
   1.4.9 (later versions need core 3).
+- **All three are compiled for size**, the core's own `-Os`: it comes after
+  `build_flags` on the compiler's line and the last one counts, so the `-O2` there
+  never did anything. With `-Os` in `build_unflags` it does, and buys next to
+  nothing (2026-12-24, `test_qemu/trace.py` and the screens' pages traced alike):
+  5-10 % fewer instructions, and as much again lost to the code cache - 16 KB,
+  a microsecond a miss. The master and the cluster are no faster, the round
+  screen's drawing 6 %, for 73 to 107 KB of flash each (the round's would be 98.6 %
+  full); and at `-O2` the S3's compiler dies on the cluster's `loadScreen()`. What
+  is worth having: fewer things done, and less code touched to do them.
 - LVGL heap is the real limit on the screens. The PC build is 64-bit, so the
   harness estimates device use from `-m32` struct sizes (`boot_all_screens`
   prints it). Check it after any UI addition; the cluster once overflowed.
@@ -169,6 +203,27 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   `addHeavyScreens` and its row of `screenRoom`.
 - LVGL 8 cannot zoom `ALPHA_8BIT` images (draws nothing); U+00B7 is not in the
   fonts (use U+2022).
+- **Drawing on the screens: only what can be seen** (2026-12-24; `src/ui/FastDraw.*`,
+  `NumText.h`, both shared; the harness's README, "the same picture for less").
+  LVGL draws everything whose rectangle touches the area being redrawn, and a
+  dial's ring, arc and ticks have the whole dial for theirs: nine tenths of the
+  race rev counter's work came to nothing. Now they are asked first
+  (`fastDrawInstall()` on the display driver before it is registered,
+  `fastDrawMeter()`; the linker's `--wrap=_lv_draw_mask_cleanup` is part of it,
+  in `platformio.ini` and `test_host/run.py`); a figure redraws its changed
+  digits (`fastDrawText()`, never `lv_label_set_text()` for a value); an arc, a
+  bar or a needle is set only when it would stand elsewhere
+  (`fastDrawArcMoves/BarMoves/NeedleDeg`, `numReadsSame()`); numbers are
+  formatted in integers (`numText()`: `%.1f` is 10,000 instructions on a chip
+  without doubles, and gives "-0"); of a page sliding away only what is still
+  in sight is drawn (`coverOutgoing()`); a tick takes each value from the store
+  once (`sampleOnce()`). Whatever is added must draw the picture a
+  full redraw would: `frames_shipped/_daily/_race` compare every frame.
+- **A page change on top of a page change** (`slide_cut_short`): LVGL ignores
+  `lv_scr_load_anim()` back to a page while the change away from it has not
+  begun (its `scr_to_load`), and the page then on show was one nobody updated -
+  frozen until the next swipe. `loadScreen()` starts the pending one first
+  (`lv_anim_refr_now()`).
 - ArduinoJson 7 takes a `const char[N]` for a string literal and keeps only
   its address. In a const method every member array is one: put it in as
   `(const char *)`, which is copied, or the document reads the live table
@@ -222,6 +277,27 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   `settleLeft()`, `heardWithin()` and `diagBusAlive()` already read it first.
   The harness shows such races only through `simrtos::g_afterMillis` (other
   tasks run right after a clock reading, as a preemption or the other core).
+  Where one clock reading serves many stamps (a broadcast, the derived values,
+  a drive-log row), compare with `ageAt(now, stamp)`: newer than `now` is an
+  age of 0. As plain differences a value just heard gave way to a derived one -
+  the car's own G to the one from the speed's slope - or was left out of a
+  broadcast (`stamp_races`, 2026-12-23).
+- **A flash write stops everything** (`FlashWrite` in MasterTelemetry.h,
+  `drive_log_no_holes`, 2026-12-23): an erase is 30 to 46 ms a 4 KB block on the
+  car, in which neither core runs and the CAN interrupt with them: the
+  controller's FIFO keeps five frames, some 45 are lost, and so is an answer to
+  a question of ours. In its black box of Dec 4, 406 of them in 892 s (the
+  drive log's, two a write). So what writes the flash in a drive does it in the
+  scope of a `FlashWrite` - `masterBusStall()`, and the diagnostic bus held, so
+  that no question is out meanwhile - and writes little: whole LittleFS blocks,
+  to the block's end (an append to a part-full block erases another to copy it
+  to). A save the master asks for itself (a learned signal, the VIN) waits for
+  the car to stand still, two minutes at most (`autoSaveDue()`,
+  `autosave_standstill`); one from the portal, before a restart or a sleep does
+  not. Nor count what a directory holds or a partition has free at every write:
+  LittleFS opens every file and walks every used block for it (`usedBytes()`
+  and `totalBytes()` alike). The simulator charges for all of it with
+  `simfs::timed` (off by default; `erases`, `walks`, `entries` count always).
 - **Asking the car** (`pacing_p2can*`, `obd_two_ecus`, `obd_pending`,
   `dtc_functional_fc`, `dtc_tcm_silent`): one request on the bus at a time,
   whoever sends it - the OBD-II poller, SSM2, the code reader and the
@@ -238,12 +314,36 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   computer's reading of it is not published (the TCM's "lamp off" used to
   alternate with the ECM's). A 0x7DF request through `isoExchange()` gives
   every computer's first frame its flow control and keeps the bus until the
-  long answers have passed (`otherAnswer`, `othersFinish`). The code reader
+  long answers have passed (`otherAnswer`, `othersFinish`). `ISO_BUSY` means
+  never sent, and whoever gets it asks again; a request longer than a frame
+  whose first one got no go-ahead is `ISO_NO_REPLY` - as "busy" the portal's
+  console repeated it for ever to a computer that is not there, with four
+  fifths of the channel (`long_request_nobody`, 2026-12-24). The code reader
   waits 150 ms a request, and a transmission computer silent for three reads
   is asked at every tenth (at once on "Read now" and when the car comes on).
+  Several PIDs a request (`obd_multi`): given up on only after three tries,
+  2 s apart, that nobody answered - one answer lost at the start used to cost
+  the whole drive (`obd_multi_first_lost`); "busy" (0x21, 0x22) is no refusal,
+  and an ECU that answers only the first few is asked for so many
+  (`s_multiPidMax`, `obd_multi_few`); the Signals tab's OBD-II line and
+  `/api/live` `obd.multi` say how many (0: not known yet).
   The Signals tab shows how long the ECU takes ("answers in", `/api/live`
   `obd.lat`, `lat_max`) and answers that came after their wait (`late`): if
   that is not 0 on the car, raise `obd_p2can`.
+- **An SSM2 answer that never comes** (`ssm_lost_answers`, `ssm_slow_answer*`,
+  2026-12-23): held the bus for `ssm_to`, a second, OBD-II's questions with it -
+  257 of the 892 s of the car's drive of Dec 4, though of 14,000 answers
+  recorded there none took more than 55 ms. Once twenty answers have shown the
+  ECU's pace a read waits eight times their average, 150 ms at the least and
+  `ssm_to` at the most (`readWaitMs()` in Ssm2.cpp). "E8 xx" does not say which
+  address it answers, so an answer that is merely late must not meet the next
+  read: that one waits until the engine computer has answered an OBD-II request
+  put to it since (`masterEngineAnswers()` - it answers one question at a time,
+  so nothing is still to come), or for the rest of `ssm_to`. Never shorten that
+  wait without the proof: two-byte values are the ones that got mixed up. And
+  with nothing else heard on the bus either (100 ms) the car is going off: the
+  channel is kept for the whole of `ssm_to`, as ever, so that no last question
+  goes into a bus falling silent.
 - **OBD-II poll order** (`obd_order`, `obd_poll_order`, `obd_poll_all`): the
   table wants about 200 requests a second and the bus carries about 40, so
   which PID goes first matters. The one most overdue for its own period does
@@ -256,6 +356,44 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   never zero a timestamp or compare a signed distance to a deadline: powered
   for 24.8 days, the old poller's zeroed deadlines read as in the future and
   not one PID was asked after the next key-on (`obd_resume_old_clock`).
+- **SSM2 one address at a time, and what a display makes of it**
+  (`ssm_alert_pace`, `ssm_alert_upload`, 2026-12-23): the owner's ECU refuses a read of more than
+  one address (7F A8 12), so each of his 21 SSM2 values and the switch bytes is
+  a request of its own (19 ms to answer, then `ssm_gap`), most overdue first.
+  With one period for all they came round every 5.2 to 6.3 s (5.7 s in his
+  drives of December): of 3 s bursts of misfires, as cylinder 4 had on Dec 2,
+  five in nine were seen (in the simulator; now all nine). So a row's `period` is what the value is worth: fine
+  knock, the four roughness counters and the A/F correction 1000 ms, lambda,
+  timing, VVT and MAP 2000, load and battery 3000, the rest 5000, with
+  `ssm_gap` 60 - the alerts' values every 1.15 s, none of the others later than
+  before, OBD-II as before; settings only (`car_config_2026-12-23.json`). A new
+  SSM2 value takes its share of those 12 requests a second: give it a period.
+  The switch bytes nothing else delivers (fans, fuel pump, starter: on none of
+  his displays) give way to engine values that are waiting, by a second at most
+  (`SW_YIELD_MS`): every second where there is room (`ssm_switch_room`), every
+  2 s on this car, where they had taken a quarter of the requests.
+  **Six addresses at a time all the same** (`ssm_block_*`, 2026-12-23): SSM2 has
+  a block read too, `A0 00 <address> <n - 1>`, and the master finds out by
+  itself whether an ECU that refuses more than one address an `A8` takes it
+  (`blockTrial()`: once a boot, standing, after twenty answers - two blocks of
+  values it has just read singly, which must come out the same; three tries).
+  Then values within six bytes of each other are read together (`BLK_SPAN`: one
+  frame each way; this ECU sends a long answer's frames 10 ms apart, 10 to 20
+  after our flow control, so a longer block costs what it saves). In the
+  simulator with his settings: the alerts' values every 0.67 s, none of the 21
+  later than 1.7 s (5.2), OBD-II as before. A range it refuses (`s_blkNo`) or
+  leaves unanswered is read singly, one that answers wrongly ends blocks for
+  the drive. The Signals tab's SSM2 line says "blocks of 6 addresses" or "one
+  address each" (`/api/live` `ssm.block`); not known yet for his ECU.
+  An address left unanswered three times lets the others go first, and is
+  dropped for the drive if they are answered and it never was, or at the third
+  such time (`quietNote()`, `ssm_silent_*`): each cost its whole wait every
+  round. An init answer with less in it than the list kept for the same ROM ID
+  takes nothing from it (`ssm_short_init`): at its word, values were switched
+  off for good.
+  The master repeats a reading to the displays until the next one (for
+  `metric_ttl_ms`), so a rule's `hold_ms` and a lamp's `debounce_ms` count
+  repeats, not readings: 500 ms was one reading, not three.
 - **Learned signals: proposing and confirming** (`verify_slow_value`,
   `candidate_judged`, `candidate_second_look`, `learn_not_coarse`,
   `learn_needs_steps`). The learner (Learner.cpp) proposes a field as
@@ -444,8 +582,11 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   with a slot for every value the pollers offer - 128 values, 48 switches -
   1.9 MB, `learnerInPsram()`, `learnerPsramNeed()`; without, 20 values and 12
   switches as before, sized to the internal heap less HEAP_RESERVE), the
-  black box takes the rest but 1 MB (about 5 MB on an N16R8 - see Codes,
-  ... below), and the big JSON documents - settings save, load
+  black box takes the rest but 1 MB and `MEM_PS_SMALL` (about 5.1 MB on an
+  N16R8 - see Codes, ... below; what is taken after it - the drive log's rows,
+  the bridge's tables - goes into `MEM_PS_SMALL`, or the learner is a few KB
+  short of its maximum: it was, and had 354 fields for 400 until 2026-12-23),
+  and the big JSON documents - settings save, load
   and upload (`Cfg.jsonAlloc` still overrides, for tests), the evidence log,
   every portal page but the one-line errors - use `memJson()`, PSRAM first and
   the internal heap when it is full or absent (`psram_json`,
@@ -478,10 +619,18 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   pollers do from the other core. On the car: `busy` and `dropped` say
   whether 400 fields are too many - not measured yet. Nothing else on core 0
   may run for seconds without blocking either.
+- **A write past a buffer shows nowhere by itself**: the raw recorder's header
+  was a byte longer than its buffer on the stack for a month, in every test and
+  on the car (2026-12-23). `run.py --asan` runs every scenario with the
+  detector (the suite's `master-asan`); the `fuzz_*` scenarios feed it what
+  nobody would send - garbled answers, damaged settings and files, an app's and
+  a phone's nonsense, a day of key-offs, dropouts and bus errors after each of
+  which all must be as on the first drive. After touching a parser or a state
+  machine, run them with a few other `FUZZ_SEED`s.
 - **Static RAM is the learner's heap too** (2026-11-16: data + bss 84 KB, was
   123 KB; 105 KB with the BLE library linked, 2026-12-04, of which Bluetooth's
-  ~9 KB go back to the heap at boot with the bridge off; `pio run` prints it -
-  check it after adding a table). Never keep a
+  ~9 KB go back to the heap at boot with the bridge off; 119,124 bytes on
+  2026-12-23; `pio run` prints it - check it after adding a table). Never keep a
   `static` copy of a table for a portal page or a task: read it a row at a
   time (`masterCensusRow` / `masterCensusOrder`, `masterMetricAt`,
   `learnerStatusRow`; the learner's `Census` holds one row), or take it from
@@ -497,21 +646,40 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   with `masterWatchStack()` and needs its row in main.cpp's `s_tasks` (the
   raw recorder had none until 2026-11-30; `stack_watch`). Cut a stack only
   from the car's figures.
-- **The hot paths** (callgrind on `learn_all_psram`, 2026-12-04: 16.3 to
-  9.9 billion instructions for the whole simulator run, the simulator's own
-  share included; results unchanged):
-  a field's census row is reused for the next field of the same frame
-  (`RowRun` in Learner.cpp), a field is extracted with one 64-bit load
-  (`extractField`, the receive task's too), the claims scan is skipped for
-  identifiers no signal holds (`s_claimIds`), and the proposal pass tests its
-  cheap filters before the exclusion and claim scans. The metric store finds a
-  slot by hash (`findSlot`, was a scan of 192 under the spinlock), the receive
-  task skips frames no signal reads (`s_sigIds`), and JSON goes to and from
-  LittleFS 128 bytes at a time (`JsonFile.h`: the settings save was 18,000
-  one-byte writes through the VFS, a boot's load as many one-byte reads). A
-  per-reading census cache was tried and dropped: copying rows cost more than
-  it saved. Run `valgrind --tool=callgrind` on `test_host/build/sim <scenario>`
-  (PROJECT_DIR set) before and after a change to one of these.
+- **The hot paths** (2026-12-04 by callgrind; 2026-12-24 by `test_qemu/trace.py`,
+  which counts what the chip itself executes, over four moments of the car's drive:
+  5,080 instructions a CAN frame then, 3,180 now; 55,000 a broadcast, 16,000 now; all
+  tasks 10.9 % of a core, 7.2 now; what is sent the same). What costs on this chip is not what costs on a PC: a lock is 100
+  instructions, a clock reading as long again, a double or a 64-bit division a
+  call into the ROM (50 to 600), a line of code not in the 16 KB cache a
+  microsecond. So:
+  - *A frame*: one reading of the clock (`twaiRxTask()`; `MsClock` for its
+    `millis()`) goes to the recorder, the census and the values; its payload is
+    loaded once, as two words (`Payload`, FrameBits.h: `fieldOf()`, the
+    learner's too); its values go into the store under one lock
+    (`storeDecoded()`), each slot remembered (`s_sigSlots`, `slotLocked()`), the
+    re-check's reference fetched in the same one. Frames no signal reads are
+    left at once (`s_sigIds`); the computers' queue is looked at, not asked.
+  - *A broadcast*: the store is gone through once, claimed slots only
+    (`s_metricsUsed`); what a value is (an on/off one, its limits) was worked
+    out when its slot was claimed (`MasterMetric::meta`). The derived values are
+    worked out there alone (`deriveValues()`; the pollers' `masterUpdateDerived()`
+    only counts with packets more than 200 ms apart) and stored together
+    (`DerivedBatch`). The slope of the speed and the G sensors' means are sums
+    kept as samples come and go, in integers (`LastSecond.h`): no doubles, and a
+    steady speed's G is 0 and not 1e-16, sent anew each time.
+  - *The learner* looks up a frame once for all its fields (`RowRun`), skips the
+    claims scan for identifiers no signal holds (`s_claimIds`), and tests its
+    cheap filters before the exclusion and claim scans; what is in PSRAM is
+    written only when it changes.
+  - *Nothing that waits looks*: the HC-05's task sleeps in the UART's driver
+    until a byte comes (it looked every 5 ms).
+  - JSON goes to and from LittleFS 128 bytes at a time (`JsonFile.h`: the
+    settings save was 18,000 one-byte writes through the VFS).
+  A per-reading census cache was tried and dropped: copying rows cost more than
+  it saved. After a change to one of these: `trace.py` before and after (compare
+  a frame's or a pass's cost, not the totals), and `owner_car_unchanged.py --ref
+  <before>`: the traffic must not change.
 - **Let errors pass** (`tx_passive`, default on; "passive transmit mode" in
   the code): the master never sends an error frame. A controller cannot stop
   signalling errors, or acknowledging, while it transmits (only listen-only
@@ -774,7 +942,9 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   and waits up to 5 s on one that has sent nothing yet - which browsers open
   ahead of need. `PortalServer` (WebPortal.cpp.in) drops such a connection as
   soon as another is waiting. The page gives every request a deadline, polls
-  one at a time, and polls nothing else while a teach runs. Five tabs, each
+  one at a time, nothing else while a teach runs, and nothing at all while it is
+  not on screen (`POLLS`). It is in the flash once, gzipped, and sent so to every
+  browser (a plain copy beside it took 205 KB). Five tabs, each
   polling only what it shows: Home, Signals (learning, teach by doing, the
   sources), Bus (its health, the frames, the evidence log), Car (codes, oil
   change, drive logs, the car's computers) and Settings (the everyday ones, Device, then an
@@ -782,6 +952,29 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   settings block (`SET_MAIN`, `SET_ADV`, `SET_CAR`): a new config key gets a
   row there and nowhere else - `portal_tests.js` checks the block against
   `MasterConfig::toJson`.
+- **A phone that goes away** (`PortalServer`, `portal_phone_gone`, `fuzz_portal`,
+  2026-12-23, from the core's source): the library waits for it in the loop
+  task. Out of range it still looks connected until TCP's keep-alive asks, two
+  hours by lwIP's default: an upload cut off there held the loop task that long
+  (no portal, no saves, no sleep - the update's own stall limit runs in the same
+  task), an answer cost 10 s for every 1.4 KB left of it, a drive log's download
+  went on through the file. Keep-alive now asks after 5 s and gives up at 13;
+  `ClientBuffer` and `sendDownload()` stop at the first piece not taken (never
+  the library's `streamFile()`). A request of which only a part has come is read
+  by `Stream::timedRead()`, which spins, up to 5 s a line: 5 s of that and core
+  0's watchdog restarts the master. So the library is handed a request only once
+  its head and the first 512 bytes of its body are there (`requestArrived()`,
+  MSG_PEEK), and waits 0.8 s for a byte. An upload's handler takes its pieces
+  from `PortalServer::piece()`, never `upload()` or `raw()`: the library keeps
+  one or the other, and the one it has not is a null reference (a firmware sent
+  as a bare body, curl's `--data-binary`, restarted the master). An answer that
+  ran out of memory is a 503, never the half of it that fitted: the page's Save
+  merges its changes into what it has just read, and would drop the signals
+  missing. The simulator has the library, byte by byte, with its waits and the
+  watchdog (`sim_http.cpp`); `portal_answers` asks every GET route (a new one
+  goes on its list), `portal_restarts` presses the buttons that restart. On the
+  page every action goes through `post()` (a deadline, the master's own reason
+  when it refuses) and every file through `getBin()`.
 - **The portals are the only way into the settings** (no serial console, and
   the settings survive a reflash), so nothing may keep an AP from starting.
   Master: a Wi-Fi name of 1-32 bytes and a password of at most 63 are enforced
@@ -806,12 +999,13 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
 2010 Legacy B4 (fifth generation, BM5: EJ204 with the TR690 Lineartronic CVT, six
 steps in the manual gate), 500 kbit/s CAN on OBD pins 6/14. The ECU answers SSM2 (SYS
 A11009, ROM 5B443C4107) and OBD-II on 0x7E0/0x7E8. About 25 broadcast IDs.
-The car's saved config (`master/test_host/fixtures/`: read back 2026-09-25
-with diag mode 2 = OBD-II only - the file the P1718 scenarios drive with - and
-2026-09-26 with diag mode 0 = Auto; 2026-11-14 is the newest, 32 signals, its
-VIN's serial masked) holds 18 signals: learned RPM 0x231, pedal/throttle 0x232, coolant
-0x451, MAF and fuel level 0x705, intake temp 0x706; mapped by hand handbrake
-0x4B1, lights 0x351, seatbelt 0x432, steering 0x331, reverse 0x451, neutral
+The car's saved config (`master/test_host/fixtures/`, the VIN's serial masked:
+read back 2026-09-25 with diag mode 2 = OBD-II only - the file the P1718
+scenarios drive with - and 2026-09-26 with diag mode 0 = Auto; 2026-11-14, 32
+signals; 2026-12-23, the newest, 83 signals, a CAN Pal on moved pins and the
+SSM2 periods above) holds 18 signals in the first two: learned RPM 0x231,
+pedal/throttle 0x232, coolant 0x451, MAF and fuel level 0x705, intake temp
+0x706; mapped by hand handbrake 0x4B1, lights 0x351, seatbelt 0x432, steering 0x331, reverse 0x451, neutral
 0x252. Not yet taught: door, high beam, cruise; oil pressure has no known
 source. Turn signals: the indicator run of 2026-11-19 (`master/test_host/
 traffic/legacy_2010_teach_turn.json`) found no frame on this bus that follows
@@ -1022,8 +1216,17 @@ when it does not (`lamp_hazard_switch`).
   `log_move_fails`). Without the partition (an older table) they stay on the
   settings partition as before: at most 1200 KB, 128 KB always left for
   settings saves (`log_old_table`, `drive_log_full`). Oldest deleted first
-  (one open for a download will not delete and is passed over), 4 KB writes
-  announced with `masterBusStall()`; the portal converts to CSV (`tlgToCsv`).
+  (one open for a download will not delete and is passed over); the portal
+  converts to CSV (`tlgToCsv`). Rows come at `log_hz` on a clock of their own
+  whatever is being written, and are written a LittleFS block at a time (one
+  erase each): with PSRAM they wait in `MEM_PS_LOG` of it for the car to stand
+  still, a minute at most; without, a block goes as soon as it is full. The
+  space is counted at a drive's start and near the limits and moved on in
+  between (`countSpace`, `fitsByCount`). Every 4 KB used to list every drive
+  twice and walk the partition four times: 0.4 to 1.6 s without a row, 185 of
+  the 962 s of the car's drive of Dec 2 (`drive_log_no_holes`,
+  `drive_log_restart`). A crash loses the rows waiting; a restart from the
+  portal, a sleep and a download write them first.
   The QEMU test has a 1.9 MB `logs` partition (8 MB with `--ota`). Off while
   a raw recording has the partition (below).
 - **Raw bus recording** (master, `master/src/RawRec.*`; portal Bus tab, Raw
@@ -1072,8 +1275,8 @@ when it does not (`lamp_hazard_switch`).
   the 12 KB ring in internal RAM (written by the receive task in
   microseconds, usable while the flash is written), and the recorder's task
   moves each full page on into PSRAM (`movePages`). Sized at boot to the PSRAM
-  free less the learner's maximum and 1 MB, at most 6 MB (about 5.3 MB on an
-  N16R8, some 10 minutes of this car; 1.2 MB with 4 MB in the simulator).
+  free less the learner's maximum, `MEM_PS_SMALL` and 1 MB, at most 6 MB (about
+  5.1 MB on an N16R8, some 10 minutes of this car).
   The oldest goes a sector at a time; a reader starts at a sync clear of the
   page being overwritten (`bbLoLocked`). While nothing happens the logs
   partition is left alone (`blackbox_rolls`: not a byte written). An event -
@@ -1213,7 +1416,9 @@ when it does not (`lamp_hazard_switch`).
   typed IDs, who it is and 21 01-FE, Refresh with the changed bytes, the
   output test (30 id 07 value, KOEO, given back) for an output it listed or
   one typed, the console; no address, block, output or write built in (and
-  its extended session is never 10 02/10 85, the programming ones). The A/C
+  its extended session is never 10 02/10 85, the programming ones: the console
+  refuses those, 11, 27, 28, 31, 34-38, 3D and 85, and lets what else changes a
+  computer - SSM2's B0/B8 as well - through only with the engine off). The A/C
   unit's live data is identifiers: "22 4100" to "22 41A0"
   list 4101 4102 4110-4116 4118 4121-4123 4126 4131 4132 4134 4135 4150-4152
   4161 4162 4164-4166 4170 4182 4192 4193 (the tool read only the lists);
@@ -1254,7 +1459,11 @@ when it does not (`lamp_hazard_switch`).
   what reprograms one (34-38, 3D, sessions 10 02 / 10 85) never (`7F xx 11`).
   Every exchange it sends waits the longer of the app's ATST and `obd_p2can`
   (`elm_wait_floor`: an answer after an ATST of 40 ms used to land in the next
-  request's wait). `ATRV` is the voltage heard within a minute, or `?` (it
+  request's wait). After a question the car left unanswered the next one waits
+  as long as it held the channel (`channelTurn()`, `elm_fair_share`,
+  `long_request_nobody`): an app
+  that asks for what the car has not (with ATSTFF, a second each) leaves the
+  master half of it. `ATRV` is the voltage heard within a minute, or `?` (it
   made up 12.6 V). Holds deep sleep while a BLE client is connected (within
   the 5-minute parked cap). The Home tab says what it is doing whenever it is
   switched on - advertising (to be chosen in the OBD app's Bluetooth LE list:
@@ -1429,7 +1638,10 @@ when it does not (`lamp_hazard_switch`).
   (`daily.json`), the car's own health: the dash at home; coolant (the big
   gauge), vitals, fuel, the CVT, engine, trip to swipe; by itself only for the
   car's condition - the coolant gauge at 103 °C (3 s), the CVT at 110 (5 s),
-  the roughness on a misfire, the engine figures on knock, fuel at 12 %, the
+  misfires by cylinder on a single one, at once (the ECU's counter off 0; "the
+  missfires screen should pip on even a singular event", 2026-12-23; the display
+  adds the counter's rises up, `"count"`: the drive's total; 20 s at most,
+  `"max_s"`), the engine figures on knock, fuel at 12 %, the
   vitals at 12.8 V above 1500 rpm - and the car in R, P or with a door open;
   the only cards. Race round (`race.json`), the road and the driving: the RPM
   tach at home; by itself the G-meter on 0.45 g across or braking, the timers
@@ -1443,9 +1655,13 @@ when it does not (`lamp_hazard_switch`).
   braking, 0.30 g speeding up and a 10 % slope held 3 s; coolant tops at 96,
   the charging voltage at 14.0-14.5 V but 12.9-13.4 V in the first minute's
   idle (CHARGING waits for 12.6 V, 20 s); the pedal reading stops at 44 % (a
-  launch is judged on the throttle, 78 % wide open); fine knock dips for one
-  reading at a time, to -6.75° and 49 times in one drive, so the knock rule
-  and lamp want three readings (500 ms). `layout_daily` and `layout_race`
+  launch is judged on the throttle, 78 % wide open); fine knock is what the
+  ECU has learned - on Dec 2 it went on showing -3.0° for 73 s at the lights,
+  the one real pull was -5 to -6.75° at 1500 rpm under load - so the knock
+  rule and lamp want 4° for 3.2 s (three readings: "SSM2 one address at a
+  time" above), the screen above 1000 rpm only (`knockAlert` in ui_tests.cpp;
+  at 500 ms and -3° it came up 7 times on that drive, now once, by
+  `drive_stats.py --layout`). `layout_daily` and `layout_race`
   drive every rule on both boards, the everyday cases that must bring up
   nothing included; `layout_tour_daily` and `layout_tour_race` draw every
   screen of each while cruising (`tour_*.png` in the run's renders). LVGL
@@ -1460,6 +1676,22 @@ when it does not (`lamp_hazard_switch`).
 
 ## Open items
 
+- Master audit (2026-12-23: the drive log, lost SSM2 answers, `FlashWrite`,
+  `ageAt`, 400 fields again, "Scan all ECUs" crashing with a computer
+  added by hand below 0x700): harness, builds and QEMU with the car's drive of
+  Dec 4 replayed. On the car: a drive's log should have ten rows a second and no
+  hole; the Bus tab's missed frames (a black box of the first drive says how many
+  erases are left and what they cost: 27,339 frames in 892 s on Dec 4, some
+  20,000 of them the drive log's); SSM2 answers unanswered (257 of 2,918 then).
+  The second round of the same day (block reads, the settings' backup, the
+  portal's server, several PIDs after a lost answer): harness, --asan, random
+  runs and QEMU. On the car, after a minute standing with the engine running:
+  does the Signals tab's SSM2 line say "blocks of 6 addresses", and the OBD-II
+  one "6 PIDs a request"? His ECU's answer to either is in no recording.
+- The code itself, faster (2026-12-24, master and both screens: "The hot paths",
+  "Drawing on the screens"): harness, builds, QEMU with the car's drive, and every
+  page of every layout compared with a full redraw. Emulated chips: on the car,
+  `/api/live` `learn_load`, and whether the round screens' pages slide smoothly.
 - Master power-on settle wait (`start_delay_s`, 10 s default): flashed
   2026-09-26.
 - The check-engine-light work (`master/P1718_DIAGNOSIS.md`): receive-error

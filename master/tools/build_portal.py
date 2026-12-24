@@ -55,12 +55,10 @@ for i, full in NAMES.items():
 
 js = "{" + ",".join(f"{i}:{json.dumps(v, ensure_ascii=False)}" for i, v in sorted(meta.items())) + "}"
 page = io.open(os.path.join(SP, "portal_page.html"), encoding="utf-8").read().replace("/*META*/", js)
-assert ")HTML\"" not in page
 gz = gzip.compress(page.encode("utf-8"), compresslevel=9, mtime=0)
 gz_lines = [",".join(f"0x{b:02x}" for b in gz[i:i+24]) for i in range(0, len(gz), 24)]
 gz_hex = "\n" + ",\n".join(gz_lines) + "\n"
 cpp = (io.open(os.path.join(SP, "WebPortal.cpp.in"), encoding="utf-8").read()
-       .replace("@@PAGE@@", page)
        .replace("@@PAGE_GZ@@", gz_hex))
 out = os.path.join(MASTER, "src", "WebPortal.cpp")
 io.open(out, "w", encoding="utf-8", newline="\n").write(cpp)

@@ -43,6 +43,14 @@ void *memPsMalloc(size_t size);
  *  and readable while the flash is written - the recorder's first ring. */
 void *memIntMalloc(size_t size);
 
+/** PSRAM the drive log keeps its rows in (DriveLog.cpp). */
+static constexpr size_t MEM_PS_LOG = 128 * 1024;
+/** PSRAM taken after the black box has sized itself and before the learner
+ *  does: the drive log's rows, the phone-app bridge's tables (13 KB), odds
+ *  and ends. The black box leaves it free, so that the learner still finds
+ *  room for its tables at their maximum. */
+static constexpr size_t MEM_PS_SMALL = MEM_PS_LOG + 64 * 1024;
+
 /** @brief Free what memPsCalloc() or memJson() gave (any heap). */
 void memFree(void *p);
 

@@ -67,6 +67,7 @@ struct Ssm2Status {
     uint32_t nrcs;           /**< Negative responses from the ECU.          */
     uint8_t  lastNrc;        /**< Code of the last negative response.       */
     uint8_t  batch;          /**< Addresses per request right now.          */
+    uint8_t  block;          /**< Most bytes a block read (0xA0), 0: none.  */
     uint16_t supported;      /**< Seeded parameters the ECU supports.       */
     uint16_t total;          /**< Seeded parameters with a support bit.     */
     float    exchPerSec;     /**< Exchange rate over the last second.       */
@@ -117,7 +118,8 @@ uint32_t ssm2Errors();
 enum IsoResult : uint8_t {
     ISO_OK,         /**< A reply to the request.                              */
     ISO_NRC,        /**< A negative reply: rsp = 7F <service> <code>.         */
-    ISO_NO_REPLY,   /**< Sent, and nothing (or a broken reply) came back.     */
+    ISO_NO_REPLY,   /**< Sent - or begun, a long one, and no go-ahead for the
+                         rest - and nothing (or a broken reply) came back.    */
     ISO_BUSY        /**< Never sent: guard up, bus quiet, lock not free.      */
 };
 

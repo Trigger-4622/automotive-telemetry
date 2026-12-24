@@ -29,6 +29,8 @@ MasterConfig Cfg;
  */
 static constexpr const char *CFG_PATH = "/config.json";
 static constexpr const char *CFG_TMP  = "/config.tmp";
+static constexpr const char *CFG_BAK  = "/config.bak";   /**< The one before the last save.   */
+static constexpr const char *CFG_BAD  = "/config.bad";   /**< One that would not read, kept.  */
 
 /**
  * @brief One entry of the compiled SSM2 seed table.
@@ -301,33 +303,51 @@ void MasterConfig::begin() {
     // An upload the power cut off (applyFile): never applied, only in the way.
     if (LittleFS.exists(UPLOAD_PATH)) LittleFS.remove(UPLOAD_PATH);
 
-    File f = LittleFS.open(CFG_PATH, "r");
-    // A power cut between writing the new file and renaming it leaves only
-    // the temporary one - which is complete, so it is used.
-    if (!f && LittleFS.exists(CFG_TMP)) {
-        log_w("config: using %s left by an interrupted save", CFG_TMP);
-        f = LittleFS.open(CFG_TMP, "r");
-    }
-    if (!f) {
-        log_i("config: nothing stored yet, using compiled defaults");
-        return;
-    }
-
+    /*
+     * The settings, or what stands in for them: the temporary file a power cut
+     * left between writing it and renaming it (it is complete), then the one
+     * before the last save. A file that will not read is set aside, not left
+     * for the next save to write over - with it went every signal learned or
+     * mapped by hand (`config_unreadable`).
+     */
     JsonDocument doc(jsonAlloc ? jsonAlloc : memJson());   // PSRAM when there is some (Mem.h)
-    JsonFileReader rd(f);
-    const DeserializationError err = deserializeJson(doc, rd);
-    f.close();
-    if (err) {
-        // Corrupt blob: keep the defaults rather than refusing to boot. A
-        // master that starts with factory settings is far better than one
+    const char *from = nullptr;
+    bool stored = false;
+    _keepStored = false;
+    for (const char *path : {CFG_PATH, CFG_TMP, CFG_BAK}) {
+        if (!LittleFS.exists(path)) continue;
+        File f = LittleFS.open(path, "r");
+        if (!f) continue;
+        stored = true;
+        JsonFileReader rd(f);
+        const DeserializationError err = deserializeJson(doc, rd);
+        f.close();
+        if (!err && doc.is<JsonObjectConst>() && doc.size()) { from = path; break; }
+        log_e("config: %s does not read (%s)", path, err ? err.c_str() : "no settings in it");
+        doc.clear();
+        // Short of memory it may be whole: it stays where it is, and nothing is
+        // saved over it by itself (serviceSave).
+        if (err == DeserializationError::NoMemory) _keepStored = true;
+        else if (path == CFG_PATH) {
+            const FlashWrite writing;
+            LittleFS.remove(CFG_BAD);
+            LittleFS.rename(CFG_PATH, CFG_BAD);
+        }
+    }
+    if (!from) {
+        // A master that starts with factory settings is far better than one
         // that does not start.
-        log_e("config: stored JSON is corrupt, using compiled defaults");
+        if (stored) log_e("config: no stored settings read, using compiled defaults");
+        else        log_i("config: nothing stored yet, using compiled defaults");
         return;
     }
+    if (from != CFG_PATH) log_w("config: using %s, %s", from, from == CFG_TMP ? "left by an interrupted save"
+                                                                              : "the settings before the last save");
     fromJson(doc.as<JsonVariantConst>());
+    doc.clear();
 
-    // A file recovered from an interrupted save is written back in place.
-    bool dirty = !LittleFS.exists(CFG_PATH);
+    // One that stood in is written back in place.
+    bool dirty = from != CFG_PATH;
     if (_storedVersion < 2) {
         /*
          * Version 2 replaced the SSM table (new capability flags, periods and
@@ -399,7 +419,7 @@ void MasterConfig::begin() {
         dirty = true;
     }
     if (mergeNewDefaults()) dirty = true;
-    if (dirty) save();
+    if (dirty && !_keepStored) save();       // one there was no memory to read stays: the next boot may have it
 
     log_i("config: loaded (%u signals, %u PIDs, %u SSM, mode %u)",
           (unsigned)signals.size(), (unsigned)pids.size(),
@@ -472,6 +492,7 @@ bool MasterConfig::mergeNewDefaults() {
 void MasterConfig::serviceSave() {
     if (!_saveWanted) return;
     _saveWanted = false;
+    if (_keepStored) return;         // factory settings, for want of memory to read the stored ones
     save();
 }
 
@@ -535,7 +556,7 @@ bool MasterConfig::saveLocked() {
      * A half-written table would be parsed as a valid but wrong config, which
      * is a far nastier failure than simply keeping the old settings.
      */
-    masterBusStall();                // the flash write holds the CAN interrupt off
+    const FlashWrite writing;        // it holds the CAN interrupt off
     File f = LittleFS.open(CFG_TMP, "w");
     if (!f) {
         log_e("config: cannot open %s for writing", CFG_TMP);
@@ -559,6 +580,15 @@ bool MasterConfig::saveLocked() {
         return false;
     }
 
+    // The one it replaces stays, as the backup begin() falls back to. (One that
+    // could not be read for want of memory: a save asked for, so it is set
+    // aside instead.) A power cut in between leaves the new one, complete, as
+    // the temporary file.
+    if (LittleFS.exists(CFG_PATH)) {
+        const char *keep = _keepStored ? CFG_BAD : CFG_BAK;
+        if (!LittleFS.rename(CFG_PATH, keep)) { LittleFS.remove(keep); LittleFS.rename(CFG_PATH, keep); }
+        _keepStored = false;
+    }
     // LittleFS renames over an existing file atomically; removing the old
     // one first would open a window with no configuration at all. The
     // remove is only the fallback for a layer that refuses to overwrite.
@@ -1121,6 +1151,7 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
     // make a parameter vanish on save.
     if (v["ssm"].is<JsonArrayConst>()) {
         ssm.clear();
+        ssm.reserve(v["ssm"].size());
         for (JsonVariantConst e : v["ssm"].as<JsonArrayConst>()) {
             RtSsm t;
             t.address  = (e["addr"] | 0u) & 0xFFFFFFu;
@@ -1154,6 +1185,7 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
     }
     if (v["pids"].is<JsonArrayConst>()) {
         pids.clear();
+        pids.reserve(v["pids"].size());
         for (JsonVariantConst e : v["pids"].as<JsonArrayConst>()) {
             RtPid p;
             p.pid      = (uint8_t)jkey(e["pid"], 0xFF);
@@ -1166,6 +1198,7 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
     }
     if (v["signals"].is<JsonArrayConst>()) {
         signals.clear();
+        signals.reserve(min(v["signals"].size(), MAX_RT_SIGNALS));
         for (JsonVariantConst e : v["signals"].as<JsonArrayConst>()) {
             RtSignal s;
             s.canId     = e["can_id"] | 0u;

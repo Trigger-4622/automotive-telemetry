@@ -14,6 +14,8 @@ QEMU: the qemu-system-xtensa of Espressif's fork, from $QEMU_ESP32S3 or PATH.
 --src: another checkout's master/ directory (to compare two versions).
 """
 import argparse
+import bisect
+import glob
 import os
 import re
 import shutil
@@ -41,11 +43,15 @@ def convert_log(path, out):
     u8 identifier index, u8 time since the last frame in 50 us steps (255: a u32 follows),
     u8 mask of the payload bytes changed since that identifier's last frame, those bytes.
     Extended and remote frames, and the diagnostic range (0x7DF-0x7EF: the shim's own ECU
-    answers there) are left out. Returns (frames, seconds, identifiers, bytes)."""
+    answers there) are left out. A recording of the master's own (canrec.py) has its
+    questions to the engine computer and the answers: those go in for that ECU to answer
+    from (qemu_shim.cpp), each value's first answer at the start as well.
+    Returns (frames, seconds, when each identifier first comes [s], bytes)."""
     import struct
     line_re = re.compile(r"\((\d+\.\d+)\)\s+\S+\s+([0-9A-Fa-f]{3})#([0-9A-Fa-f]{0,16})\s*$")
-    index, dlcs, last_data = {}, [], []
+    index, dlcs, last_data, comes = {}, [], [], []
     body = bytearray()
+    first, asked = {}, None                       # the engine computer's first answer to each question
     t0 = None
     tick = 0                                      # 50 us steps since the first frame
     n = 0
@@ -55,19 +61,35 @@ def convert_log(path, out):
             if not m:
                 continue
             ident = int(m.group(2), 16)
-            if 0x7DF <= ident <= 0x7EF:
+            if ident not in (0x7E0, 0x7E8) and 0x7DF <= ident <= 0x7EF:
                 continue
             hexd = m.group(3)
             data = bytes.fromhex(hexd if len(hexd) % 2 == 0 else hexd[:-1])
             t = float(m.group(1))
             if t0 is None:
                 t0 = t
+            if ident in (0x7E0, 0x7E8):
+                d = data.ljust(8, b"\0")
+                if ident == 0x7E0 and d[:2] == b"\x05\xA8":
+                    asked = bytes([0]) + d
+                    said = asked
+                elif ident == 0x7E8 and 1 < d[0] < 8 and (d[1] == 0x41 or (d[1] == 0xE8 and asked)):
+                    said = bytes([1]) + d
+                    first.setdefault(d[2] if d[1] == 0x41 else asked[4:7], (asked if d[1] == 0xE8 else b"", said))
+                else:
+                    continue
+                now = max(tick, int(round((t - t0) * 20000)))
+                dt, tick = now - tick, now
+                body += bytes([255, dt]) if dt < 255 else b"\xff\xff" + struct.pack("<I", dt)
+                body += said
+                continue
             if ident not in index:
                 if len(index) >= 128:
                     continue                      # the shim's table: 128 identifiers at most
                 index[ident] = len(index)
                 dlcs.append(len(data))
                 last_data.append(bytearray(8))
+                comes.append(t - t0)
             i = index[ident]
             now = max(tick, int(round((t - t0) * 20000)))
             dt, tick = now - tick, now
@@ -87,24 +109,125 @@ def convert_log(path, out):
             last_data[i][:] = padded
             body.append(mask)
             body += changed
+            end = len(body)
             n += 1
     if not n:
         sys.exit(f"{path}: no candump lines ('(time) can0 123#0011..') in it")
     with open(out, "wb") as o:
-        o.write(b"RPL2" + struct.pack("<HH", len(index), 0))
+        o.write(b"RPL2" + struct.pack("<HH", len(index), 1 if first else 0))
         for ident, i in sorted(index.items(), key=lambda kv: kv[1]):
             o.write(struct.pack("<HBB", ident, min(dlcs[i], 8), 0))
-        o.write(body)
-    return n, tick / 20000, len(index), 8 + 4 * len(index) + len(body)
+        for q, said in first.values():
+            for rec in (q, said):
+                if rec:
+                    o.write(b"\xff\x00" + rec)
+        o.write(body[:end])                               # the last record is a frame
+    return n, tick / 20000, comes, 8 + 4 * len(index) + len(body)
+
+
+def namer(elf):
+    """name(address) -> the function there, of the firmware @p elf or of the chip's ROM; and
+    their starts, sorted, for whoever wants to know that one was entered."""
+    nm = os.path.join(PIO_HOME, "packages", "toolchain-xtensa-esp32s3", "bin", "xtensa-esp32s3-elf-nm")
+    syms = []
+    for line in subprocess.run([nm, "-C", "-S", elf], capture_output=True, text=True).stdout.splitlines():
+        f = line.split(None, 3)
+        if len(f) == 4 and f[2] in "tTwWiV":
+            syms.append((int(f[0], 16), int(f[1], 16), f[3]))
+    # The assembler's own (the interrupt vectors, memcpy) have no size: up to the next one.
+    sized = {s[0] for s in syms}
+    for line in subprocess.run([nm, "-C", elf], capture_output=True, text=True).stdout.splitlines():
+        f = line.split(None, 2)
+        if len(f) == 3 and f[1] in "tTwW" and int(f[0], 16) not in sized:
+            syms.append((int(f[0], 16), 0x400, f[2]))
+    syms.sort()
+    at = [s[0] for s in syms]
+    # The chip's ROM (libgcc's 64-bit divisions, memcpy, the UART): a table of
+    # jumps that the SDK's linker scripts name, each entry's target in the word
+    # before it. Their lengths are not known: the nearest one below is the name.
+    rom = []
+    image = os.path.join(os.path.dirname(os.path.realpath(find_qemu())), "..", "share", "qemu", "esp32s3_rev0_rom.bin")
+    if os.path.exists(image):
+        with open(image, "rb") as f:
+            data = f.read()
+        for ld in glob.glob(os.path.join(PIO_HOME, "packages", "framework-arduinoespressif32", "tools", "sdk",
+                                         "esp32s3", "ld", "esp32s3.rom*.ld")):
+            with open(ld) as f:
+                for sym, a in re.findall(r"(\w+)\s*=\s*0x(4000[0-9a-fA-F]{4})\s*;", f.read()):
+                    a = int(a, 16) - 0x40000000
+                    if 4 <= a < len(data) - 12:
+                        rom.append((int.from_bytes(data[a - 4:a], "little"), sym))
+    rom.sort()
+    rom_at = [r[0] for r in rom]
+
+    def name(pc):
+        i = bisect.bisect_right(at, pc) - 1
+        if i >= 0 and pc < syms[i][0] + max(syms[i][1], 4):
+            return re.sub(r"\(anonymous namespace\)::", "", syms[i][2]).split("(")[0] or syms[i][2]
+        if pc >= 0x40370000:
+            return "0x%08x" % pc
+        if pc < 0x40007000:
+            return "ROM (its jump table)"
+        i = bisect.bisect_right(rom_at, pc) - 1
+        return "ROM " + rom[i][1] if i >= 0 and pc - rom_at[i] < 0x800 else "(ROM)"
+
+    return name, at
+
+
+def profile_report(log, elf, seconds, top=45):
+    """The shim's samples ("[prof ]" lines) with the functions' names to them: how much of
+    each core's time its tasks take, and which functions."""
+    function = namer(elf)[0]
+
+    def name(pc):
+        return "(an interrupt)" if pc == 1 else function(pc)
+
+    tasks = {int(t): n.strip() for t, n in re.findall(r"\[prof \] task (\d+) ([^\r\n]*)", log)}
+    total = [0, 0]
+    by_task, by_fn = {}, {}
+    for k, n in re.findall(r"\[prof \] ([0-9A-F]{8}) (\d+)", log):
+        k, n = int(k, 16), int(n)
+        core, task, pc = k >> 31, tasks.get(k >> 26 & 31, "?"), k & 0x03FFFFFF
+        if pc != 1:
+            pc |= 0x40000000
+        total[core] += n
+        by_task[core, task] = by_task.get((core, task), 0) + n
+        if not task.startswith("IDLE"):
+            f = name(pc)
+            by_fn[f, core, task] = by_fn.get((f, core, task), 0) + n
+    if not total[0] or not total[1] or "[prof ] end" not in log:
+        print("       profile: not in the log - did it get to the end?")
+        return
+    speed = re.search(r"\[prof \] speed: (\d+)", log)
+    print(f"   where the time goes, from 10 s to {seconds} s (cores emulated at "
+          f"{speed.group(1) if speed else '?'} million instructions a second)")
+    for core in (0, 1):
+        idle = sum(n for (c, t), n in by_task.items() if c == core and t.startswith("IDLE"))
+        rest = sorted(((n, t) for (c, t), n in by_task.items() if c == core and not t.startswith("IDLE")), reverse=True)
+        print(f"     core {core}: busy {100 - 100 * idle / total[core]:.1f} % - "
+              + ", ".join(f"{t} {100 * n / total[core]:.1f}" for n, t in rest if n * 1000 > total[core]))
+    for (f, core, task), n in sorted(by_fn.items(), key=lambda kv: -kv[1])[:top]:
+        print(f"     {100 * n / total[core]:6.2f} %  core {core} {task:<10} {f[:90]}")
+
+
+def forget_shim(project):
+    """The shim embeds replay.bin and settings.json (.incbin), which the build does not see as
+    inputs, and PlatformIO goes by content, not file times: the shim is compiled afresh every
+    time, or a run would quietly use the last files."""
+    for env in ("master-qemu", "master-qemu-ota", "master-qemu-psram"):
+        obj = os.path.join(project, ".pio", "build", env, "test_qemu", "shim", "qemu_shim.cpp.o")
+        if os.path.exists(obj):
+            os.remove(obj)
 
 
 def build(project, extra_ids, readers, replay, settings, ota=False, once=False, upload=False, psram=False,
-          blackbox=False):
+          blackbox=False, profile=0):
     env = dict(os.environ)
     env["QEMU_SHIM_FLAGS"] = (f"-DQEMU_EXTRA_IDS={extra_ids} -DQEMU_READERS={1 if readers else 0} "
                               f"-DQEMU_REPLAY={1 if replay else 0} -DQEMU_SETTINGS={1 if settings else 0} "
                               f"-DQEMU_OTA={1 if ota else 0} -DQEMU_REPLAY_ONCE={1 if once else 0} "
-                              f"-DQEMU_UPLOAD={1 if upload else 0} -DQEMU_BB={1 if blackbox else 0}")
+                              f"-DQEMU_UPLOAD={1 if upload else 0} -DQEMU_BB={1 if blackbox else 0} "
+                              f"-DQEMU_PROFILE={profile}")
     pio_env = "master-qemu-ota" if ota else "master-qemu-psram" if psram else "master-qemu"
     r = subprocess.run([sys.executable, "-m", "platformio", "run", "-d", project, "-e", pio_env],
                        capture_output=True, text=True, env=env)
@@ -230,6 +353,9 @@ def main():
     ap.add_argument("--upload", action="store_true",
                     help="with --settings: upload that file as the portal does now and as it did before "
                          "(the body in memory), with less heap free each time; prints what each needs")
+    ap.add_argument("--profile", action="store_true",
+                    help="with --psram: where each core's time goes, by task and function, from 10 s "
+                         "after boot to 8 s before the end (sampled 5,000 times a second)")
     ap.add_argument("--readers", action="store_true",
                     help="a task on the other core reads the tables as the portal's pages do, "
                          "50 times a second, and checks them (needs the row readers: not for "
@@ -237,6 +363,8 @@ def main():
     a = ap.parse_args()
     if a.upload and not a.settings:
         sys.exit("--upload uploads the --settings file")
+    if a.profile and (not a.psram or a.seconds < 30):
+        sys.exit("--profile: its table is in PSRAM (--psram), and it wants 30 seconds or more")
     if a.blackbox and not a.psram:
         sys.exit("--blackbox: the black box is in PSRAM - add --psram")
     if a.blackbox and a.replay:
@@ -260,25 +388,20 @@ def main():
             shutil.copy(os.path.join(HERE, "shim", "qemu_shim.cpp"), os.path.join(tmp_project, "shim"))
         project = tmp_project
 
-    n_ids = 25 + a.extra_ids
+    n_ids = by_then = 25 + a.extra_ids
     shim = os.path.join(project, "shim")
     if a.settings:
         shutil.copy(a.settings, os.path.join(shim, "settings.json"))
     if a.replay:
-        frames, secs, n_ids, size = convert_log(a.replay, os.path.join(shim, "replay.bin"))
+        frames, secs, comes, size = convert_log(a.replay, os.path.join(shim, "replay.bin"))
+        n_ids, by_then = len(comes), sum(t < a.seconds - 30 for t in comes)   # some may come after this run's end
         print(f"== {os.path.relpath(project)}: {a.seconds} s of {os.path.basename(a.replay)} "
               f"({frames} frames, {secs:.0f} s, {n_ids} identifiers; {size / 1e6:.2f} MB in the image)")
     else:
         print(f"== {os.path.relpath(project)}: {a.seconds} s, {n_ids} identifiers")
     if a.settings:
         print(f"   with the settings of {os.path.basename(a.settings)}")
-    # The shim embeds replay.bin and settings.json (.incbin), which the build does
-    # not see as inputs, and PlatformIO goes by content, not file times: the shim
-    # is compiled afresh every time, or a run would quietly use the last files.
-    for env in ("master-qemu", "master-qemu-ota", "master-qemu-psram"):
-        obj = os.path.join(project, ".pio", "build", env, "test_qemu", "shim", "qemu_shim.cpp.o")
-        if os.path.exists(obj):
-            os.remove(obj)
+    forget_shim(project)
     if a.ota:
         print("   the firmware update test, on the board's partition table")
     if a.psram:
@@ -286,7 +409,7 @@ def main():
     if a.blackbox:
         print("   the black box kept at 60 s, the car standing from 150 s")
     build_dir = build(project, a.extra_ids, a.readers, a.replay, a.settings, a.ota, a.once, a.upload, a.psram,
-                      a.blackbox)
+                      a.blackbox, a.seconds - 8 if a.profile else 0)
     work = tempfile.mkdtemp(prefix="qemu_master_")
     flash = os.path.abspath(a.flash) if a.flash else os.path.join(work, "flash.bin")
     kept = bool(a.flash) and os.path.exists(flash)
@@ -377,9 +500,9 @@ def main():
         check(not bad, "no save given up", bad[0] if bad else "")
 
     ids = [int(x) for x in re.findall(r"\[bus \] (\d+) distinct IDs", log)]
-    want = min(n_ids + 1, 128)                   # + the ECU's answers (0x7E8)
-    check(ids and ids[-1] == want, "every identifier on the bus is in the census",
-          f"{ids[-1] if ids else 0} of {want}")
+    want, least = min(n_ids + 1, 128), min(by_then + 1, 128)      # + the ECU's answers (0x7E8)
+    check(ids and least <= ids[-1] <= want, "every identifier on the bus is in the census",
+          f"{ids[-1] if ids else 0} of {least if least == want else f'{least} to {want}'}")
     blocks = len(re.findall(r"census: more than \d+ identifiers", log))
     if a.extra_ids or a.replay:
         print(f"       census rows taken from the heap: {blocks} block(s) of 16")
@@ -418,6 +541,9 @@ def main():
             print("       (--upload: the heap was run low on purpose)")
         else:
             check(int(h[1]) > 20 * 1024, "the heap never ran low", f"lowest {int(h[1])} bytes")
+
+    if a.profile:
+        profile_report(log, os.path.join(build_dir, "firmware.elf"), a.seconds - 8)
 
     if a.readers:
         rd = re.findall(r"\[read \] (\d+) passes \| (.*?) \| (\d+) inconsistencies(.*?) \| stack left (\d+)", log)
