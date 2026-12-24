@@ -647,9 +647,9 @@ allowlist; if the build cannot download, say so - CI builds all three anyway.
   raw recorder had none until 2026-11-30; `stack_watch`). Cut a stack only
   from the car's figures.
 - **The hot paths** (2026-12-04 by callgrind; 2026-12-24 by `test_qemu/trace.py`,
-  which counts what the chip itself executes: 5,120 instructions a CAN frame then,
-  3,190 now; 55,000 a broadcast, 15,000 now; every CAN frame and every value sent the
-  same). What costs on this chip is not what costs on a PC: a lock is 100
+  which counts what the chip itself executes, over four moments of the car's drive:
+  5,080 instructions a CAN frame then, 3,180 now; 55,000 a broadcast, 16,000 now; all
+  tasks 10.9 % of a core, 7.2 now; what is sent the same). What costs on this chip is not what costs on a PC: a lock is 100
   instructions, a clock reading as long again, a double or a 64-bit division a
   call into the ROM (50 to 600), a line of code not in the 16 KB cache a
   microsecond. So:

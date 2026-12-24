@@ -147,8 +147,9 @@ Two views, both of the PSRAM build:
   task, function and source line. That is what the chip pays: 1.3 cycles an
   instruction, some 240 a fetch. It slows the clock QEMU sees meanwhile, so the
   firmware keeps up. Two runs of the same firmware differ by a few per cent -
-  another moment of the drive - so compare what a CAN frame or a pass costs
-  (`--task twai_rx` prints it a frame), not the totals.
+  another moment of the drive, the learner's share by half - so compare what a
+  CAN frame or a pass costs (`--task twai_rx` prints it a frame), or average the
+  totals over several moments (`--at`).
 
 Neither has Wi-Fi in it, nor what the data cache costs the learner's tables in
 PSRAM.

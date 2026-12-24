@@ -46,10 +46,10 @@ def convert_log(path, out):
     answers there) are left out. A recording of the master's own (canrec.py) has its
     questions to the engine computer and the answers: those go in for that ECU to answer
     from (qemu_shim.cpp), each value's first answer at the start as well.
-    Returns (frames, seconds, identifiers, bytes)."""
+    Returns (frames, seconds, when each identifier first comes [s], bytes)."""
     import struct
     line_re = re.compile(r"\((\d+\.\d+)\)\s+\S+\s+([0-9A-Fa-f]{3})#([0-9A-Fa-f]{0,16})\s*$")
-    index, dlcs, last_data = {}, [], []
+    index, dlcs, last_data, comes = {}, [], [], []
     body = bytearray()
     first, asked = {}, None                       # the engine computer's first answer to each question
     t0 = None
@@ -89,6 +89,7 @@ def convert_log(path, out):
                 index[ident] = len(index)
                 dlcs.append(len(data))
                 last_data.append(bytearray(8))
+                comes.append(t - t0)
             i = index[ident]
             now = max(tick, int(round((t - t0) * 20000)))
             dt, tick = now - tick, now
@@ -121,7 +122,7 @@ def convert_log(path, out):
                 if rec:
                     o.write(b"\xff\x00" + rec)
         o.write(body[:end])                               # the last record is a frame
-    return n, tick / 20000, len(index), 8 + 4 * len(index) + len(body)
+    return n, tick / 20000, comes, 8 + 4 * len(index) + len(body)
 
 
 def namer(elf):
@@ -387,12 +388,13 @@ def main():
             shutil.copy(os.path.join(HERE, "shim", "qemu_shim.cpp"), os.path.join(tmp_project, "shim"))
         project = tmp_project
 
-    n_ids = 25 + a.extra_ids
+    n_ids = by_then = 25 + a.extra_ids
     shim = os.path.join(project, "shim")
     if a.settings:
         shutil.copy(a.settings, os.path.join(shim, "settings.json"))
     if a.replay:
-        frames, secs, n_ids, size = convert_log(a.replay, os.path.join(shim, "replay.bin"))
+        frames, secs, comes, size = convert_log(a.replay, os.path.join(shim, "replay.bin"))
+        n_ids, by_then = len(comes), sum(t < a.seconds - 30 for t in comes)   # some may come after this run's end
         print(f"== {os.path.relpath(project)}: {a.seconds} s of {os.path.basename(a.replay)} "
               f"({frames} frames, {secs:.0f} s, {n_ids} identifiers; {size / 1e6:.2f} MB in the image)")
     else:
@@ -498,9 +500,9 @@ def main():
         check(not bad, "no save given up", bad[0] if bad else "")
 
     ids = [int(x) for x in re.findall(r"\[bus \] (\d+) distinct IDs", log)]
-    want = min(n_ids + 1, 128)                   # + the ECU's answers (0x7E8)
-    check(ids and ids[-1] == want, "every identifier on the bus is in the census",
-          f"{ids[-1] if ids else 0} of {want}")
+    want, least = min(n_ids + 1, 128), min(by_then + 1, 128)      # + the ECU's answers (0x7E8)
+    check(ids and least <= ids[-1] <= want, "every identifier on the bus is in the census",
+          f"{ids[-1] if ids else 0} of {least if least == want else f'{least} to {want}'}")
     blocks = len(re.findall(r"census: more than \d+ identifiers", log))
     if a.extra_ids or a.replay:
         print(f"       census rows taken from the heap: {blocks} block(s) of 16")
