@@ -673,7 +673,13 @@ struct ComputersFace : HealthFace {
             auto at = [&](int r, bool y) { return y ? cy - k * r / 32767 : cx + s * r / 32767; };
             const int x = at(R, false), y = at(R, true), r0 = 40, r1 = R - dot - 5;
             const int lh = lineOf(f), ly = k >= -300 ? y - dot - 5 - lh : y + dot + 5, lw = 84;
-            const int x1 = LV_MIN(LV_MIN(at(r0, false), x - dot), x - lw / 2) - 2, x2 = LV_MAX(LV_MAX(at(r0, false), x + dot), x + lw / 2) + 2;
+            // Two names side by side at the bottom: apart, as far as the glass has room.
+            int lx = x - lw / 2;
+            if (!wide && k < -20000 && s) {
+                const int dy = ly + lh - cy, room = (int)sqrtf((float)LV_MAX(118 * 118 - dy * dy, 0)) - LV_ABS(x - cx) - widthOf(c[i].name, f) / 2;
+                lx += LV_CLAMP(0, room, 9) * (s > 0 ? 1 : -1);
+            }
+            const int x1 = LV_MIN(LV_MIN(at(r0, false), x - dot), lx) - 2, x2 = LV_MAX(LV_MAX(at(r0, false), x + dot), lx + lw) + 2;
             const int y1 = LV_MIN(LV_MIN(at(r0, true), y - dot), ly) - 2, y2 = LV_MAX(LV_MAX(at(r0, true), y + dot), ly + lh) + 2;
             if (!p.part(x1, y1, x2 - x1 + 1, y2 - y1 + 1)) continue;
             const Row &c1 = c[i];
@@ -686,7 +692,7 @@ struct ComputersFace : HealthFace {
                 if (c1.state) p.disc(x, y, dot, rgb);
                 else          p.ring(x, y, dot, 2, rgb);
             }
-            p.text(x - lw / 2, ly, lw, LV_TEXT_ALIGN_CENTER, f, c1.state == 2 ? uiCrit() : c1.state ? uiTextDim() : uiDim(), c1.name);
+            p.text(lx, ly, lw, LV_TEXT_ALIGN_CENTER, f, c1.state == 2 ? uiCrit() : c1.state ? uiTextDim() : uiDim(), c1.name);
         }
         if (p.part(cx - 38, cy - 18, 76, 36)) {
             char t[24];

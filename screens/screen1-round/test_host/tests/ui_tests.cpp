@@ -4567,7 +4567,10 @@ SCENARIO(car_book_file) {
 SCENARIO(replay_values) {
     std::string files = env("VALUES");
     if (files.empty()) { printf("    no recording given (VALUES=)\n"); return; }
-    JsonDocument d = healthLayout();
+    JsonDocument d = healthLayout(), shipped;
+    CHECK(layoutFile("daily.json", shipped), "layouts/daily.json does not read");
+    for (JsonVariantConst page : shipped["screens"].as<JsonArrayConst>())         // the computers it knows
+        if (!strcmp(page["type"] | "", "computers")) d["screens"][4]["computers"] = page["computers"];
     boot(d);
     UI.loadScreen(4, true);
     run(500);

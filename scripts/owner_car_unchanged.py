@@ -49,6 +49,7 @@ import importlib.util
 import os
 import re
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -202,32 +203,47 @@ def fork_of(head):
 
 
 def asked(lines):
-    """What a full trace asked the car, and how often: by identifier and
+    """What a full trace asked the car, and when [s]: by identifier and
     service, the PIDs of service 01 each on their own."""
-    n = collections.Counter()
+    n = collections.defaultdict(list)
     for line in lines:
         if not line.startswith("T"):
             continue
         f = line.split()
-        d = [int(x, 16) for x in f[4:]]
+        at, d = int(f[1]) / 1e6, [int(x, 16) for x in f[4:]]
         kind = d[0] >> 4 if d else 15
         if kind == 0 and len(d) > 1 and d[1] == 1:
             for pid in d[2:1 + (d[0] & 15)]:
-                n["%s 01 %02X" % (f[2], pid)] += 1
+                n["%s 01 %02X" % (f[2], pid)].append(at)
         elif kind == 0:
-            n["%s %02X" % (f[2], d[1])] += 1
+            n["%s %02X" % (f[2], d[1])].append(at)
         elif kind == 1:
-            n["%s %02X" % (f[2], d[2])] += 1
+            n["%s %02X" % (f[2], d[2])].append(at)
         else:
-            n["%s %s" % (f[2], {2: "more of a request", 3: "go on"}.get(kind, "?"))] += 1
+            n["%s %s" % (f[2], {2: "more of a request", 3: "go on"}.get(kind, "?"))].append(at)
     return n
 
 
 def as_often(a, b):
-    """The questions of one trace that the other asked more or less often: by
-    more than one in twenty, and more than a handful."""
+    """The questions of one trace that the other did not ask, or asked more or
+    less often: neither as many, nor with the usual time between two. (A value
+    the learner finds on the bus is asked for no longer, and it finds one some
+    seconds sooner or later with every little shift: another number, the same
+    pace. And two values equally overdue may take turns in another rhythm.)"""
     x, y = asked(a), asked(b)
-    return ["%s: %d vs %d" % (k, x[k], y[k]) for k in sorted(set(x) | set(y)) if abs(x[k] - y[k]) > max(6, 0.05 * max(x[k], y[k]))]
+    gap = lambda t: statistics.median(q - p for p, q in zip(t, t[1:]))
+    out = []
+    for k in sorted(set(x) | set(y)):
+        n, m = len(x[k]), len(y[k])
+        if abs(n - m) <= max(6, 0.05 * max(n, m)):
+            continue
+        p, q = (gap(t[k]) if len(t[k]) >= 12 else 0 for t in (x, y))
+        if not p or not q or abs(p - q) > max(0.02, 0.15 * max(p, q)):
+            out.append("%s %d times, was %d" % (k, n, m))
+    all_x, all_y = sum(map(len, x.values())), sum(map(len, y.values()))
+    if abs(all_x - all_y) > max(20, 0.03 * max(all_x, all_y)):
+        out.append("%d questions in all, was %d" % (all_x, all_y))
+    return out
 
 
 def runs_on(a, b):
