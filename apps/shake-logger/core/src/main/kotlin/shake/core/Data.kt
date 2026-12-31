@@ -3,7 +3,7 @@ package shake.core
 import kotlinx.serialization.Serializable
 
 /** Values over time, in order, as they came. */
-class Track(size: Int = 1024) {
+class Track(size: Int = 1024, /** Keeps only the newest, at least half as many as this; 0: all of them. */ private val limit: Int = 0) {
     var n = 0
         private set
     var t = LongArray(size)
@@ -12,6 +12,7 @@ class Track(size: Int = 1024) {
         private set
 
     fun add(time: Long, value: Float) {
+        if (limit > 0 && n >= limit) { val keep = limit / 2; System.arraycopy(t, n - keep, t, 0, keep); System.arraycopy(v, n - keep, v, 0, keep); n = keep }
         if (n == t.size) { t = t.copyOf(n * 2); v = v.copyOf(n * 2) }
         t[n] = time
         v[n++] = value
@@ -28,7 +29,7 @@ class Track(size: Int = 1024) {
 }
 
 /** What the car said, taken from a recording or from the stream as it comes. Times: microseconds on the box's clock. */
-class CarData(private val cfg: CarConfig, val header: CanRecHeader? = null) : CanRecSink {
+class CarData(private val cfg: CarConfig, val header: CanRecHeader? = null, /** For the live values: how many of each are kept. */ private val limit: Int = 0) : CanRecSink {
     class Event(val t: Long, val type: Int, val a: Int, val b: Int)
 
     val tracks = HashMap<String, Track>()
@@ -58,18 +59,18 @@ class CarData(private val cfg: CarConfig, val header: CanRecHeader? = null) : Ca
         last = t
         frames++
         if (flags and (EXT or RTR) == 0) {
-            if (flags and TX == 0) byId[id]?.forEach { s -> if (s.lastByte < len) tracks.getOrPut(s.key) { Track() }.add(t, s.value(data).toFloat()) }
+            if (flags and TX == 0) byId[id]?.forEach { s -> if (s.lastByte < len) tracks.getOrPut(s.key) { Track(limit = limit) }.add(t, s.value(data).toFloat()) }
             if (id in 0x700..0x7FF) asm.frame(t, id, flags, data, len)
         }
     }
-    override fun session(t: Long, session: Int, reason: Int) { sessions += t }
+    override fun session(t: Long, session: Int, reason: Int) { if (limit == 0) sessions += t }
     override fun lost(t: Long, count: Int, why: Int) { lost += count }
     override fun errors(t: Long, count: Int, ecc: Int, flags: Int, tec: Int, rec: Int) { errors += count }
-    override fun deaf(t: Long, times: Int) { deaf += t }
-    override fun event(t: Long, type: Int, a: Int, b: Int) { events += Event(t, type, a, b) }
+    override fun deaf(t: Long, times: Int) { if (limit == 0) deaf += t }
+    override fun event(t: Long, type: Int, a: Int, b: Int) { if (limit == 0) events += Event(t, type, a, b) }
 
     private fun u(m: ByteArray, i: Int) = m[i].toInt() and 255
-    private fun put(key: String, t: Long, v: Double) = asked.getOrPut(key) { Track(64) }.add(t, v.toFloat())
+    private fun put(key: String, t: Long, v: Double) = asked.getOrPut(key) { Track(64, limit) }.add(t, v.toFloat())
     private fun message(t: Long, id: Int, tx: Boolean, m: ByteArray) {
         if (tx) {
             // SSM2: A8 00 and three bytes an address, or a block, A0 00 address n-1.

@@ -49,7 +49,7 @@ class GuidedRunner(private val cfg: Config, tests: List<TestDef>, private val pl
                 Phase.DONE -> {}
             }
         }
-        internal fun close(at: Long) { if (openAt > 0 && at - openAt > 400_000_000) out.segment(Segment(test.id, now.label, place, openAt, at, round)); openAt = 0 }
+        internal fun close(at: Long) { if (openAt > 0 && at - openAt > 400_000_000) out.segment(Segment(test.id, now.label, test.place.ifEmpty { place }, openAt, at, round)); openAt = 0 }
         internal fun forward() {
             counted = 0.0
             phase = Phase.WAIT

@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The box's portal is plain http on its own Wi-Fi; no other address is ever asked. -->
+<network-security-config><base-config cleartextTrafficPermitted="true" /></network-security-config>

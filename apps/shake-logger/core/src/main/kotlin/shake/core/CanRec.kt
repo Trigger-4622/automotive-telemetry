@@ -101,7 +101,7 @@ object CanRec {
     }
     internal fun u16(b: ByteArray, p: Int) = (b[p].toInt() and 255) or (b[p + 1].toInt() and 255 shl 8)
     internal fun u32(b: ByteArray, p: Int) = u16(b, p).toLong() or (u16(b, p + 2).toLong() shl 16)
-    internal fun u64(b: ByteArray, p: Int) = u32(b, p) or (u32(b, p + 4) shl 32)
+    fun u64(b: ByteArray, p: Int) = u32(b, p) or (u32(b, p + 4) shl 32)
     internal fun p16(b: ByteArray, p: Int, v: Int) { b[p] = v.toByte(); b[p + 1] = (v shr 8).toByte() }
     internal fun p32(b: ByteArray, p: Int, v: Long) { p16(b, p, v.toInt()); p16(b, p + 2, (v shr 16).toInt()) }
 }

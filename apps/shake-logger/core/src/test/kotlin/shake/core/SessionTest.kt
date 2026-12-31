@@ -280,3 +280,35 @@ class SessionTest {
         assertTrue(y.takeLast(pic.size) == pic.toList())
     }
 }
+
+class LiveTest {
+    private val cfg = Config()
+    @Test fun `what the driver sees while it records`() {
+        val demo = Demo(9, noise = 0.03).apply { run(20.0, { Demo.State(690.0, 0.0, 0, 0.85, 1, brake = 1) }, { Demo.Shaking(doubleArrayOf(0.08, 0.02, 0.01, 0.06), 2.0) }) }
+        val live = LiveCar(cfg.car)
+        CanRec.read(ByteArrayInputStream(demo.recording), live); live.heard(demo.accel.t[demo.accel.n - 1])
+        assertEquals(690.0, live.value("rpm"), 6.0); assertEquals(0.0, live.value("lever")); assertEquals(0.85, live.value("load"), 0.05); assertTrue(live.value("nothing").isNaN())
+        assertTrue(live.recent("rpm", 60.0).n <= 4000)
+        val s = LiveShake(); for (i in 0 until demo.accel.n) s.add(demo.accel.t[i], demo.accel.x[i], demo.accel.y[i], demo.accel.z[i])
+        val a = s.last(3.0)
+        assertEquals(1200.0, a.n.toDouble(), 3.0)
+        // The box's clock as the phone's, a tenth of a second wrong as it may be live: the sizes stand.
+        val rpm = Track(); live.recent("rpm", 5.0).let { r -> for (i in 0 until r.n) rpm.add(r.t[i] - live.last + a.t[a.n - 1] / 1000 + 100_000, r.v[i]) }
+        val o = assertNotNull(LiveShake.orders(a, rpm, listOf(0.5, 1.0, 2.0)))
+        assertEquals(0.08, o[0], 0.012); assertEquals(0.06, o[2], 0.012)
+        val sp = assertNotNull(LiveShake.spectrum(a, 100.0))
+        assertTrue(sp.peaks.take(2).any { abs(it.hz - 5.75) < 0.4 } && sp.peaks.take(3).any { abs(it.hz - 23.0) < 0.4 }, "${sp.peaks}")
+    }
+    @Test fun `cards say what is known and what to record next`() {
+        val root = java.nio.file.Files.createTempDirectory("cards").toFile()
+        val s = DemoSession.make(root, 1_800_000_000_000, cfg, idleS = 10.0, sound = false)
+        val sum = Work.run(s, cfg)
+        val none = Cards.all(emptyList(), Diary(), cfg)
+        assertEquals(7, none.size); assertTrue(none.all { it.facts.isEmpty() && it.next!!.id == it.q.tests[0] })
+        val c = Cards.all(listOf(s to sum), Diary(), cfg).associateBy { it.q.id }
+        val shake = c.getValue("shake")
+        assertTrue(shake.facts.any { it.fits?.en?.contains("mounts") == true }, shake.facts.joinToString("\n") { it.text.en + " -> " + it.fits?.en })
+        assertEquals("D3", shake.next!!.id)
+        for (x in c.values) for (f in x.facts) println("  ${x.q.id}: ${f.text.en}${f.fits?.let { "  [fits: ${it.en}]" } ?: ""}")
+    }
+}

@@ -26,7 +26,7 @@ class RawWriter(file: File, private val columns: Int) : Closeable {
     init { if (file.length() == 0L) out.write(ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).put("SHK1".toByteArray()).putInt(columns).array()) }
     @Synchronized fun add(t: Long, v: FloatArray, from: Int = 0) { row.clear(); row.putLong(t); for (i in 0 until columns) row.putFloat(if (from + i < v.size) v[from + i] else Float.NaN); out.write(row.array()); rows++ }
     /** To the system: what is here survives the app. [disk]: survives the phone too. */
-    @Synchronized fun flush(disk: Boolean = false) { out.flush(); if (disk) file.fd.sync() }
+    fun flush(disk: Boolean = false) { synchronized(this) { out.flush() }; if (disk) try { file.fd.sync() } catch (_: java.io.IOException) {} }
     @Synchronized override fun close() { out.close() }
 }
 

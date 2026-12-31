@@ -48,7 +48,7 @@ class Demo(private val seed: Long = 1, val rate: Double = 400.0, private val noi
                 val rpm = if (s.rpm > 0) s.rpm + sh.ripple * sin(0.5 * theta(t) + phase()) else 0.0
                 d.fill(0); p16(0, Math.round(rpm).toInt()); d[2] = (if (s.load > 1) 60 else if (s.load > 0) 12 else 0).toByte(); w.frame(us, 0x231, 0, 8, d, 8)
                 d.fill(0); d[5] = 20; w.frame(us + 300, 0x232, 0, 8, d, 8)
-                d.fill(0); p16(0, Math.round(s.rpm * 0.99).toInt()); d[3] = (s.lever shl 4).toByte(); d[4] = (s.lock shl 4 or 0x80).toByte(); w.frame(us + 600, 0x253, 0, 8, d, 8)
+                d.fill(0); p16(0, Math.round(s.rpm * 0.99).toInt()); d[3] = (s.lever shl 4).toByte(); d[4] = (s.lock shl 4 or 0x80).toByte(); d[5] = 124; w.frame(us + 600, 0x253, 0, 8, d, 8)
             }
             if (ms % 20 == 5) {
                 val v = Math.round(s.speed / 0.05625).toInt()
@@ -154,7 +154,7 @@ object DemoSession {
         s.file("car.bin").writeBytes(demo.recording)
         for (e in demo.exchanges((at.last() / 1.0).toInt(), at.last())) s.add(e)
         for (i in parts.indices) if (parts[i].test.isNotEmpty()) s.add(Segment(parts[i].test, parts[i].label, parts[i].place, ns(at[i] + if (parts[i].test == "P2") 0.0 else 0.5), ns(at[i + 1] - 0.3), parts[i].round))
-        s.add(Marker(ns(jolt), "volume key", "knock"))
+        s.add(Marker(ns(jolt), "volume key", "single knock"))
         s.add(Marker(ns(at[parts.indexOfFirst { it.test == "D1" && it.round == 3 }] + 14), "volume key"))
         val sounds = ArrayList<SoundFile>()
         if (sound) for (i in parts.indices) if (parts[i].test == "P4" && parts[i].label in setOf("P", "D") && at[i] < at.last() / 2 && sounds.none { it.label == parts[i].label }) {
@@ -167,7 +167,7 @@ object DemoSession {
         }
         s.save(SessionInfo(s.id, wallMs, ns(0.0), ns(at.last()), app = "demo", phone = "made up", android = "", sensors = listOf(SensorInfo("accel", "made up", range = 78.4), SensorInfo("gyro", "made up", range = 17.0)), config = cfg,
             placed = listOf(Placed(ns(0.0), rail, Rotation.NONE.m.toList(), listOf(0.0, 0.0, 9.81), 165.0, true)), cars = listOf(CarFile("car.bin", 42, "stream", "demo")), sounds = sounds,
-            title = if (better) "Demonstration, after" else "Demonstration", kind = "demo", demo = true))
+            title = if (cfg.ui.hebrew) (if (better) "הדגמה, אחרי" else "הדגמה") else if (better) "Demonstration, after" else "Demonstration", kind = "demo", demo = true))
         return s
     }
     private fun t0(t: Double) = 2 * PI * t / 9
