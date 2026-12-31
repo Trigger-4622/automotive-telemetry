@@ -4,6 +4,7 @@ import android.app.Application
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -53,6 +54,7 @@ class Store(private val files: File) {
     private val diaryFile = File(files, "diary.json")
     private val main = Handler(Looper.getMainLooper())
     /** One thing at a time: a session of an hour takes a good part of the memory there is. */
+    private val keeper = Executors.newSingleThreadExecutor { Thread(it, "keep") }
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "work").apply { priority = Thread.NORM_PRIORITY - 1 } }
 
     var config by mutableStateOf(load()); private set
@@ -66,9 +68,13 @@ class Store(private val files: File) {
 
     /** Settings from a newer or damaged file never stop the app: what does not fit is set aside and the shipped ones stand. */
     private fun load(): Config = try { if (configFile.exists()) Config.parse(configFile.readText()) else Config() } catch (_: Exception) { configFile.renameTo(File(configFile.path + ".bad")); Config() }
-    fun set(c: Config) { config = c; SessionDir.write(configFile, Config.text(c)) }
+    /** The settings as a document, for the screens that show them one by one. */
+    val tree by derivedStateOf { Config.tree(config) }
+    val shipped by lazy { Config.tree(Config()) }
+    // Written beside the screen, one after the other; one that a newer has overtaken is left out.
+    fun set(c: Config) { config = c; keeper.execute { if (config === c) SessionDir.write(configFile, Config.text(c)) } }
     fun set(path: String, value: kotlinx.serialization.json.JsonElement) = set(Config.with(config, path, value))
-    fun set(d: Diary) { diary = d; DiaryBook.save(diaryFile, d) }
+    fun set(d: Diary) { diary = d; keeper.execute { if (diary === d) DiaryBook.save(diaryFile, d) } }
 
     fun refresh() = worker.execute {
         if (!looked) { looked = true; val r = SessionDir.recover(root).map { it.id }; if (r.isNotEmpty()) main.post { recovered = r } }

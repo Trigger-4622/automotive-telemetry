@@ -11,11 +11,12 @@ import javax.crypto.spec.SecretKeySpec
  * TCP, port [BoxConfig.port]: every message is [type u8][length u16][body], little-endian.
  *   box:   H version u8, 16 random bytes, boot u32, firmware text      on connecting
  *   phone: A 32 bytes, HMAC-SHA256(key, the random bytes)
- *   box:   O                                                           or it hangs up
+ *   box:   O                                                           or N, the key is wrong, and it hangs up
  *   phone: S from u64 (a place in the stream; all ones: where it stands now), session id text
  *   box:   P place u64, 256 bytes: a page of the recorder's stream, in order
  *          G from u64, to u64: pages that are gone, overwritten before they were fetched
- *          I the status, every second
+ *          I the status, every second: what it keeps (from u64, to u64), frames lost u32, markers u16, free memory u32,
+ *            frames a second u16, bus errors u32, flags u8
  *   phone: M what u16: a marker into the recording;  E: the end;  I: status now
  * UDP, the same port: [T][boot u32 back][t1 i64] and the box answers [T][boot u32][t1 i64][t2 i64][t3 i64],
  * t2 and t3 from the clock that stamps the frames. Only to the phone that is let in.
@@ -36,9 +37,14 @@ object Link {
     }
 
     class Hello(val version: Int, val random: ByteArray, val boot: Long, val firmware: String)
-    class Status(val lo: Long, val hi: Long, val lost: Long, val markers: Int, val heap: Int, val canPerS: Int, val errors: Long)
+    class Status(val lo: Long, val hi: Long, val lost: Long, val markers: Int, val heap: Int, val canPerS: Int, val errors: Long, flags: Int) {
+        /** It has no black box (no PSRAM, or switched off): there is no stream. */
+        val noBox = flags and 1 != 0
+        /** Its black box is held for an event, or being saved: nothing new until that is done. */
+        val held = flags and 2 != 0
+    }
     fun hello(b: ByteArray): Hello { val x = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN); require(b.size >= 21); return Hello(b[0].toInt(), b.copyOfRange(1, 17), x.getInt(17).toLong() and 0xFFFFFFFFL, String(b, 21, b.size - 21, Charsets.ISO_8859_1)) }
-    fun status(b: ByteArray): Status { val x = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN); return Status(x.getLong(0), x.getLong(8), x.getInt(16).toLong() and 0xFFFFFFFFL, x.getShort(20).toInt(), x.getInt(22), x.getShort(26).toInt() and 0xFFFF, x.getInt(28).toLong() and 0xFFFFFFFFL) }
+    fun status(b: ByteArray): Status { val x = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN); return Status(x.getLong(0), x.getLong(8), x.getInt(16).toLong() and 0xFFFFFFFFL, x.getShort(20).toInt(), x.getInt(22), x.getShort(26).toInt() and 0xFFFF, x.getInt(28).toLong() and 0xFFFFFFFFL, if (b.size > 32) b[32].toInt() else 0) }
 
     /** Cuts a stream of bytes into messages, however they were packed on the way. */
     class Parser(private val onMessage: (type: Char, body: ByteArray) -> Unit) {

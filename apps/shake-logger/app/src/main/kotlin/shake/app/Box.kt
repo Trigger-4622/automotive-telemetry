@@ -149,19 +149,20 @@ class Box(private val context: Context, private val config: () -> Config) {
                 s.soTimeout = 5000
                 socket = s
                 val i = s.getInputStream(); val o = s.getOutputStream()
-                var said = false
+                var no = false
                 val p = Link.Parser { type, body ->
                     when (type) {
-                        'H' -> { val h = Link.hello(body); firmware = h.firmware; if (h.boot != boot) { boot = h.boot; synchronized(exchanges) { exchanges.clear() }; clock = null }; o.write(Link.answer(b.key, h.random)); o.flush(); said = true }
+                        'H' -> { val h = Link.hello(body); firmware = h.firmware; if (h.boot != boot) { boot = h.boot; synchronized(exchanges) { exchanges.clear() }; clock = null }; o.write(Link.answer(b.key, h.random)); o.flush() }
                         'O' -> { let = true; out = o; state = State.LINKED; listener?.let { sendStart(it) }; Thread({ times(n, s) }, "box-time").start() }
                         'P' -> if (body.size == 8 + CanRec.PAGE) listener?.page(boot, CanRec.u64(body, 0), body.copyOfRange(8, body.size))
                         'I' -> status = Link.status(body)
                         'G' -> {}
+                        'N' -> no = true
                     }
                 }
                 val buf = ByteArray(16_384)
                 while (running && socket === s) { val k = i.read(buf); if (k < 0) break; p.feed(buf, k) }
-                if (said && !let && running && socket === s) { state = State.WRONG_KEY; SystemClock.sleep(3000) }
+                if (no && running && socket === s) { state = State.WRONG_KEY; SystemClock.sleep(3000) }
             } catch (e: ConnectException) { state = if (portal(n) != null) State.OLD else State.SEARCHING } catch (_: SocketTimeoutException) { if (!let) state = State.SEARCHING } catch (_: IOException) { if (!let) state = State.SEARCHING } catch (_: RuntimeException) { state = State.SEARCHING }
             hangUp()
             status = null

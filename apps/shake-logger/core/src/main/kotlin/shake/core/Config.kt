@@ -138,8 +138,11 @@ import kotlinx.serialization.json.JsonPrimitive
         fun text(c: Config) = json.encodeToString(serializer(), c)
 
         /** @return the value at "analysis.idleWindowS" or "car.signals.3.scale". */
-        fun at(c: Config, path: String): JsonElement? {
-            var e: JsonElement? = json.encodeToJsonElement(serializer(), c)
+        fun at(c: Config, path: String): JsonElement? = at(tree(c), path)
+        /** All of it as a document: worth keeping where many values are asked for, as a screen of settings does. */
+        fun tree(c: Config): JsonElement = json.encodeToJsonElement(serializer(), c)
+        fun at(tree: JsonElement, path: String): JsonElement? {
+            var e: JsonElement? = tree
             for (p in path.split('.')) e = when (val x = e) { is JsonObject -> x[p]; is JsonArray -> x.getOrNull(p.toIntOrNull() ?: -1); else -> null }
             return e
         }

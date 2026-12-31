@@ -39,16 +39,20 @@ val GROUPS = listOf("parked" to T2("Parked tests", "בדיקות בעמידה"),
     Box.State.NO_WIFI -> Mood.NONE to t("Not on its Wi-Fi", "לא מחובר ל-Wi-Fi שלה")
     Box.State.JOINING -> Mood.WARN to t("Joining its Wi-Fi", "מתחבר ל-Wi-Fi שלה")
     Box.State.SEARCHING -> Mood.WARN to t("On its Wi-Fi, no answer yet", "מחובר ל-Wi-Fi, עוד אין תשובה")
-    Box.State.OLD -> Mood.WARN to t("Its firmware has no phone link: the black box is fetched at the end", "אין בקושחה קישור לטלפון: הקופסה השחורה תורד בסוף")
+    Box.State.OLD -> Mood.WARN to t("Its phone link is off, or its firmware has none: the black box is fetched at the end", "ה-Phone link כבוי או שאינו בקושחה: הקופסה השחורה תורד בסוף")
     Box.State.NO_KEY -> Mood.WARN to t("The pairing key is missing", "חסר מפתח צימוד")
     Box.State.WRONG_KEY -> Mood.BAD to t("The pairing key is wrong", "מפתח הצימוד שגוי")
-    Box.State.LINKED -> Mood.READY to t("Connected", "מחובר") + (b.status?.let { " · " + ltr("${it.canPerS}") + t(" frames a second", " הודעות בשנייה") } ?: "")
+    Box.State.LINKED -> if (b.status?.noBox == true) Mood.BAD to t("Connected, but its black box is off", "מחובר, אבל הקופסה השחורה כבויה")
+        else if (b.status?.held == true) Mood.WARN to t("Connected: it is saving an event of its own first", "מחובר: היא שומרת קודם אירוע משלה")
+        else Mood.READY to t("Connected", "מחובר") + (b.status?.let { " · " + ltr("${it.canPerS}") + t(" frames a second", " הודעות בשנייה") } ?: "")
 }
 @Composable fun boxFix(b: Box): String = when (b.state) {
     Box.State.NO_WIFI -> t("Join the box's Wi-Fi, or enter its name in the settings and the app joins it.", "התחבר ל-Wi-Fi של הקופסה, או הזן את שמו בהגדרות והאפליקציה תתחבר.")
     Box.State.NO_KEY, Box.State.WRONG_KEY -> t("Copy the key from the box's portal: Settings, Phone link.", "העתק את המפתח מהפורטל של הקופסה: Settings, Phone link.")
     Box.State.SEARCHING -> t("In the box's portal, switch the phone link on.", "בפורטל של הקופסה, הפעל את Phone link.")
-    Box.State.OLD -> t("Keep the ignition on until it is fetched. Only its last 15 minutes are there.", "השאר סוויץ' פתוח עד סוף ההורדה. נשמרות רק 15 הדקות האחרונות.")
+    Box.State.LINKED -> if (b.status?.noBox == true) t("In the box's portal: Settings, Advanced, Black box. It needs a module with PSRAM.", "בפורטל של הקופסה: Settings, Advanced, Black box. דרוש רכיב עם PSRAM.")
+        else if (b.status?.held == true) t("It goes on by itself once the car has stood still for a few seconds.", "היא ממשיכה לבד אחרי שהרכב עומד כמה שניות.") else ""
+    Box.State.OLD -> t("In the box's portal, switch the phone link on. Or keep the ignition on until the black box is fetched: its last 15 minutes.", "בפורטל של הקופסה, הפעל את Phone link. או השאר סוויץ' פתוח עד סוף ההורדה. נשמרות רק 15 הדקות האחרונות.")
     else -> ""
 }
 

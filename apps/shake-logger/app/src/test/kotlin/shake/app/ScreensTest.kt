@@ -8,13 +8,17 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -185,6 +189,21 @@ class LiveScreens : Screens() {
         assertTrue(dimmed(s(true), "checks", false, p)); assertTrue(dimmed(s(true), "test", false, p)); assertTrue(dimmed(s(true), "free", false, p))
         assertTrue(!dimmed(s(true), "free", true, p)); assertTrue(!dimmed(s(false), "free", false, p))
         assertTrue(dimmed(s(null), "free", false, p)); assertTrue(dimmed(s(null, true), "test", false, p)); assertTrue(!dimmed(s(null, false), "test", false, p))
+    }
+
+    /** Letter by letter from a keyboard, and the field keeps the keyboard; each is kept as it is typed. */
+    @OptIn(androidx.compose.ui.test.ExperimentalTestApi::class) @Test fun typing() {
+        body = { SectionScreen(nav, 1) }
+        rule.waitForIdle()
+        val key = rule.onNodeWithText("Pairing key")
+        key.performScrollTo().performClick()
+        rule.waitForIdle()
+        for ((i, k) in listOf(Key.A, Key.B, Key.C, Key.D, Key.Two, Key.Three).withIndex()) {
+            key.performKeyInput { pressKey(k) }
+            rule.waitForIdle()
+            key.assertIsFocused()
+            assertEquals("abcd23".take(i + 1), app.store.config.box.key)
+        }
     }
 
     /** Settings through the screen: what fits is kept, what does not changes nothing. */

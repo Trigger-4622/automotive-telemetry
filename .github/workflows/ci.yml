@@ -129,6 +129,57 @@ jobs:
           path: master/.pio/build/${{ matrix.fork }}/firmware.bin
           if-no-files-found: error
 
+  # The Android app (apps/shake-logger/README.md): its calculations, an export
+  # worked out a second time by tools/shake_report.py, every screen drawn, and
+  # the APK - signed with a key made for the run, so it does not update an app
+  # installed from elsewhere.
+  shake-logger:
+    name: App - shake-logger
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: apps/shake-logger
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.3"
+      - name: The calculations
+        run: gradle :core:test
+      - name: An export, worked out again
+        run: |
+          pip install numpy matplotlib
+          python tools/shake_report.py core/build/sample-export --check
+          python tools/shake_report.py core/build/sample-export -o "$RUNNER_TEMP/report"
+      - name: Every screen
+        run: gradle :app:testDebugUnitTest
+        env:
+          SHAKE_SHOTS: ${{ runner.temp }}/shots
+      - name: The app
+        run: gradle :app:assembleRelease
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shake-logger
+          path: apps/shake-logger/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+      - name: Keep the pictures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shake-logger-pictures
+          path: |
+            ${{ runner.temp }}/shots
+            ${{ runner.temp }}/report
+          if-no-files-found: ignore
+
   # The owner's car must not change on the general branch (vehicles/README.md,
   # "The rule"): every scenario main has, on main and on this pull request,
   # every CAN frame and ESP-NOW packet the master sends compared.

@@ -66,8 +66,8 @@ import java.util.Locale
 }
 @Composable private fun SettingField(r: SettingRow) {
     val store = LocalApp.current.store
-    val now = remember(store.config, r.path) { Config.at(store.config, r.path) } ?: return
-    val shipped = remember(r.path) { Config.at(Config(), r.path) }
+    val now = Config.at(store.tree, r.path) ?: return
+    val shipped = Config.at(store.shipped, r.path)
     val label = t(r.name) + if (r.unit.isEmpty()) "" else " (" + unit(r.unit) + ")"
     fun put(v: JsonElement) = try { store.set(r.path, v) } catch (_: Exception) {}
     fun show(e: JsonElement?) = when (e) { null -> ""; is JsonArray -> e.joinToString(", ") { it.jsonPrimitive.content }; else -> { val d = e.jsonPrimitive.doubleOrNull; if (!e.jsonPrimitive.isString && d != null) plain(d) else e.jsonPrimitive.contentOrNull ?: "" } }

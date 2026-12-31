@@ -108,13 +108,13 @@ class Exporter(private val s: SessionDir, private val cfg: Config, private val o
 
     /** Where a cut may fall: between tests; and in what no test covers, every so often. */
     private fun cut(cars: List<CarParts>, clocks: List<ClockMap>): List<Chunk> {
-        val all = listOfNotNull(accel, gyro).filter { it.n > 0 }
-        var from = all.minOfOrNull { it.t(0) }; var to = all.maxOfOrNull { it.t(it.n - 1) }
-        if (from == null || to == null) {
-            // No phone in it: the car's own time stands in for it, as the README says.
-            val c = cars.firstOrNull() ?: return emptyList()
-            from = c.first * 1000; to = c.last * 1000
-        }
+        val ends = ArrayList<Long>()
+        for (r in listOfNotNull(accel, gyro)) if (r.n > 0) { ends += r.t(0); ends += r.t(r.n - 1) }
+        // No phone in it: the car's own time stands in for it, as the README says.
+        if (ends.isEmpty()) { val c = cars.firstOrNull() ?: return emptyList(); ends += c.first * 1000; ends += c.last * 1000 }
+        // The box may have begun long before the phone, and what it recorded then is in the results too.
+        else for (c in cars) clocks.firstOrNull { it.boot == c.f.boot && c.f.boot != 0L }?.let { m -> ends += m.toPhone(c.first.toDouble()); ends += m.toPhone(c.last.toDouble()) }
+        val from = ends.min(); val to = ends.max()
         // Tests that overlap - several driving tests at once - are one block.
         val blocks = ArrayList<LongArray>()
         for (g in segs.filter { it.endNs > it.startNs }.sortedBy { it.startNs }) { val a = g.startNs - PAD; val b = g.endNs + PAD; val l = blocks.lastOrNull(); if (l != null && a <= l[1]) l[1] = maxOf(l[1], b) else blocks += longArrayOf(a, b) }

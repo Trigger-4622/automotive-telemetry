@@ -64,6 +64,8 @@ class SessionTest {
         val diary = Diary(listOf(DiaryEntry(1, wall, "plugs", 242_900.0, "New plugs", values = mapOf("gap1" to "1.1"), sessions = listOf(s.id)), DiaryEntry(2, wall, "note", sessions = listOf("other"))))
         val res = Exporter(s, small, out, diary).run()
         assertTrue(res.parts.size >= 3, "${res.parts.size} parts")
+        // Kept for tools/shake_report.py, which works the same results out from these files alone.
+        File("build/sample-export").apply { deleteRecursively(); mkdirs() }.let { d -> for (f in res.parts) f.copyTo(File(d, f.name)) }
         var rows = 0L
         var lastT = 0L
         val held = HashSet<String>()
