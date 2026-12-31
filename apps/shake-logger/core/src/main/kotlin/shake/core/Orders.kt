@@ -71,18 +71,28 @@ class Crank(rpm: Track, val t0: Long, end: Long, private val cfg: AnalysisConfig
 }
 
 /** The body's shake along the car's axes, each sample with its crank angle and less its mean over an engine cycle. */
-class Shake(a: Axes, rot: Rotation, val map: ClockMap, crank: Crank, val from: Int = 0, to: Int = a.n) {
+class Shake(private val a: Axes, private val rot: Rotation, val map: ClockMap, crank: Crank, val from: Int = 0, to: Int = a.n) {
     val n = to - from
     val t = DoubleArray(n) { map.toBox(a.t[from + it]) }
     private val theta = DoubleArray(n) { crank.angle(t[it]) }
-    val axes: Array<DoubleArray>
-    val raw: Array<DoubleArray>
-    init {
-        raw = arrayOf(DoubleArray(n) { val i = from + it; rot.x(a.x[i], a.y[i], a.z[i]) }, DoubleArray(n) { val i = from + it; rot.y(a.x[i], a.y[i], a.z[i]) }, DoubleArray(n) { val i = from + it; rot.z(a.x[i], a.y[i], a.z[i]) })
-        axes = Array(3) { Crank.lessCycleMean(theta, raw[it], n) }
-    }
+    /** Along X, Y or Z of the car as it was felt, with gravity in it. */
+    fun raw(axis: Int, i: Int): Double { val k = from + i; return when (axis) { 0 -> rot.x(a.x[k], a.y[k], a.z[k]); 1 -> rot.y(a.x[k], a.y[k], a.z[k]); else -> rot.z(a.x[k], a.y[k], a.z[k]) } }
+    /** Less the mean over an engine cycle. An hour of three axes: held small. */
+    val axes: Array<FloatArray> = Array(3) { q -> FloatArray(n).also { out ->
+        var lo = 0; var hi = 0; var sum = 0.0
+        for (i in 0 until n) {
+            while (hi < n && theta[hi] <= theta[i] + 2 * PI) sum += raw(q, hi++)
+            while (lo < n && theta[lo] < theta[i] - 2 * PI) sum -= raw(q, lo++)
+            out[i] = (raw(q, i) - sum / (hi - lo)).toFloat()
+        }
+    } }
     fun first(at: Double): Int { var lo = 0; var hi = n; while (lo < hi) { val m = lo + hi ushr 1; if (t[m] < at) lo = m + 1 else hi = m }; return lo }
-    fun size(axis: Int, from: Int, to: Int, order: Double) = Crank.amplitude(theta, axes[axis], from, to, order)
+    fun size(axis: Int, from: Int, to: Int, order: Double): Double {
+        val x = axes[axis]
+        var re = 0.0; var im = 0.0
+        for (i in from until to) { val w = order * theta[i]; re += x[i] * cos(w); im -= x[i] * sin(w) }
+        return 2 * sqrt(re * re + im * im) / (to - from)
+    }
     /** All three axes together. */
     fun size(from: Int, to: Int, order: Double): Double { var s = 0.0; for (k in 0..2) { val a = size(k, from, to, order); s += a * a }; return sqrt(s) }
     /** ...at a frequency instead of an order: for the wheels. */
@@ -91,7 +101,7 @@ class Shake(a: Axes, rot: Rotation, val map: ClockMap, crank: Crank, val from: I
         val ang = DoubleArray(to - from)
         for (i in 1 until ang.size) ang[i] = ang[i - 1] + 2 * PI * hz(t[from + i]) * (t[from + i] - t[from + i - 1]) / 1e6
         var s = 0.0
-        for (k in 0..2) { val m = raw[k].let { r -> var q = 0.0; for (i in from until to) q += r[i]; q / (to - from) }; val x = DoubleArray(ang.size) { raw[k][from + it] - m }; val a = Crank.amplitude(ang, x, 0, x.size, 1.0); s += a * a }
+        for (k in 0..2) { val x = DoubleArray(ang.size) { raw(k, from + it) }; val m = x.average(); for (i in x.indices) x[i] -= m; val a = Crank.amplitude(ang, x, 0, x.size, 1.0); s += a * a }
         return sqrt(s)
     }
 }

@@ -15,3 +15,9 @@ tasks.test {
     environment("SHAKE_OUT", System.getenv("SHAKE_OUT") ?: "")
     testLogging { events("failed", "skipped"); showStandardStreams = true; exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
 }
+tasks.register<JavaExec>("replay") {
+    description = "What the app shows for a recording: -Pfile=a.bin,b.bin"
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set("shake.core.Replay")
+    args((project.findProperty("file") as String? ?: "").split(',').filter { it.isNotEmpty() })
+}

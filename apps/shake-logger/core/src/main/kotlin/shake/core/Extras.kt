@@ -55,18 +55,24 @@ object Extras {
         val slow = smooth(e, 0.5)
         val fast = smooth(e, 0.02)
         val x = DoubleArray(n) { fast[it] - slow[it] }
-        // Where it cranks: the strongest second of a swing between 3 and 15 a second.
+        // Where it cranks: the strongest second of a swing between 3 and 15 a second. Weighed by its pace, or the
+        // fall when the starter comes in, slow and large, would win.
         val w = min(n, Fft.pow2(rate.toInt()))
         var best = 0.0; var hz = 0.0
         var i = 0
-        while (i + w <= n) { val p = Fft.peaks(Fft.spectrum(x.copyOfRange(i, i + w), w * 4), rate / (w * 4), 1, 3.0, 15.0).firstOrNull(); if (p != null && p.size > best) { best = p.size; hz = p.hz }; i += w / 4 }
+        while (i + w <= n) { val bin = rate / (w * 4); val sp = Fft.spectrum(x.copyOfRange(i, i + w), w * 4); for (q in sp.indices) sp[q] *= q * bin; val p = Fft.peaks(sp, bin, 1, 3.0, 15.0).firstOrNull(); if (p != null && p.size > best) { best = p.size; hz = p.hz }; i += w / 4 }
         if (hz == 0.0) return null
-        // The stretch around it where the swing goes on.
-        val env = smooth(DoubleArray(n) { abs(x[it]) }, 1.0 / hz)
-        val top = Stats.percentile(env, 95.0)
-        var a = env.indices.maxByOrNull { env[it] }!!; var b = a
-        while (a > 0 && env[a - 1] > 0.35 * top) a--
-        while (b < n - 1 && env[b + 1] > 0.35 * top) b++
+        // How strongly it swings at that pace, moment by moment, over two swings: the voltage's fall when the
+        // starter comes in is no swing, whatever its size. Then the longest stretch of it.
+        val two = (2 / hz * rate).toInt()
+        val cr = DoubleArray(n + 1); val ci = DoubleArray(n + 1)
+        for (k in 0 until n) { val w0 = 2 * PI * hz * k / rate; cr[k + 1] = cr[k] + x[k] * kotlin.math.cos(w0); ci[k + 1] = ci[k] + x[k] * kotlin.math.sin(w0) }
+        val env = DoubleArray(n) { k -> val p = max(0, k - two / 2); val q = min(n, k + two / 2 + 1); val r0 = (cr[q] - cr[p]) / (q - p); val i0 = (ci[q] - ci[p]) / (q - p); sqrt(r0 * r0 + i0 * i0) }
+        val limit = 0.5 * Stats.median(env.filter { it > 0.3 * env.max() }.toDoubleArray())
+        var a = 0; var b = -1; var open = -1
+        for (k in 0..n) { val on = k < n && env[k] > limit; if (on && open < 0) open = k; if (!on && open >= 0) { if (k - open > b - a) { a = open; b = k - 1 }; open = -1 } }
+        // Its pace again, from all of that stretch.
+        if (b - a > rate / 2) Fft.peaks(Fft.spectrum(x.copyOfRange(a, b + 1), Fft.pow2(b - a) * 4), rate / (Fft.pow2(b - a) * 4), 1, 0.6 * hz, 1.6 * hz).firstOrNull()?.let { hz = it.hz }
         val sign = if (dips != 0) dips.toDouble() else 1.0
         val y = DoubleArray(n) { sign * x[it] }
         val apart = (0.6 / hz * rate).toInt()
@@ -74,7 +80,8 @@ object Extras {
         for (k in max(a, 1)..min(b, n - 2)) if (y[k] <= y[k - 1] && y[k] < y[k + 1] && y[k] < 0) {
             if (lows.isNotEmpty() && k - lows.last() < apart) { if (y[k] < y[lows.last()]) lows[lows.size - 1] = k } else lows += k
         }
-        if (lows.size < 2 * cylinders + 2) return null
+        // A normal start is over in a second: every cylinder once is enough, and several starts are laid together.
+        if (lows.size < cylinders + 2) return null
         // The size of each: from the highs either side down to it, in the signal itself.
         data class Dip(val at: Int, val place: Int, val size: Double)
         val out = ArrayList<Dip>()
@@ -97,7 +104,8 @@ object Extras {
             val one = votes.indices.maxByOrNull { votes[it] }!!
             if (votes[one] >= 2 && votes[one] > 0.7 * votes.sum()) names = (0 until cylinders).map { p -> order[Math.floorMod(p - one, cylinders)] }
         }
-        return Crank((b - a) / rate, hz * 60 * 2 / cylinders, out.size, pct, names, pct.filter { !it.isNaN() }.minOrNull() ?: Double.NaN)
+        val pace = if (place > 0) (place - (out.first().place)) / ((out.last().at - out.first().at) / rate) else hz
+        return Crank((b - a) / rate, pace * 60 * 2 / cylinders, out.size, pct, names, pct.filter { !it.isNaN() }.minOrNull() ?: Double.NaN)
     }
     /** Several starts laid over each other, cylinder by cylinder; only starts whose cylinders are known. */
     fun manyStarts(all: List<Crank>): Map<Int, Double> = all.filter { it.cylinders.isNotEmpty() }.flatMap { c -> c.cylinders.zip(c.places) }.groupBy({ it.first }, { it.second }).mapValues { Stats.median(it.value.toDoubleArray()) }.toSortedMap()
@@ -173,7 +181,7 @@ object Extras {
         return out
     }
 
-    @Serializable data class LoadStep(val what: String, val on: Boolean, val drop: Double, val recoverS: Double, val gear: String)
+    @Serializable data class LoadStep(val what: String, val on: Boolean, /** The furthest idle went in the first two seconds, rpm. */ val drop: Double, /** Until it stood at its new level. */ val recoverS: Double, val gear: String, /** The new level less the old one. */ val level: Double = Double.NaN)
     /** Test E4: what a consumer switched on or off does to the idle. */
     fun loadSteps(an: Analyzer): List<LoadStep> {
         val car = an.r.car ?: return emptyList()
@@ -185,12 +193,15 @@ object Extras {
             for (i in 1 until tr.n) if ((tr.v[i] > 0) != (tr.v[i - 1] > 0)) {
                 val t = tr.t[i]
                 if (car.at("speed", t, 500_000) > 0.5 || !(mean(t - 2_000_000, t) in 400.0..1200.0)) continue
+                // Pulling away right after is no answer to the load.
+                if ((1..12).any { !(car.at("speed", t + it * 500_000L, 500_000) < 0.5) || car.at("rpm", t + it * 500_000L, 500_000) !in 400.0..1200.0 }) continue
                 val base = mean(t - 3_000_000, t - 100_000)
-                val points = (0..60).map { mean(t + it * 100_000L, t + it * 100_000L + 200_000L) }
-                val far = points.take(35).maxByOrNull { abs(it - base) } ?: continue
-                val at = points.indexOf(far)
-                val back = points.drop(at).indexOfFirst { abs(it - base) < 15 }
-                out += t to LoadStep(key, tr.v[i] > 0, far - base, if (back >= 0) (at + back) * 0.1 else Double.NaN, names[car.at("lever", t, 500_000).let { if (it.isNaN()) -1 else it.toInt() }] ?: "?")
+                val points = (0..58).map { mean(t + it * 100_000L, t + it * 100_000L + 200_000L) }
+                val level = mean(t + 4_500_000, t + 6_000_000)
+                val far = points.take(20).maxByOrNull { abs(it - base) } ?: continue
+                val from = points.indexOf(far)
+                val back = points.drop(from).indexOfFirst { abs(it - level) < 12 }
+                out += t to LoadStep(key, tr.v[i] > 0, far - base, if (back >= 0) (from + back) * 0.1 else Double.NaN, names[car.at("lever", t, 500_000).let { if (it.isNaN()) -1 else it.toInt() }] ?: "?", level - base)
             }
         }
         return out.sortedBy { it.first }.map { it.second }

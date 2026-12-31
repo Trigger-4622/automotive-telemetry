@@ -11,6 +11,7 @@ import kotlin.math.sqrt
 class Recorded(
     val cfg: Config, val accel: Axes? = null, val gyro: Axes? = null, val magnet: Axes? = null, val pressure: Track? = null, val gps: Track? = null,
     val car: CarData? = null, val clock: ClockMap? = null, val segments: List<Segment> = emptyList(), val markers: List<Marker> = emptyList(), val rotation: Rotation = Rotation.NONE,
+    val placed: List<Placed> = emptyList(),
 )
 
 @Serializable data class OrderStat(val order: Double, val size: Double, val floor: Double, val lo: Double, val hi: Double, val real: Boolean)
@@ -124,6 +125,8 @@ class Analyzer(val r: Recorded) {
 
     private fun segmentAt(us: Double): Segment? { val ns = clock.toPhone(us); return r.segments.lastOrNull { ns in it.startNs..it.endNs } }
 
+    private fun placeAt(us: Double): String { val ns = clock.toPhone(us); return r.placed.lastOrNull { it.tNs <= ns }?.place.orEmpty() }
+
     private fun window(kind: String, k0: Int, len: Int, gear: String?): Win? {
         val k = crank!!
         val sh = shake
@@ -140,7 +143,7 @@ class Analyzer(val r: Recorded) {
         val rf = if (rpmFrom == "car") c.floorOffsets.map { Crank.amplitude(k.theta, k.ripple, k0, k0 + len, 0.5 + it) }.average() else Double.NaN
         val load = grid("load").let { g -> var q = 0.0; var m = 0; for (i in k0 until k0 + len) if (!g[i].isNaN()) { q += g[i]; m++ }; if (m > 0) q / m else Double.NaN }
         val ac = grid("ac").let { g -> var m = 0; for (i in k0 until k0 + len) if (g[i] > 0) m++; m > len / 2 }
-        return Win(kind, t0, len * k.step / 1e6, k.meanRpm(k0, k0 + len), load, gear ?: seg?.label.orEmpty(), if (data != null) ac else seg?.test == "P5", seg?.place.orEmpty(), seg?.test.orEmpty(), sizes, floors, axes, ripple, rf)
+        return Win(kind, t0, len * k.step / 1e6, k.meanRpm(k0, k0 + len), load, gear ?: seg?.label.orEmpty(), if (data != null) ac else seg?.test == "P5", seg?.place?.ifEmpty { null } ?: placeAt(t0 + len * k.step / 2), seg?.test.orEmpty(), sizes, floors, axes, ripple, rf)
     }
 
     /** Every window that is good for something. */
@@ -214,7 +217,7 @@ class Analyzer(val r: Recorded) {
             if (k0 >= 0 && k1 < k.n && k.known[k0] && k.known[k1] && abs(k.rpm[k0] - k.rpm[k1]) < 2 * c.rpmStep && k.rpm[k0] > 400 && sh.t[i + n - 1] - sh.t[i] < 1.1e6 * n / rate) {
                 val b = (k.meanRpm(k0, k1 + 1) / c.rpmStep).roundToInt()
                 val s = sums.getOrPut(b) { DoubleArray(hz) }
-                for (a in 0..2) { val sp = Fft.spectrum(sh.raw[a].copyOfRange(i, i + n)); for (q in 0 until hz) s[q] += sp[q] * sp[q] }
+                for (a in 0..2) { val sp = Fft.spectrum(DoubleArray(n) { sh.raw(a, i + it) }); for (q in 0 until hz) s[q] += sp[q] * sp[q] }
                 count.merge(b, 1, Int::plus)
                 speed?.let { v -> if (!v[k0].isNaN()) wheel.merge(b, v[k0] / 3.6 / car.rollMetres, Double::plus) }
             }

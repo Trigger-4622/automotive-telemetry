@@ -5,7 +5,8 @@ import kotlin.math.abs
 import kotlin.math.sqrt
 
 /** One line of the drive report: a value, what held while it was taken, and how many seconds of it there were. */
-@Serializable data class ReportLine(val key: String, val group: T2, val name: T2, val value: Double, val unit: String, val whileT: T2, val seconds: Double, val note: String = "") {
+@Serializable data class ReportLine(val key: String, val group: T2, val name: T2, val value: Double, val unit: String, val whileT: T2, val seconds: Double, val note: String = "",
+                                    /** [seconds] is a number of readings or events, not of seconds. */ val counted: Boolean = false) {
     val recorded get() = seconds > 0 && !value.isNaN()
 }
 
@@ -29,7 +30,7 @@ object DriveReport {
         val out = ArrayList<ReportLine>()
         fun T(en: String, he: String) = T2(en, he)
         var group = T("", "")
-        fun add(key: String, en: String, he: String, v: Pair<Double, Double>, unit: String, wEn: String, wHe: String, note: String = "", least: Double = 1.0) { out += ReportLine(key, group, T(en, he), if (v.second >= least) v.first else Double.NaN, unit, T(wEn, wHe), if (v.second >= least) v.second else 0.0, note) }
+        fun add(key: String, en: String, he: String, v: Pair<Double, Double>, unit: String, wEn: String, wHe: String, note: String = "", least: Double = 1.0, counted: Boolean = false) { out += ReportLine(key, group, T(en, he), if (v.second >= least) v.first else Double.NaN, unit, T(wEn, wHe), if (v.second >= least) v.second else 0.0, note, counted) }
         val states = listOf(Triple("idle", "idle", "סרק") to k.idle, Triple("cruise", "cruise", "שיוט") to k.cruise, Triple("pull", "pull", "האצה") to k.pull)
 
         group = T("Fuel trims", "תיקוני דלק")
@@ -109,7 +110,7 @@ object DriveReport {
         val moving = (0 until k.n).count { k.speed[it] > 15 } * 0.1
         add("locks", "Lock-ups a minute", "נעילות בדקה", (if (moving > 0) locks / (moving / 60) else Double.NaN) to moving, "", "above 15 km/h", "מעל 15 קמ\"ש", least = 30.0)
         val rel = Extras.releases(Analyzer(Recorded(cfg, car = d)))
-        add("release", "Lets go at", "משתחרר ב-", Stats.median(rel.map { it.speed }.toDoubleArray()) to rel.size.toDouble(), "km/h", "${rel.size} times, slowing down", "${rel.size} פעמים, בהאטה")
+        add("release", "Lets go at", "משתחרר ב-", Stats.median(rel.map { it.speed }.toDoubleArray()) to rel.size.toDouble(), "km/h", "slowing down", "בהאטה", counted = true)
         val fluid = k.col("cvtTemp")
         add("cvt_max", "Fluid, hottest", "שמן, החם ביותר", (fluid.filter { !it.isNaN() }.maxOrNull() ?: Double.NaN) to k.n * 0.1, "°C", "all of it", "כל הזמן")
 
@@ -120,9 +121,9 @@ object DriveReport {
         add("rear_lr", "Rear, left against right", "אחורי, שמאל מול ימין", k.mean(DoubleArray(k.n) { 100 * (rl[it] / rr[it] - 1) }, straight), "%", "straight, above 40", "ישר, מעל 40", least = 5.0)
 
         group = T("Codes and counters", "קודים ומונים")
-        out += ReportLine("codes", group, T("Trouble codes", "קודי תקלה"), if (d.codeReads > 0) d.codes.size.toDouble() else Double.NaN, "", T("${d.codeReads} readings", "${d.codeReads} קריאות"), d.codeReads.toDouble(), d.codes.keys.joinToString(", "))
-        for (c in 1..4) d.asked["rough$c"]?.let { tr -> var s = 0.0; for (i in 1 until tr.n) s += maxOf(0f, tr.v[i] - tr.v[i - 1]); out += ReportLine("rough$c", group, T("Misfires counted, cylinder $c", "החטאות, צילינדר $c"), s, "", T("${tr.n} readings", "${tr.n} קריאות"), tr.n.toDouble()) }
-        d.asked["clearedKm"]?.let { out += ReportLine("cleared", group, T("Since codes were cleared", "מאז איפוס קודים"), it.v[it.n - 1].toDouble(), "km", T("last reading", "קריאה אחרונה"), 1.0) }
+        out += ReportLine("codes", group, T("Trouble codes", "קודי תקלה"), if (d.codeReads > 0) d.codes.size.toDouble() else Double.NaN, "", T("all readings", "כל הקריאות"), d.codeReads.toDouble(), d.codes.keys.joinToString(", "), true)
+        for (c in 1..4) d.asked["rough$c"]?.let { tr -> var s = 0.0; for (i in 1 until tr.n) s += maxOf(0f, tr.v[i] - tr.v[i - 1]); out += ReportLine("rough$c", group, T("Misfires counted, cylinder $c", "החטאות, צילינדר $c"), s, "", T("all readings", "כל הקריאות"), tr.n.toDouble(), counted = true) }
+        d.asked["clearedKm"]?.let { out += ReportLine("cleared", group, T("Since codes were cleared", "מאז איפוס קודים"), it.v[it.n - 1].toDouble(), "km", T("last reading", "קריאה אחרונה"), 1.0, counted = true) }
 
         group = T("Recorder", "המקליט")
         val min = maxOf(0.1, (d.last - d.first) / 60e6)
