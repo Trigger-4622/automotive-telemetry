@@ -11625,7 +11625,7 @@ struct ShakePhone {
     std::string random, firmware;
     uint8_t version = 0;
     uint32_t boot = 0;
-    bool in = false;
+    bool in = false, refused = false;
     std::vector<std::pair<uint64_t, uint64_t>> gone;
     std::vector<uint8_t> file;           ///< A recording: a header, then the pages.
     uint64_t first = 0, next = 0, pages = 0;
@@ -11655,6 +11655,7 @@ struct ShakePhone {
             switch (type) {
                 case 'H': version = (uint8_t)b[0]; random = b.substr(1, 16); boot = (uint32_t)un(b, 17, 4); firmware = b.substr(21); break;
                 case 'O': in = true; break;
+                case 'N': refused = true; break;
                 case 'P': {
                     const uint64_t place = un(b, 0, 8);
                     if (!pages) first = place;
@@ -11771,6 +11772,8 @@ static void scPhoneWrongKey() {
     const std::string ask = std::string("T") + std::string(12, '\x11');
     ShakePhone p, q;
     check(!p.open("abcd2346") && p.line->closed, "a wrong key: hung up");
+    p.read();
+    check(p.refused, "and told that it is the key");
     check(!p.random.empty() && !p.in && p.pages == 0, "nothing but the greeting", fmt("%zu bytes", p.line->out.size()));
     q.connect();
     q.run(0.3);
@@ -11791,7 +11794,7 @@ static void scPhoneWrongKey() {
     ShakePhone s;
     s.connect();
     s.run(4);
-    check(s.line->closed, "silent: hung up after 3 s", fmt("%.1f s", (double)s.line->closedUs / 1e6));
+    check(s.line->closed && !s.refused && !r.refused, "silent: hung up after 3 s, and not told it was the key", fmt("%.1f s", (double)s.line->closedUs / 1e6));
     q.start();
     q.run(3);
     check(q.pages > 30 && !q.line->closed, "the phone that is in has not noticed", fmt("%llu pages", (unsigned long long)q.pages));

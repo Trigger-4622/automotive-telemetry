@@ -156,6 +156,8 @@ bool heard(Work &w, Line &l, char type, const uint8_t *body, size_t n) {
             s_refusedMs = millis();
             s_refusedNow = true;
             log_w("phone: a wrong pairing key");
+            const uint8_t no[3] = { 'N', 0, 0 };
+            sendAll(l, no, sizeof no);
             return false;
         }
         for (Line &o : w.line) if (&o != &l && o.in) hangUp(w, o);      // the one before it, or itself from before

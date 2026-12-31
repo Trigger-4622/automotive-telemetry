@@ -23,7 +23,9 @@
  * TCP, every message [type u8][length u16][body], little-endian:
  *   master: H  version u8, 16 random bytes, boot u32, firmware text    on connecting
  *   phone:  A  32 bytes: HMAC-SHA256(key, the random bytes)
- *   master: O                                                  or it hangs up
+ *   master: O                                                  in, or
+ *           N  the key is wrong, and it hangs up. Hung up on without it: too
+ *              slow (3 s), or two are connected already - try again
  *   phone:  S  from u64 (a place in the stream; all ones: where it stands now),
  *              the session's name (not used)
  *   master: P  place u64, 256 bytes: a page of the stream, in order
