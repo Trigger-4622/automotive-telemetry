@@ -38,6 +38,8 @@ object Link {
 
     class Hello(val version: Int, val random: ByteArray, val boot: Long, val firmware: String)
     class Status(val lo: Long, val hi: Long, val lost: Long, val markers: Int, val heap: Int, val canPerS: Int, val errors: Long, flags: Int) {
+        /** About how long what is kept lasts, at the pace of now: a frame takes some 6 bytes. Null with the bus asleep. */
+        val minutes: Double? get() = if (canPerS > 0) (hi - lo) / (canPerS * 6.0) / 60 else null
         /** It has no black box (no PSRAM, or switched off): there is no stream. */
         val noBox = flags and 1 != 0
         /** Its black box is held for an event, or being saved: nothing new until that is done. */
@@ -56,6 +58,33 @@ object Link {
             var p = 0
             while (n - p >= 3) { val size = CanRec.u16(buf, p + 1); if (n - p < 3 + size) break; onMessage((buf[p].toInt() and 255).toChar(), buf.copyOfRange(p + 3, p + 3 + size)); p += 3 + size }
             if (p > 0) { buf.copyInto(buf, 0, p, n); n -= p }
+        }
+    }
+
+    /** What is said over one connection, the phone's side of it. The socket is the caller's. */
+    class Talk(private val key: String, private val input: java.io.InputStream, private val output: java.io.OutputStream) {
+        enum class End { OVER, WRONG_KEY }
+        var onHello: (Hello) -> Unit = {}
+        var onLinked: () -> Unit = {}
+        var onPage: (place: Long, page: ByteArray) -> Unit = { _, _ -> }
+        var onStatus: (Status) -> Unit = {}
+        fun send(message: ByteArray) = synchronized(output) { output.write(message); output.flush() }
+        /** Until the box hangs up or [going] says no. */
+        fun listen(going: () -> Boolean = { true }): End {
+            var no = false
+            val p = Parser { type, body ->
+                when (type) {
+                    'H' -> { val h = hello(body); onHello(h); send(message('A', answer(key, h.random))) }
+                    'O' -> onLinked()
+                    'N' -> no = true
+                    'P' -> if (body.size == 8 + CanRec.PAGE) onPage(CanRec.u64(body, 0), body.copyOfRange(8, body.size))
+                    'I' -> onStatus(status(body))
+                    // 'G', what is gone: the places of the pages say it too.
+                }
+            }
+            val buf = ByteArray(16_384)
+            while (going() && !no) { val k = input.read(buf); if (k < 0) break; p.feed(buf, k) }
+            return if (no) End.WRONG_KEY else End.OVER
         }
     }
 

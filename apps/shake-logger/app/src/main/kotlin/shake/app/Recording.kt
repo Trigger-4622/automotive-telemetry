@@ -234,7 +234,7 @@ class Recording(private val app: ShakeApp, val plan: Plan) : SensorEventListener
         beats++
         live = LiveState(
             (now - beganNs) / 1e9, hz(Sensor.TYPE_ACCELEROMETER), hz(Sensor.TYPE_GYROSCOPE), gaps, fresh, if (fresh) cfg.car.signals.filter { it.live }.associate { it.key to value(it.key) } + ("load" to value("load")) else if (!speed.isNaN()) mapOf("speed" to speed) else emptyMap(),
-            app.box.clock?.worstMs ?: Double.NaN, synchronized(boots) { boots.values.sumOf { it.pages.pages } } / 32.0, g?.let(::view), if (knockFrom > 0) KNOCK_S - (now - knockFrom) / 1e9 else 0.0, ring, ringTried, marksMade, lastMark,
+            app.box.clock?.worstMs ?: Double.NaN, car.seconds, g?.let(::view), if (knockFrom > 0) KNOCK_S - (now - knockFrom) / 1e9 else 0.0, ring, ringTried, marksMade, lastMark,
             if (wantBars) bars else null, freeMb, tempC, if (speed.isNaN()) null else speed > cfg.ui.movingKmh, movedPhone, mic.on, null, place)
         if (cfg.record.maxMinutes > 0 && now - beganNs > cfg.record.maxMinutes * 60_000_000_000L) { flag("limit", "stopped by itself after ${cfg.record.maxMinutes} minutes"); context.startService(Intent(context, RecordingService::class.java).setAction(RecordingService.STOP)); return }
         tick.postDelayed(::beat, 100)

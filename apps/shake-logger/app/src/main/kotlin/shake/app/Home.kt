@@ -79,7 +79,7 @@ val GROUPS = listOf("parked" to T2("Parked tests", "בדיקות בעמידה"),
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) { Text(t("The box", "הקופסה"), style = Type.head); Badge(m, if (m == Mood.READY) t("Connected", "מחובר") else null) }
             Body(s)
             val fix = boxFix(app.box); if (fix.isNotEmpty()) Soft(fix)
-            app.box.status?.let { Pair(t("Kept on the box", "נשמר בקופסה"), num((it.hi - it.lo) / 32.0 / 60.0, 0) + " " + unit("min")) }
+            app.box.status?.minutes?.let { Pair(t("Kept on the box", "נשמר בקופסה"), t("about ", "כ-") + num(it, 0) + " " + unit("min")) }
             if (app.box.state in listOf(Box.State.NO_WIFI, Box.State.NO_KEY, Box.State.WRONG_KEY)) Other(t("Set up the box", "הגדרת הקופסה")) { nav.go(To.Section(1)) }
             Pair(t("Free on the phone", "פנוי בטלפון"), megabytes(free) + " · " + t("about ", "כ-") + num(free / 140e6, 0) + t(" hours", " שעות"))
         }

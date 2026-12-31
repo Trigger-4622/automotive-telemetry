@@ -20,7 +20,6 @@ import shake.core.Exchange
 import shake.core.Link
 import java.io.File
 import java.io.IOException
-import java.io.OutputStream
 import java.net.ConnectException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -62,7 +61,7 @@ class Box(private val context: Context, private val config: () -> Config) {
     @Volatile private var net: Network? = null
     @Volatile private var listener: BoxListener? = null
     @Volatile private var socket: Socket? = null
-    @Volatile private var out: OutputStream? = null
+    @Volatile private var line: Link.Talk? = null
     private var passive: ConnectivityManager.NetworkCallback? = null
     private var asked: ConnectivityManager.NetworkCallback? = null
     @Volatile private var askedFor = false
@@ -126,14 +125,14 @@ class Box(private val context: Context, private val config: () -> Config) {
         if (lock == null) lock = wifi.createWifiLock(if (android.os.Build.VERSION.SDK_INT >= 34) WifiManager.WIFI_MODE_FULL_LOW_LATENCY else WifiManager.WIFI_MODE_FULL_HIGH_PERF, "shake:box").apply { setReferenceCounted(false); acquire() }
     }
     private fun gone(n: Network) { if (net == n) { net = null; hangUp(); if (running) state = State.NO_WIFI } }
-    private fun hangUp() { val s = socket; socket = null; out = null; if (s != null) Thread { try { s.close() } catch (_: IOException) {} }.start() }
+    private fun hangUp() { val s = socket; socket = null; line = null; if (s != null) Thread { try { s.close() } catch (_: IOException) {} }.start() }
 
     /** Pages, and the time, from now on go to [l]. */
     fun attach(l: BoxListener) { synchronized(exchanges) { exchanges.clear() }; clock = null; listener = l; join(); if (linked) sendStart(l) }
     fun detach() { send(Link.message('E')); listener = null }
     fun marker(what: Int) { Thread { send(Link.marker(what)) }.start() }
     private fun sendStart(l: BoxListener) = Thread { send(Link.start(l.from(boot, firmware), l.session)) }.start()
-    private fun send(b: ByteArray) { val o = out ?: return; try { synchronized(o) { o.write(b); o.flush() } } catch (_: IOException) { hangUp() } }
+    private fun send(b: ByteArray) { val l = line ?: return; try { l.send(b) } catch (_: IOException) { hangUp() } }
 
     private fun loop() {
         while (running) {
@@ -148,21 +147,12 @@ class Box(private val context: Context, private val config: () -> Config) {
                 s.tcpNoDelay = true
                 s.soTimeout = 5000
                 socket = s
-                val i = s.getInputStream(); val o = s.getOutputStream()
-                var no = false
-                val p = Link.Parser { type, body ->
-                    when (type) {
-                        'H' -> { val h = Link.hello(body); firmware = h.firmware; if (h.boot != boot) { boot = h.boot; synchronized(exchanges) { exchanges.clear() }; clock = null }; o.write(Link.answer(b.key, h.random)); o.flush() }
-                        'O' -> { let = true; out = o; state = State.LINKED; listener?.let { sendStart(it) }; Thread({ times(n, s) }, "box-time").start() }
-                        'P' -> if (body.size == 8 + CanRec.PAGE) listener?.page(boot, CanRec.u64(body, 0), body.copyOfRange(8, body.size))
-                        'I' -> status = Link.status(body)
-                        'G' -> {}
-                        'N' -> no = true
-                    }
-                }
-                val buf = ByteArray(16_384)
-                while (running && socket === s) { val k = i.read(buf); if (k < 0) break; p.feed(buf, k) }
-                if (no && running && socket === s) { state = State.WRONG_KEY; SystemClock.sleep(3000) }
+                val talk = Link.Talk(b.key, s.getInputStream(), s.getOutputStream())
+                talk.onHello = { h -> firmware = h.firmware; if (h.boot != boot) { boot = h.boot; synchronized(exchanges) { exchanges.clear() }; clock = null } }
+                talk.onLinked = { let = true; line = talk; state = State.LINKED; listener?.let { sendStart(it) }; Thread({ times(n, s) }, "box-time").start() }
+                talk.onPage = { place, page -> listener?.page(boot, place, page) }
+                talk.onStatus = { status = it }
+                if (talk.listen { running && socket === s } == Link.Talk.End.WRONG_KEY && running && socket === s) { state = State.WRONG_KEY; SystemClock.sleep(3000) }
             } catch (e: ConnectException) { state = if (portal(n) != null) State.OLD else State.SEARCHING } catch (_: SocketTimeoutException) { if (!let) state = State.SEARCHING } catch (_: IOException) { if (!let) state = State.SEARCHING } catch (_: RuntimeException) { state = State.SEARCHING }
             hangUp()
             status = null

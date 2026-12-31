@@ -13,6 +13,7 @@ tasks.test {
     // The owner's own recordings stay out of git: SHAKE_REC=<folder> runs the acceptance values on them.
     environment("SHAKE_REC", System.getenv("SHAKE_REC") ?: "")
     environment("SHAKE_OUT", System.getenv("SHAKE_OUT") ?: "")
+    environment("SHAKE_BOX", System.getenv("SHAKE_BOX") ?: "")
     testLogging { events("failed", "skipped"); showStandardStreams = true; exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
 }
 tasks.register<JavaExec>("replay") {

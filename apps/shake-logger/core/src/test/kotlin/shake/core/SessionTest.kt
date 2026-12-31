@@ -265,6 +265,53 @@ class SessionTest {
         assertEquals(pages.size - 16L - (48 - 40), l.pages); assertTrue(l.gone > 0)
     }
 
+    /** The bytes the firmware reads (PhoneLink.cpp): the greeting's random ones signed, in a message of their own. */
+    @Test fun `let in, or told that the key is wrong`() {
+        val hello = Link.message('H', byteArrayOf(1) + ByteArray(16) { (it + 1).toByte() } + byteArrayOf(9, 0, 0, 0) + "fw 1".toByteArray())
+        fun box(answer: (java.net.Socket, java.io.DataInputStream) -> Unit): Pair<java.net.ServerSocket, Thread> {
+            val l = java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())
+            return l to Thread { l.accept().use { s -> s.getOutputStream().write(hello, 0, 5); s.getOutputStream().flush(); Thread.sleep(20); s.getOutputStream().write(hello, 5, hello.size - 5); answer(s, java.io.DataInputStream(s.getInputStream())) } }.apply { start() }
+        }
+        fun talk(l: java.net.ServerSocket, set: Link.Talk.() -> Unit = {}) = java.net.Socket(l.inetAddress, l.localPort).use { s -> Link.Talk("abcd2345", s.getInputStream(), s.getOutputStream()).apply(set).listen() }
+
+        val asked = ByteArray(35); val start = ByteArray(3 + 11); var hi: Link.Hello? = null; val pages = ArrayList<Long>(); var free = 0L
+        val (l, t) = box { s, i ->
+            i.readFully(asked); s.getOutputStream().write(Link.message('O')); i.readFully(start)
+            s.getOutputStream().write(Link.message('P', byteArrayOf(0, 1, 0, 0, 0, 0, 0, 0) + ByteArray(256)) + Link.message('I', ByteArray(33) { if (it == 22) 7 else 0 }))
+        }
+        assertEquals(Link.Talk.End.OVER, talk(l) { onHello = { hi = it }; onLinked = { send(Link.start(-1, "abc")) }; onPage = { place, _ -> pages += place }; onStatus = { free = it.heap.toLong() } })
+        t.join()
+        assertEquals("fw 1", hi!!.firmware); assertEquals(9L, hi!!.boot); assertEquals(listOf(256L), pages); assertEquals(7L, free)
+        assertEquals("41 20 00", asked.take(3).joinToString(" ") { "%02x".format(it) })
+        val sum = javax.crypto.Mac.getInstance("HmacSHA256").run { init(javax.crypto.spec.SecretKeySpec("abcd2345".toByteArray(), "HmacSHA256")); doFinal(ByteArray(16) { (it + 1).toByte() }) }
+        assertTrue(sum.contentEquals(asked.copyOfRange(3, 35)))
+        assertEquals('S'.code.toByte(), start[0])
+
+        val (l2, t2) = box { s, i -> i.readFully(asked); s.getOutputStream().write(Link.message('N')) }
+        assertEquals(Link.Talk.End.WRONG_KEY, talk(l2)); t2.join()
+        val (l3, t3) = box { _, i -> i.readFully(asked) }                                                     // hung up without a word
+        assertEquals(Link.Talk.End.OVER, talk(l3)); t3.join()
+    }
+
+    /** Against the firmware's own code: phone_live.py on the shake-box branch, SHAKE_BOX=127.0.0.1 */
+    @Test fun `the firmware itself`() {
+        val host = System.getenv("SHAKE_BOX").orEmpty(); if (host.isEmpty()) return println("no SHAKE_BOX: the box's own code not asked")
+        fun talk(key: String, seconds: Double, page: (Long, ByteArray) -> Unit): Pair<Link.Talk.End, Int> = java.net.Socket(host, 4030).use { s ->
+            var statuses = 0; val end = System.nanoTime() + (seconds * 1e9).toLong()
+            s.soTimeout = 3000
+            Link.Talk(key, s.getInputStream(), s.getOutputStream()).run { onLinked = { send(Link.start(-1, "test")) }; onPage = page; onStatus = { statuses++ }; listen { System.nanoTime() < end } } to statuses
+        }
+        val live = CarData(cfg.car); val file = java.io.ByteArrayOutputStream().apply { write(CanRec.headerBytes("t")) }
+        val l = Link.Pages({ file.write(it) }, live)
+        val (end, statuses) = talk("abcd2345", 5.0) { place, p -> l.page(place, p) }
+        assertEquals(Link.Talk.End.OVER, end); assertTrue(statuses >= 3, "$statuses statuses"); assertTrue(l.pages > 20, "${l.pages} pages"); assertEquals(0L, l.gone)
+        val res = CanRec.read(ByteArrayInputStream(file.toByteArray()), CarData(cfg.car), strict = true)
+        assertEquals(0, res.damagedPages); assertTrue(live.frames > 1000, "${live.frames} frames")
+        assertEquals(Link.Talk.End.WRONG_KEY, talk("abcd2346", 5.0) { _, _ -> error("a page for a wrong key") }.first)
+        assertEquals(15.5, Link.Status(0, 5_100_000, 0, 0, 0, 900, 0, 0).minutes!!, 1.0); assertNull(Link.Status(0, 5_100_000, 0, 0, 0, 0, 0, 0).minutes)
+        println("the box: ${l.pages} pages, ${live.frames} frames, $statuses statuses")
+    }
+
     @Test fun `tank by tank`() {
         fun e(i: Long, km: Double, l: String, full: String) = DiaryEntry(i, i, "fuel", km, values = mapOf("litres" to l, "full" to full))
         val d = Diary(listOf(e(1, 1000.0, "40", "yes"), e(2, 1200.0, "10", "no"), e(3, 1400.0, "30,0", "כן"), e(4, 1800.0, "44", "yes")))

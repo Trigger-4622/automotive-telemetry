@@ -12,6 +12,8 @@ class LiveCar(private val cfg: CarConfig, private val onEvent: (t: Long, type: I
     @Volatile var heardNs = 0L; private set
     /** The box's clock of the newest record, us. */
     @Volatile var last = 0L; private set
+    /** How long the car has been listened to, by the box's clock. */
+    val seconds: Double @Synchronized get() = if (d.first < 0) 0.0 else maxOf(0.0, (d.last - d.first) / 1e6)
     @Synchronized fun heard(phoneNs: Long) { heardNs = phoneNs; last = d.last }
     @Synchronized override fun frame(t: Long, id: Int, flags: Int, dlc: Int, data: ByteArray, len: Int) = d.frame(t, id, flags, dlc, data, len)
     @Synchronized override fun lost(t: Long, count: Int, why: Int) = d.lost(t, count, why)
