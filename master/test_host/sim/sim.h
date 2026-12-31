@@ -5,6 +5,7 @@
  */
 #pragma once
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -422,6 +423,8 @@ extern uint64_t nvsWrites;      ///< nvs_set_* calls (each a flash write on the 
 extern int xcvrSlntPin;          ///< The GPIO its SLNT is wired to (-1: not this transceiver).
 /** A pin's level as last driven (-1: never driven; a held pin keeps its level). */
 int pinLevel(int pin);
+/** What is wired to a pin sets it: a button, a sensor. */
+void setPinLevel(int pin, int level);
 extern std::map<int, bool> gpioHeld;   ///< Pins other than CAN TX latched by the pad hold.
 extern uint64_t otherPinWrites;  ///< Levels driven onto pins other than CAN TX.
 /** The transceiver is silent: SLNT driven high - its transmitter off. */
@@ -629,6 +632,44 @@ void httpOpen(std::shared_ptr<HttpConn> c);
  *  and the task watchdog restarts the master (counted in httpWdtBites). */
 extern uint64_t httpSpinMaxUs;
 extern int httpWdtBites;
+
+/* ── the phone in the car (sim_net.cpp): lwIP's sockets for PhoneLink.cpp ── */
+
+/** A phone's connection to the phone link. */
+struct Phone {
+    struct Seg { uint64_t atUs; std::string bytes; };
+    uint32_t ip = 0x0204A8C0;             ///< 192.168.4.2
+    std::deque<Seg> in;
+    std::string out;                      ///< What it has received.
+    uint64_t goneUs  = UINT64_MAX;        ///< Out of range from then on.
+    uint64_t closeUs = UINT64_MAX;
+    double   outBytesPerS = 0;            ///< How fast it takes what is sent (0 = at once).
+    bool     accepted = false, closed = false;   ///< The master's end.
+    uint64_t closedUs = 0;
+    size_t   sendBuf = 0;
+    uint64_t drainUs = 0;
+    void send(const std::string &bytes, uint64_t inUs = 0);
+    void close();
+};
+struct Datagram { uint64_t atUs; uint32_t ip; uint16_t port; std::string bytes; };
+void phoneConnect(std::shared_ptr<Phone> p);
+void phoneAsksTime(uint32_t ip, const std::string &bytes, uint64_t inUs = 0);
+extern std::deque<Datagram> udpSent;      ///< The master's answers.
+extern int  netSockets;                   ///< Open now.
+extern bool netReal;                      ///< This computer's sockets instead (phone_live.py).
+std::string hmacSha256(const std::string &key, const std::string &text);
+namespace netreal {
+int  open(bool udp);
+int  bind(int fd, uint16_t port);
+int  listen(int fd);
+int  accept(int fd, uint32_t &ip);
+bool readable(int fd);
+int  send(int fd, const void *p, size_t n);
+int  recv(int fd, void *p, size_t n);
+int  recvFrom(int fd, void *p, size_t n, uint32_t &ip, uint16_t &port);
+int  sendTo(int fd, const void *p, size_t n, uint32_t ip, uint16_t port);
+void close(int fd);
+}
 
 /** The left turn lamp as the car sends it now (for counting its flashes). */
 bool turnLampLit();

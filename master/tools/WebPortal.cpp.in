@@ -22,6 +22,7 @@
 #include "DiagCodes.h"
 #include "FwUpdate.h"
 #include "DriveLog.h"
+#include "PhoneLink.h"
 #include "RawRec.h"
 #include "Elm327.h"
 #include "Biu.h"
@@ -296,6 +297,7 @@ static String apiArg(const char *name) {
  *         or names the car stays out of it: the radio is not encrypted. */
 static void airTake(JsonDocument &doc, int code) {
     doc.remove("ap_pass");
+    doc.remove("phone_key");
     doc.remove("vin");
     if (doc["ident"].is<JsonObject>()) doc["ident"].remove("vin");
     s_air->code = doc.overflowed() ? 503 : code;
@@ -627,6 +629,20 @@ void WebPortal::setupRoutes() {
         ao["asks"]   = as.asks;
         ao["pieces"] = as.pieces;
         ao["path"]   = (const char *)as.path;
+        // The phone in the car that takes the black box's stream (PhoneLink.h).
+        if (Cfg.phoneLink) {
+            PhoneStatus ps;
+            phoneLinkStatus(ps);
+            JsonObject po = doc["phone"].to<JsonObject>();
+            po["on"]      = ps.on;
+            po["in"]      = ps.in;
+            po["rec"]     = ps.recording;
+            po["kb"]      = ps.sentKb;
+            po["behind"]  = ps.behindKb;
+            po["refused"] = ps.refused;
+            po["markers"] = ps.markers;
+            if (ps.why[0]) po["why"] = (const char *)ps.why;
+        }
         if (Cfg.chipOn) {
             ObdChipStatus cs;
             obdChipGetStatus(cs);

@@ -470,6 +470,8 @@ int sim::pinLevel(int pin) {
     return it == gpioLevel.end() ? -1 : it->second;
 }
 
+void sim::setPinLevel(int pin, int level) { gpioLevel[pin] = level; }
+
 // The pad hold is on or off, not counted: a second gpio_hold_en() changes nothing.
 esp_err_t gpio_hold_en(gpio_num_t pin) {
     if (!isTxPin(pin)) { sim::gpioHeld[pin] = true; return ESP_OK; }
@@ -491,6 +493,7 @@ void      gpio_deep_sleep_hold_dis() {}
 esp_err_t gpio_pullup_en(gpio_num_t) { return ESP_OK; }
 
 void pinMode(uint8_t pin, uint8_t mode) {
+    if (mode == INPUT_PULLUP && !isTxPin(pin)) sim::gpioLevel.emplace(pin, 1);   // nothing pulls it down
     if (!isTxPin(pin)) return;
     if (mode == OUTPUT) { sim::txConfiguredOut = true; sim::txPadFromGpio(); }
 }
