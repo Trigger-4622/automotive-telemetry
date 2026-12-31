@@ -51,6 +51,8 @@
             </intent-filter>
         </activity>
 
+        <activity android:name=".TroubleActivity" android:exported="false" android:process=":trouble" android:excludeFromRecents="true" android:taskAffinity="" />
+
         <service android:name=".RecordingService" android:exported="false" android:foregroundServiceType="specialUse|microphone|location">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Records the motion sensors for up to hours with the screen off, to measure how a car vibrates" />
         </service>

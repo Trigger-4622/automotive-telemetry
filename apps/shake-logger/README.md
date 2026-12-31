@@ -16,6 +16,12 @@ throw-away key) or on a computer (below). Android 10 or later. On the phone:
 open the file, allow this source once, Install. An APK signed with another key
 does not install over this one: uninstall first, and export the sessions before.
 
+On a Samsung, **Auto Blocker** refuses every app that is not from the Play Store or the
+Galaxy Store: Settings > Security and privacy > Auto Blocker, off, install, and on again.
+
+If the app stops by itself, a page says so and why (the version, the phone, the place in the
+code); Share sends that text. Nothing is sent by itself, and what was recorded is kept.
+
 ## The box
 
 The app works without it - then the engine's speed is estimated from the shake

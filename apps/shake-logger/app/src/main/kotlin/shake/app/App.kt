@@ -34,6 +34,8 @@ class ShakeApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        if (TroubleActivity.here()) return
+        TroubleActivity.watch(this)
         store = Store(filesDir)
         box = Box(this) { store.config }
         store.refresh()
