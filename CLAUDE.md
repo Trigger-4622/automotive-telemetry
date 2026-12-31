@@ -27,6 +27,8 @@ python nodes/test_host/run.py visits          # one of the board's tests, with i
 HASS=.../hass python nodes/test_ha/run.py [--screens out/]   # the Home Assistant node against a real Home Assistant and broker (its docstring says how to get them; not in test_all)
 python3 -m platformio run -d nodes/home-assistant [-e esp32c3|esp32s3]   # a listener node's firmware (also nodes/relay-controller)
 python nodes/tools/ha_catalogue.py            # after adding metric IDs: how each value appears in Home Assistant
+cd apps/shake-logger && gradle :core:test :app:testDebugUnitTest   # the Android app: its calculations, every screen drawn (its README; ANDROID_HOME)
+python apps/shake-logger/tools/shake_report.py apps/shake-logger/core/build/sample-export --check   # an export of the app worked out a second time, without its code
 python scripts/check_sync.py                  # just the copies-and-generated-files rules below
 python master/test_host/run.py [scenario] [-v]                 # master in a simulated car (device_config: every fixture)
 python master/test_host/run.py --psram                         # ...every scenario on a module with 8 MB of PSRAM
@@ -1568,6 +1570,23 @@ when it does not (`lamp_hazard_switch`).
   and it stops until asked again; its heap goes 10 s after the last question,
   and until then the master does not sleep. A new GET route for the page: use
   `readable()`. Not tried on the board: the range, the pace.
+- **Shake Logger** (`apps/shake-logger/`, its README; 2026-12-31; the `shake-app`
+  branch, the box's half on `shake-box`): an Android app that records how the car
+  shakes and lays it over the raw recorder's stream. Kotlin and Compose, no other
+  libraries; `core/` is plain Kotlin and has all that is worked out, `app/` the
+  service, the box and the screens. The rules it was asked to keep: it talks to the
+  box, never to the car; raw data is never filtered, resampled or overwritten; an
+  export with the VIN in it is refused (`VinGuard.kt`: blanked in the copy,
+  searched for again in every part); it names no faulty part and calls no figure
+  good or bad; a guess is said to be one; nothing to touch above 5 km/h; no cloud,
+  the position off. Every limit, window, test, signal and tyre size is in
+  `Config.kt` and on the settings screens (`SettingRows`): a new one goes there.
+  The reader (`CanRec.kt`) and the link (`Link.kt`) are the third and second copies
+  of RawRec.h's format and PhoneLink.h's protocol (`canrec.py` the first): change
+  them together. `SHAKE_REC=<folder>` runs the core's tests on the owner's own
+  recordings, which are never committed. A release is signed with
+  `SHAKE_KEY`/`SHAKE_KEY_PASS`; the owner has the key. Not tried: a real phone's
+  sensors, the box's Wi-Fi, the car.
 - **The Home Assistant node** (`nodes/home-assistant/`, its README; 2026-12-24):
   at the owner's home by a window, not in the car (he has no good Wi-Fi where he
   parks). All it works out is in plain C++ (`HomeNode` and below), so three tests
