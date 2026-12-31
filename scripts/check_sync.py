@@ -76,6 +76,17 @@ def tree(rel):
     return out
 
 
+def unpacked(text):
+    """A generated source with the page in it as the page, not as it was packed:
+    another version of zlib packs the same page into other bytes."""
+    def page(m):
+        try:
+            return gzip.decompress(bytes(int(b, 16) for b in re.findall(rb"0x([0-9A-Fa-f]{2})", m.group(0))))
+        except (OSError, EOFError):
+            return m.group(0)
+    return re.sub(rb"0x1f,0x8b,[0-9A-Fa-fx,\s]+", page, text)
+
+
 def regenerates(outputs, script, what):
     """Run a generator and compare its output with the files as they were;
     put the files back afterwards so this check never changes anything."""
@@ -85,7 +96,7 @@ def regenerates(outputs, script, what):
         if r.returncode:
             report(False, what, "%s failed: %s" % (script, (r.stdout + r.stderr).strip()[-300:]))
             return
-        stale = [f for f in outputs if read(f) != before[f]]
+        stale = [f for f in outputs if unpacked(read(f)) != unpacked(before[f])]
         report(not stale, what, "out of date: %s - run python %s and commit the result"
                % (", ".join(stale), script))
     finally:
