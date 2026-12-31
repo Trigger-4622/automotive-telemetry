@@ -33,6 +33,7 @@ python master/test_host/run.py --psram                         # ...every scenar
 python master/test_host/run.py --asan                          # ...with the memory-error detector (a write past a buffer; own build directory)
 FUZZ_SEED=7 python master/test_host/run.py --asan fuzz_day fuzz_portal   # another random run (also fuzz_bus _settings _stored _elm); without it the suite's own, always the same
 python master/test_host/portal_live.py                         # the master's portal in a browser, on the simulated car (http://localhost:8080; build it with run.py first)
+python master/test_host/phone_live.py                          # the phone link for a real phone or an emulator, on the simulated car (port 4030; its docstring)
 python master/test_host/run.py portal_teach                    # the portal's teach-by-doing analysis, in Node
 python screens/screen1-round/test_host/run.py [scenario]       # screen renders -> test_host/shots/*.png
 python screens/screen1-round/test_host/run.py studio_page      # the studio page against the firmware, in Node
@@ -1568,6 +1569,29 @@ when it does not (`lamp_hazard_switch`).
   and it stops until asked again; its heap goes 10 s after the last question,
   and until then the master does not sleep. A new GET route for the page: use
   `readable()`. Not tried on the board: the range, the pace.
+- **The phone link** (master, `master/src/PhoneLink.*`, 2026-12-31; portal Settings,
+  Phone link: `phone_link`, `phone_key`, `marker_pin`, all three applied at a
+  restart; `/api/live` `phone`; `phone_*`, `fuzz_phone`; for `apps/shake-logger`, on
+  the `shake-app` branch): hands a phone the black box's pages as they fill - the
+  same bytes the portal's download has - and answers what the recorder's clock
+  reads. The law: nothing is asked of the car for it, nothing is worked out for it.
+  The protocol is at the top of PhoneLink.h; TCP and UDP port 4030 on the
+  master's own Wi-Fi. **Off by default**: no task, no memory, no port. On: a task
+  (4 KB, core 0, prio 6, started before `learnerBegin()`), its 1.7 KB of tables from
+  the heap; two connections at most, at most 64 KB/s, a phone that takes nothing for
+  15 s is hung up on. Only a phone that knows the key gets a page or the time (HMAC
+  of 16 random bytes; ten letters are made up when it is switched on without a key):
+  the frames can hold the VIN. A dropped phone comes back and goes on from its place;
+  what the ring lost meanwhile is said (message G). While a phone records, an event
+  of the black box is held but not yet written to the flash (`rawRecLive()`,
+  `phoneLinkRecording()` in the recorder's task) - the stream would stop for it; a
+  sleep or restart saves it as ever. `marker_pin`: a button to ground, noted in the
+  recording (E4 0x41; the phone's own marks 0x40, its recording's ends 0x42). It
+  needs the black box, so PSRAM: without, the status says so. The test's sockets are
+  `sim/sim_net.cpp`; `phone_live.py` uses this computer's real ones. Way back:
+  switch `phone_link` off, or the firmware before it - the settings file stays
+  readable to it. Not tried on the board: the pace over the real AP with the
+  displays' radio beside it, what the task costs core 0 next to the learner.
 - **The Home Assistant node** (`nodes/home-assistant/`, its README; 2026-12-24):
   at the owner's home by a window, not in the car (he has no good Wi-Fi where he
   parks). All it works out is in plain C++ (`HomeNode` and below), so three tests

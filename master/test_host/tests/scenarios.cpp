@@ -24,6 +24,7 @@
 #include "esp_ota_ops.h"
 #include "DriveLog.h"
 #include "Mem.h"
+#include "PhoneLink.h"
 #include "RawRec.h"
 #include "Elm327.h"
 #include "ObdChip.h"
@@ -11458,7 +11459,7 @@ static void scAirApi() {
     check(portalPost(R"({"air_node":"24:6f:28:0a:1b:2c"})") && Cfg.airNode[0], "allowed, in the settings", Cfg.airNode);
     int code = node.ask("/api/config");
     const Answer cfgWifi = ask("GET", "/api/config");
-    check(code == 200 && sameAnswer(node.got, cfgWifi.body, why, {"ap_pass", "vin"}), "the settings, as the page gets them",
+    check(code == 200 && sameAnswer(node.got, cfgWifi.body, why, {"ap_pass", "phone_key", "vin"}), "the settings, as the page gets them",
           why + fmt(" in %.2f s, %zu messages", node.s, node.pieces));
     check(node.got.find("ap_pass") == std::string::npos && node.got.find("JF1BM5LC2") == std::string::npos &&
               cfgWifi.body.find("ap_pass") != std::string::npos, "...without the Wi-Fi password and the car's number");
@@ -11613,6 +11614,479 @@ static void scAirHome() {
     check(sim::unicasts == n, "then nothing more is asked");
     sim::toStation = nullptr;
     commonChecks();
+}
+
+/* ───────────── the phone in the car: the recorder's stream as it is recorded (PhoneLink.h) ───────────── */
+
+/** The phone's side of it: what the app does, and what it must not. */
+struct ShakePhone {
+    std::shared_ptr<sim::Phone> line;
+    size_t at = 0;                       ///< Of line->out, read up to here.
+    std::string random, firmware;
+    uint8_t version = 0;
+    uint32_t boot = 0;
+    bool in = false;
+    std::vector<std::pair<uint64_t, uint64_t>> gone;
+    std::vector<uint8_t> file;           ///< A recording: a header, then the pages.
+    uint64_t first = 0, next = 0, pages = 0;
+    int jumps = 0, statuses = 0, unknown = 0;
+    std::string status;
+
+    ShakePhone() { file.assign(4096, 0xFF); std::memcpy(file.data(), "CANREC1\0\3\0\0\1\0\x10\0\0", 16); file[64] = 0; }
+    static std::string msg(char type, const std::string &body = "") {
+        return std::string(1, type) + (char)(body.size() & 255) + (char)(body.size() >> 8) + body;
+    }
+    static std::string num(uint64_t v, int n) { std::string s; for (int i = 0; i < n; i++) s += (char)(v >> 8 * i); return s; }
+    static uint64_t un(const std::string &s, size_t p, int n) { uint64_t v = 0; for (int i = n - 1; i >= 0; i--) v = v << 8 | (uint8_t)s[p + (size_t)i]; return v; }
+    void connect(double outBytesPerS = 0) {
+        line = std::make_shared<sim::Phone>();
+        line->outBytesPerS = outBytesPerS;
+        at = 0;
+        in = false;
+        random.clear();
+        sim::phoneConnect(line);
+    }
+    void read() {
+        const std::string &o = line->out;
+        while (o.size() - at >= 3 && o.size() - at >= 3 + un(o, at + 1, 2)) {
+            const char type = o[at];
+            const std::string b = o.substr(at + 3, un(o, at + 1, 2));
+            at += 3 + b.size();
+            switch (type) {
+                case 'H': version = (uint8_t)b[0]; random = b.substr(1, 16); boot = (uint32_t)un(b, 17, 4); firmware = b.substr(21); break;
+                case 'O': in = true; break;
+                case 'P': {
+                    const uint64_t place = un(b, 0, 8);
+                    if (!pages) first = place;
+                    else if (place != next) jumps++;
+                    next = place + 256;
+                    pages++;
+                    file.insert(file.end(), b.begin() + 8, b.end());
+                    break;
+                }
+                case 'G': gone.push_back({un(b, 0, 8), un(b, 8, 8)}); if (pages) next = un(b, 8, 8); break;
+                case 'I': status = b; statuses++; break;
+                default: unknown++;
+            }
+        }
+    }
+    /** Connected and let in with @p key. */
+    bool open(const char *key, double outBytesPerS = 0) {
+        connect(outBytesPerS);
+        for (double u = tNow() + 3; tNow() < u && random.empty(); runUntil(tNow() + 0.02)) read();
+        line->send(msg('A', sim::hmacSha256(key, random)));
+        for (double u = tNow() + 1; tNow() < u && !in && !line->closed; runUntil(tNow() + 0.02)) read();
+        return in;
+    }
+    void start(uint64_t from = UINT64_MAX) { line->send(msg('S', num(from, 8) + "session")); }
+    void run(double s) { for (double u = tNow() + s; tNow() < u;) { runUntil(std::min(u, tNow() + 0.25)); if (line) read(); } }
+};
+static constexpr const char *PHONE_CFG = R"({"phone_link":true,"phone_key":"abcd2345"})";
+
+/** Off, as every master is until its owner switches it on: nothing listens. */
+static void scPhoneOff() {
+    sim::psramBytes = 4u << 20;
+    storedConfig(R"({"bb_on":true})");
+    boot();
+    runUntil(5);
+    PhoneStatus st;
+    phoneLinkStatus(st);
+    check(!Cfg.phoneLink && !Cfg.phoneKey[0] && Cfg.markerPin == -1, "a settings file without the keys: off, no key, no button");
+    check(!st.on && !st.why[0] && sim::netSockets == 0, "nothing listens", fmt("%d sockets", sim::netSockets));
+    StackView v[16];
+    bool task = false;
+    for (size_t i = 0, n = masterStacks(v, 16); i < n; i++) task |= !std::strcmp(v[i].name, "phone");
+    check(!task, "no task of it");
+    commonChecks();
+}
+
+/**
+ * The stream: from the sector in hand on, in order, the very bytes the black
+ * box has - and that recording reads back whole: every frame of the bus, the
+ * master's own, the phone's marker where it was set.
+ */
+static void scPhoneStream() {
+    sim::psramBytes = 4u << 20;
+    sim::keepDelivered = true;
+    storedConfig(PHONE_CFG);
+    boot();
+    runUntil(20);
+    ShakePhone p;
+    check(p.open("abcd2345"), "let in with its key");
+    check(p.version == PHONE_VERSION && p.firmware == "host" && p.boot, "greeted: the version, the firmware, this boot",
+          fmt("v%u %s %08x", p.version, p.firmware.c_str(), p.boot));
+    p.run(3);
+    check(p.pages == 0 && p.statuses >= 3, "nothing but its status until it asks", fmt("%llu pages, %d", (unsigned long long)p.pages, p.statuses));
+    const double t0 = tNow();
+    p.start();
+    p.run(20);
+    p.line->send(ShakePhone::msg('M', ShakePhone::num(7, 2)));
+    p.run(20);
+    PhoneStatus st;
+    phoneLinkStatus(st);
+    check(st.on && st.in && st.recording && st.markers == 1 && st.behindKb <= 1, "the master says so", fmt("%u KB behind", st.behindKb));
+    const double s = tNow() - t0;
+    check(p.jumps == 0 && p.gone.empty() && p.unknown == 0 && p.first % 4096 == 0, "every page, in order, from a sync on",
+          fmt("%llu pages in %.0f s, %d jumps", (unsigned long long)p.pages, s, p.jumps));
+    check(p.statuses >= 41 && p.statuses <= 46, "its status every second", fmt("%d in 43 s", p.statuses));
+    const uint64_t lo = ShakePhone::un(p.status, 0, 8), hi = ShakePhone::un(p.status, 8, 8);
+    const int perS = (int)ShakePhone::un(p.status, 26, 2);
+    check(p.status.size() == 33 && lo < p.first && hi >= p.next - 512 && hi <= p.next && perS > 500 && ShakePhone::un(p.status, 20, 2) == 1 && p.status[32] == 0,
+          "...what is kept, frames a second, the markers", fmt("%d frames/s", perS));
+    // The same bytes as the black box's own download.
+    const std::vector<uint8_t> own = readAll(rawRecBbSize, rawRecBbRead);
+    uint64_t from = 0;
+    { RawRecLive l; rawRecLive(l); from = l.hi - (own.size() - 4096); }
+    size_t same = 0, other = 0;
+    for (uint64_t a = std::max(from, p.first); a + 256 <= p.next; a += 256)
+        (std::memcmp(&own[4096 + (size_t)(a - from)], &p.file[4096 + (size_t)(a - p.first)], 256) ? other : same)++;
+    check(same > 500 && !other, "to the byte what the portal's download has", fmt("%zu pages the same, %zu not", same, other));
+    const RecDecoded r = decodeRec(p.file);
+    int marks = 0, begins = 0;
+    for (const auto &e : r.events) { marks += e[0] == PHONE_EV_MARKER && e[1] == 7; begins += e[0] == PHONE_EV_SESSION && e[1] == 1; }
+    check(r.err.empty() && marks == 1 && begins == 1, "the marker and the recording's start are in it, once",
+          r.err.empty() ? fmt("%zu frames, %d, %d", r.frames.size(), marks, begins) : r.err);
+    const RxMatch m = rxAgainstDelivered(r, r.frames.empty() ? 0 : tOf(r.frames.back().tUs));
+    check(m.n > 15000 && !m.bad && !m.missing, "every frame the bus had, in order, to the byte",
+          fmt("%zu frames, %zu different, %zu missing", m.n, m.bad, m.missing));
+    p.line->send(ShakePhone::msg('E'));
+    p.run(1);
+    const uint64_t had = p.pages;
+    p.run(5);
+    phoneLinkStatus(st);
+    check(p.pages == had && !st.recording && st.in, "it says the end: no more pages, still connected");
+    p.line->close();
+    p.run(2);
+    phoneLinkStatus(st);
+    check(!st.in && p.line->closed && sim::netSockets == 2, "gone: its socket is closed", fmt("%d open", sim::netSockets));
+    commonChecks();
+}
+
+/** Who has not the key gets nothing: no page, no time, nobody in for a second. */
+static void scPhoneWrongKey() {
+    sim::psramBytes = 4u << 20;
+    storedConfig(PHONE_CFG);
+    boot();
+    runUntil(10);
+    const std::string ask = std::string("T") + std::string(12, '\x11');
+    ShakePhone p, q;
+    check(!p.open("abcd2346") && p.line->closed, "a wrong key: hung up");
+    check(!p.random.empty() && !p.in && p.pages == 0, "nothing but the greeting", fmt("%zu bytes", p.line->out.size()));
+    q.connect();
+    q.run(0.3);
+    check(q.line->closed && q.random.empty(), "nobody for a second after it: no quick guessing");
+    q.run(1.5);
+    sim::phoneAsksTime(q.line->ip, ask);
+    q.run(0.5);
+    check(sim::udpSent.empty(), "the time is not told either");
+    check(q.open("abcd2345"), "the right one, a second later");
+    check(q.random != p.random, "greeted with other random bytes");
+    // A page is not to be had without the answer, whatever is asked first.
+    ShakePhone r;
+    r.connect();
+    r.run(0.2);
+    r.line->send(ShakePhone::msg('S', ShakePhone::num(0, 8)));
+    r.run(1);
+    check(r.line->closed && r.pages == 0, "asked before the key: hung up");
+    ShakePhone s;
+    s.connect();
+    s.run(4);
+    check(s.line->closed, "silent: hung up after 3 s", fmt("%.1f s", (double)s.line->closedUs / 1e6));
+    q.start();
+    q.run(3);
+    check(q.pages > 30 && !q.line->closed, "the phone that is in has not noticed", fmt("%llu pages", (unsigned long long)q.pages));
+    PhoneStatus st;
+    phoneLinkStatus(st);
+    check(st.refused == 1, "a wrong key is counted", fmt("%u", st.refused));
+    commonChecks();
+}
+
+/**
+ * Out of range in the middle of a recording. The phone is back before the
+ * master knows it was gone, goes on from the page it had last, and nothing is
+ * missing. Gone longer than the black box is long: told what is gone, and on
+ * from there.
+ */
+static void scPhoneDropout() {
+    sim::psramBytes = 4u << 20;
+    storedConfig(PHONE_CFG);
+    boot();
+    runUntil(15);
+    ShakePhone p;
+    check(p.open("abcd2345"), "in");
+    p.start();
+    p.run(10);
+    p.line->goneUs = simrtos::nowUs();
+    auto old = p.line;
+    const uint64_t next = p.next;
+    p.run(6);
+    check(!old->closed, "out of range: the master does not know yet");
+    check(p.open("abcd2345"), "back: let in beside it");
+    check(old->closed, "...and the old connection is dropped for it");
+    p.start(next);
+    p.run(10);
+    check(p.jumps == 0 && p.gone.empty() && p.next > next + 60000, "it goes on where it was: not a page missing",
+          fmt("%d jumps, %llu pages", p.jumps, (unsigned long long)p.pages));
+    RecDecoded r = decodeRec(p.file);
+    check(r.err.empty() && r.lostBuf == 0, "and it reads back in one", r.err.empty() ? fmt("%zu frames", r.frames.size()) : r.err);
+
+    p.line->goneUs = simrtos::nowUs();
+    old = p.line;
+    const uint64_t before = p.next;
+    p.run(30);
+    check(old->closed, "gone for good: noticed by the keep-alive", fmt("after %.0f s", (double)(old->closedUs - old->goneUs) / 1e6));
+    PhoneStatus st;
+    phoneLinkStatus(st);
+    check(!st.in && !st.recording, "...and nobody is recording any more");
+    for (RawRecLive l = {}; l.lo <= before + 4096 && tNow() < 3000; rawRecLive(l)) p.run(5);     // the whole ring over
+    check(p.open("abcd2345"), "back after the black box went round");
+    p.start(before);
+    p.run(20);
+    check(p.gone.size() == 1 && p.gone[0].first == before && p.gone[0].second % 4096 == 0, "told what is gone",
+          p.gone.empty() ? "nothing" : fmt("%llu KB", (unsigned long long)(p.gone[0].second - p.gone[0].first) / 1024));
+    check(p.jumps == 0, "then every page from there on");
+    commonChecks();
+}
+
+/** A phone too slow for the bus: it falls behind, is told what it lost, and the
+ *  master goes on as if it were not there. */
+static void scPhoneSlow() {
+    sim::psramBytes = 4u << 20;
+    storedConfig(R"({"phone_link":true,"phone_key":"abcd2345","bb_on":true})");
+    boot();
+    runUntil(15);
+    MasterStats a, b;
+    masterGetStats(a);
+    runUntil(25);
+    masterGetStats(b);
+    const double asked = b.canTx - a.canTx, heard = b.canRx - a.canRx;
+    ShakePhone p;
+    check(p.open("abcd2345", 2000), "in, taking 2 KB a second");
+    p.start();
+    p.run(5);
+    masterGetStats(a);
+    p.run(10);
+    masterGetStats(b);
+    check(std::fabs((b.canTx - a.canTx) / asked - 1) < 0.05 && std::fabs((b.canRx - a.canRx) / heard - 1) < 0.02,
+          "the car is asked and heard as before", fmt("%u requests, %.0f before", b.canTx - a.canTx, asked));
+    p.run(60);
+    PhoneStatus st;
+    phoneLinkStatus(st);
+    check(st.behindKb > 50 && p.jumps == 0 && p.gone.empty() && !p.line->closed, "it falls behind, every page still in order",
+          fmt("%u KB behind", st.behindKb));
+    p.line->outBytesPerS = 1000000;
+    p.run(20);
+    phoneLinkStatus(st);
+    check(st.behindKb <= 1 && p.jumps == 0 && p.gone.empty(), "faster again: caught up, nothing lost", fmt("%u KB behind", st.behindKb));
+    // Not a byte taken any more, though it is there.
+    p.line->outBytesPerS = 1e-6;
+    const double t0 = tNow();
+    p.run(40);
+    check(p.line->closed && (double)p.line->closedUs / 1e6 - t0 < 25, "it takes nothing any more: hung up",
+          fmt("after %.0f s", (double)p.line->closedUs / 1e6 - t0));
+    commonChecks();
+}
+
+/** What the recorder's clock reads, to the microsecond, and only to the phone that is in. */
+static void scPhoneTime() {
+    sim::psramBytes = 4u << 20;
+    storedConfig(PHONE_CFG);
+    boot();
+    runUntil(10);
+    ShakePhone p;
+    check(p.open("abcd2345"), "in");
+    p.start();
+    int good = 0, n = 0;
+    for (int i = 0; i < 40; i++) {
+        sim::udpSent.clear();
+        const uint64_t t1 = 0x1122334455667788ull + (uint64_t)i, due = simrtos::nowUs() + 700;
+        sim::phoneAsksTime(p.line->ip, "T" + ShakePhone::num(0, 4) + ShakePhone::num(t1, 8), 700);
+        p.run(0.1 + 0.007 * i);
+        for (const auto &d : sim::udpSent) {
+            n++;
+            const uint64_t t2 = ShakePhone::un(d.bytes, 13, 8), t3 = ShakePhone::un(d.bytes, 21, 8);
+            good += d.bytes.size() == 29 && d.bytes[0] == 'T' && ShakePhone::un(d.bytes, 1, 4) == p.boot && ShakePhone::un(d.bytes, 5, 8) == t1 &&
+                    t2 >= due && t2 <= due + 100 && t3 >= t2 && t3 <= d.atUs;
+        }
+    }
+    check(n == 40 && good == 40, "forty questions, each answered with when it came and when the answer went", fmt("%d answers, %d right", n, good));
+    sim::udpSent.clear();
+    sim::phoneAsksTime(p.line->ip + 0x01000000, "T" + std::string(12, '\1'));
+    sim::phoneAsksTime(p.line->ip, "T1234");
+    sim::phoneAsksTime(p.line->ip, std::string(200, 'x'));
+    p.run(1);
+    check(sim::udpSent.empty(), "not to another phone, nor to what is no question");
+    commonChecks();
+}
+
+/** The check-engine light during a recording: the stream goes on, and the black
+ *  box is held for it once the phone is done - then saved and rolling again. */
+static void scPhoneHold() {
+    storedConfig(R"({"phone_link":true,"phone_key":"abcd2345","log_on":true,"log_hz":10,"log_ids":[268,269]})");
+    sim::psramBytes = 4u << 20;
+    s_bbStopAt = 1e9;
+    sim::speedOverride = [](double t) { return t < s_bbStopAt ? 40.0 : 0.0; };
+    boot();
+    runUntil(60);
+    ShakePhone p;
+    check(p.open("abcd2345"), "in");
+    p.start();
+    p.run(5);
+    ecu.ecmMilOn = true;
+    RawRecStatus st;
+    for (double u = tNow() + 30; tNow() < u; p.run(0.5)) { rawRecStatus(st); if (st.bbState == BB_WINDOW) break; }
+    check(st.bbState == BB_WINDOW, "the lamp came on");
+    const uint64_t had = p.pages;
+    p.run(90);
+    rawRecStatus(st);
+    check(p.pages - had > 90 * 15 && p.jumps == 0 && !(p.status.back() & PHONE_HELD), "a minute later the stream still runs",
+          fmt("%llu pages in 90 s", (unsigned long long)(p.pages - had)));
+    check(st.bbState == BB_WINDOW, "the black box waits");
+    p.line->send(ShakePhone::msg('E'));
+    p.run(2);
+    rawRecStatus(st);
+    check(st.bbState == BB_HELD, "the phone is done: held");
+    check((p.status.back() & PHONE_HELD) != 0, "...which the phone is told");
+    s_bbStopAt = tNow();
+    for (double u = tNow() + 60; tNow() < u; p.run(0.5)) { rawRecStatus(st); if (st.bbState == BB_ROLLING) break; }
+    check(st.bbState == BB_ROLLING && simfs::files.count(simfs::logKey(BB_FILE)), "standing: saved, and rolling again", st.bbNote);
+    commonChecks();
+}
+
+/** The button on marker_pin: one press, one marker, however it bounces; and
+ *  only on a pin that is free. */
+static void scPhoneButton() {
+    sim::psramBytes = 4u << 20;
+    storedConfig(R"({"phone_link":true,"phone_key":"abcd2345","marker_pin":14})");
+    boot();
+    runUntil(15);
+    check(Cfg.markerPin == 14, "on GPIO 14");
+    ShakePhone p;
+    check(p.open("abcd2345"), "in");
+    p.start();
+    p.run(2);
+    sim::setPinLevel(14, 0); p.run(0.02); sim::setPinLevel(14, 1); p.run(1);           // a spike
+    for (int i = 0; i < 3; i++) {
+        for (int k = 0; k < 4; k++) { sim::setPinLevel(14, k & 1); p.run(0.004); }    // it bounces
+        sim::setPinLevel(14, 0); p.run(0.4);
+        sim::setPinLevel(14, 1); p.run(1);
+    }
+    p.run(3);
+    const RecDecoded r = decodeRec(p.file);
+    std::string got;
+    for (const auto &e : r.events) if (e[0] == PHONE_EV_BUTTON) got += fmt("%u ", e[1]);
+    check(got == "1 2 3 ", "three presses, three markers in the stream", got);
+    auto pin = [](const char *json) {
+        JsonDocument d;
+        deserializeJson(d, json);
+        Cfg.fromJson(d.as<JsonVariantConst>());
+        return (int)Cfg.markerPin;
+    };
+    check(pin(R"({"marker_pin":5})") == 14 && pin(R"({"marker_pin":33})") == 14 && pin(R"({"marker_pin":0})") == 14,
+          "not the CAN pair's, the PSRAM's or BOOT's");
+    check(pin(R"({"marker_pin":21})") == 21 && pin(R"({"elm_rx":21})") == -1, "another module given its pin: no button there");
+    check(pin(R"({"marker_pin":-1})") == -1, "-1: none");
+    Cfg.phoneKey[0] = '\0';
+    pin(R"({"phone_link":true})");
+    const std::string made = Cfg.phoneKey;
+    check(made.size() == 10, "switched on without a key: one is made up", made);
+    pin(R"({"phone_key":"short"})");
+    pin(R"({"phone_key":"has a space in it"})");
+    check(made == Cfg.phoneKey, "a key of 5, or with a space, is not taken");
+    pin(R"({"phone_key":"Q7mmmmmm"})");
+    check(!std::strcmp(Cfg.phoneKey, "Q7mmmmmm"), "eight letters and digits are");
+    commonChecks("config:");
+}
+
+/** No black box, no stream: said, not silent. Nor without the master's Wi-Fi. */
+static void scPhoneNoBox() {
+    sim::psramBytes = 0;                           // (--psram gives every scenario some)
+    storedConfig(PHONE_CFG);
+    boot();
+    runUntil(10);
+    ShakePhone p;
+    check(p.open("abcd2345"), "in");
+    p.start();
+    p.run(5);
+    check(p.pages == 0 && p.gone.empty() && p.status.size() == 33 && (p.status[32] & PHONE_NO_BOX), "no black box here: the status says so",
+          fmt("flags %d", p.status.empty() ? -1 : p.status.back()));
+    commonChecks();
+}
+
+/** Whatever comes on its port: garbage, half messages, many connections. The
+ *  car is asked and heard as before, and the right phone still gets in. */
+static void scFuzzPhone() {
+    sim::psramBytes = 4u << 20;
+    storedConfig(PHONE_CFG);
+    boot();
+    runUntil(10);
+    std::vector<std::shared_ptr<sim::Phone>> all;
+    int let = 0;
+    for (int i = 0; i < 400; i++) {
+        ShakePhone p;
+        const bool known = rnd(3) == 0;
+        if (known) let += p.open("abcd2345");
+        else { p.connect(rnd(3) ? 0 : rnd(3000)); p.run(0.05); }
+        for (uint32_t k = rnd(8); k; k--) {
+            std::string m;
+            switch (rnd(6)) {
+                case 0: m = rndBytes(rnd(400)); break;
+                case 1: m = ShakePhone::msg("ASMEIPOGH"[rnd(9)], rndBytes(rnd(120))); break;
+                case 2: m = ShakePhone::msg('S', ShakePhone::num(rnd(2) ? rnd(1u << 22) : ((uint64_t)rnd(~0u) << 32 | rnd(~0u)), 8)); break;
+                case 3: m = ShakePhone::msg('M', rndBytes(rnd(4))); break;
+                case 4: m = ShakePhone::msg("SX"[rnd(2)], rndBytes(rnd(5000))); break;
+                default: m = ShakePhone::msg('S', ShakePhone::num(UINT64_MAX, 8)) + ShakePhone::msg('I') + ShakePhone::msg('E'); break;
+            }
+            if (rnd(4) == 0) m.resize(rnd((uint32_t)m.size() + 1));
+            while (!m.empty()) { const size_t n = 1 + rnd((uint32_t)m.size()); p.line->send(m.substr(0, n), rnd(20000)); m.erase(0, n); }
+            if (rnd(3) == 0) sim::phoneAsksTime(rnd(2) ? p.line->ip : rnd(~0u), rnd(2) ? "T" + rndBytes(12) : rndBytes(rnd(60)));
+            p.run(rnd(100) / 1000.0);
+        }
+        if (rnd(3)) p.line->close(); else if (rnd(2)) p.line->goneUs = simrtos::nowUs();
+        all.push_back(p.line);
+    }
+    runUntil(tNow() + 40);
+    ShakePhone p;
+    check(let > 60, "a phone with the key was let in now and again", fmt("%d of 400", let));
+    check(sim::netSockets <= 4, "no connection left open for good", fmt("%d sockets", sim::netSockets));
+    check(p.open("abcd2345"), "the right phone still gets in");
+    p.start();
+    p.run(20);
+    const RecDecoded r = decodeRec(p.file);
+    check(p.jumps == 0 && r.err.empty() && r.frames.size() > 10000, "...and has the stream", r.err.empty() ? fmt("%zu frames", r.frames.size()) : r.err);
+    commonChecks("phone:");
+}
+
+/**
+ * The phone link for a real phone (phone_live.py; not a test): this computer's
+ * own sockets, the simulated car driving in step with the clock on the wall.
+ */
+static void scPhoneServe() {
+    sim::psramBytes = 8u << 20;
+    sim::netReal = true;
+    const char *key = std::getenv("PHONE_KEY");
+    const std::string cfg = readFixture("car_config_2026-12-23.json");
+    if (!cfg.empty()) { simfs::files["/config.json"] = cfg; wireAs(cfg); }
+    WiFi.stations = 1;
+    if (cfg.empty()) storedConfig("{}");
+    std::string &f = simfs::files["/config.json"];
+    f.insert(f.find('{') + 1, fmt("\"phone_link\":true,\"phone_key\":\"%s\"%s", key ? key : "abcd2345", f.size() > 4 ? "," : ""));
+    boot();
+    const auto wall0 = std::chrono::steady_clock::now();
+    const double sim0 = tNow();
+    for (int shown = 0;;) {
+        const double due = sim0 + std::chrono::duration<double>(std::chrono::steady_clock::now() - wall0).count();
+        if (tNow() < due) runUntil(std::min(due, tNow() + 0.02));
+        else { std::this_thread::sleep_for(std::chrono::milliseconds(1)); loop(); }
+        if ((int)(tNow() / 5) > shown) {
+            shown = (int)(tNow() / 5);
+            PhoneStatus st;
+            phoneLinkStatus(st);
+            std::printf("%.0f s: %s, %u KB sent, %u KB behind, %u markers, %u refused\n", tNow(),
+                        st.recording ? "recording" : st.in ? "a phone is in" : st.on ? "listening" : st.why, st.sentKb, st.behindKb, st.markers, st.refused);
+            std::fflush(stdout);
+        }
+    }
 }
 
 static const Scenario SCENARIOS[] = {
@@ -11795,6 +12269,11 @@ static const Scenario SCENARIOS[] = {
     {"air_api", scAirApi, 0}, {"air_api_lossy", scAirApiLossy, 0}, {"air_home", scAirHome, 0},
     {"portal_answers", scPortalAnswers, 0}, {"portal_phone_gone", scPortalPhoneGone, 0},
     {"portal_restarts", scPortalRestarts, 0}, {"fuzz_portal", scFuzzPortal, 0}, {"fuzz_day", scFuzzDay, 0},
+    {"phone_off", scPhoneOff, 0}, {"phone_stream", scPhoneStream, 0}, {"phone_wrong_key", scPhoneWrongKey, 0},
+    {"phone_dropout", scPhoneDropout, 0}, {"phone_slow", scPhoneSlow, 0}, {"phone_time", scPhoneTime, 0},
+    {"phone_hold", scPhoneHold, 0}, {"phone_button", scPhoneButton, 0}, {"phone_no_box", scPhoneNoBox, 0},
+    {"fuzz_phone", scFuzzPhone, 0},
+    {"_phone_serve", scPhoneServe, 0},             // (_: run by phone_live.py)
     {"_portal_serve", scPortalServe, 0},           // (_: run by portal_live.py, not by run.py)
 };
 

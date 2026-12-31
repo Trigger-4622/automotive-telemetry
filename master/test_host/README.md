@@ -13,6 +13,7 @@ python test_host/run.py --psram        # every scenario on a module with 8 MB of
 python test_host/run.py --asan         # ...with AddressSanitizer: a write past a buffer, a use after free (own build)
 FUZZ_SEED=7 python test_host/run.py --asan fuzz_day   # another random run of a fuzz_* scenario
 python test_host/portal_live.py        # the portal in your browser, on the simulated car (http://localhost:8080)
+python test_host/phone_live.py         # the phone link for the Shake Logger app, on the simulated car (port 4030)
 python test_host/run.py portal_teach   # just the portal's teach-by-doing analysis (Node, no build)
 ```
 
@@ -68,6 +69,8 @@ offered.
 | `sim/sim_http.cpp` | The portal's network side after the core's own source (2.0.17): WebServer, WiFiClient and WiFiServer byte by byte with their waits, against phones that send slowly, close, or are out of range from one moment to the next; it reports a wait that would have set off core 0's watchdog |
 | `tests/scenarios.cpp` | The scenarios and their checks |
 | `portal_live.py` | The portal in a browser, on the simulated car |
+| `phone_live.py` | The phone link (`PhoneLink.cpp`) on this computer's real sockets, the car driving in real time |
+| `sim/sim_net.cpp`, `sim_net_real.cpp` | The sockets the phone link uses: the simulated phone's, and this computer's for `phone_live.py` |
 | `portal_tests.js` | The portal's teach-by-doing analysis, run in Node (`portal_teach`) |
 
 What it cannot show: preemption in the middle of code that never blocks,

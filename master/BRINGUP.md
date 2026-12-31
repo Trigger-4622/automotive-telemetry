@@ -168,6 +168,23 @@ Adafruit's guide does not say what holds SLNT while nothing drives it: a
 10 kΩ pull-up from SLNT to 3V3 keeps the transmitter off during the reset
 window too.
 
+## A phone that records with it (the Shake Logger app)
+
+The app (`apps/shake-logger`, on the `shake-app` branch) records how the car
+shakes and wants what the car says at the same moments. The master hands it its
+black box as it fills; nothing is asked of the car for it.
+
+1. Portal, Settings, **Phone link**: switch it on, Save, Reboot. Saved without a
+   key, a pairing key is made up: it stands there from then on.
+2. In the app, Settings, Box: the master's Wi-Fi name and password (Settings,
+   Wi-Fi) and that key. "Connected" within a few seconds.
+3. It needs the black box (Settings, Advanced; a module with PSRAM). Without it
+   the app says so.
+4. A button that marks a moment while driving, if wanted: between a free GPIO and
+   ground, its number under "Marker button".
+
+Off again: the same switch. An older firmware ignores the three settings.
+
 ## Safety notes
 
 - OBD pin 16 is **permanently live**. Without the sleep logic this draws

@@ -478,6 +478,12 @@ public:
     char     airNode[18] = "";   /**< The node at home that may read the portal's API over
                                       ESP-NOW ("AA:BB:CC:DD:EE:FF", AirApi.h); "" = none.
                                       Not a boot-time one: allowed at once.                */
+    /** The phone in the car (PhoneLink.h): the black box's stream over the
+     *  master's Wi-Fi, to a phone that knows the key. Off: nothing is started. */
+    bool     phoneLink   = false;
+    char     phoneKey[33] = "";  /**< 8-32 letters and digits; made up when it is
+                                      switched on without one.                             */
+    int8_t   markerPin   = -1;   /**< A button to ground: a marker in the recording, -1 = none. */
     /** @} */
 
     /** @name Remembered from the last ECU contact, for the portal

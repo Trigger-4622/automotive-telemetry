@@ -65,6 +65,7 @@
 #include "ObdChip.h"
 #include "FwUpdate.h"
 #include "DriveLog.h"
+#include "PhoneLink.h"
 #include "RawRec.h"
 #include "Elm327.h"
 #include "WebPortal.h"
@@ -780,6 +781,7 @@ static struct { TaskHandle_t h; const char *name; uint16_t size; } s_tasks[] = {
     { nullptr, "rawrec", 4096 },
     { nullptr, "elm327", 6144 },
     { nullptr, "chip", 5120 },          // ObdChip.cpp, only with chip_on
+    { nullptr, "phone", 4096 },         // PhoneLink.cpp, only with phone_link
 };
 
 void masterWatchStack(const char *name, uint16_t size) {
@@ -5492,6 +5494,7 @@ void setup() {
     driveLogBegin();
     elmBegin();
     obdChipBegin();                  // a car without CAN, through an ELM327-type chip (chip_on)
+    phoneLinkBegin();                // the phone in the car takes the recorder's stream (phone_link)
     // Last: the learner sizes its tables to the heap free now, keeping 95 KB
     // for Wi-Fi, the portal and its saves. Anything started after it would
     // take its share out of that reserve - the trouble codes and the drive

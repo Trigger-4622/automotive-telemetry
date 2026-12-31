@@ -21,3 +21,5 @@ typedef enum {
 } esp_reset_reason_t;
 
 esp_reset_reason_t esp_reset_reason(void);
+uint32_t esp_random();
+void esp_fill_random(void *buf, size_t len);

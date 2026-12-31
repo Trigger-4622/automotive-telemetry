@@ -882,6 +882,7 @@ canvas#lgCv{width:100%;height:310px;display:block;cursor:crosshair;touch-action:
   </div>
   <div id="setMain" class="g2"></div>
   <p class="say" id="airSay"></p>
+  <p class="say" id="phoneSay"></p>
  </div>
 
  <div id="sv-set-dev" hidden>
@@ -1107,6 +1108,7 @@ function refused(k,v){
  if(k==='ap_ssid'&&(!len(v)||len(v)>32))return'The Wi-Fi name takes 1 to 32 characters';
  if(k==='ap_pass'&&len(v)>63)return'The Wi-Fi password takes at most 63 characters';
  if(k==='ap_pass'&&len(v)&&len(v)<8)toast('Under 8 characters the Wi-Fi stays open');
+ if(k==='phone_key'&&v&&!/^[0-9a-z]{8,32}$/i.test(v))return'A pairing key is 8 to 32 letters and digits';
  if(k==='air_node'&&v&&!/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(v))return'An address looks like 24:6F:28:0A:1B:2C';
  if(k==='portal_on'&&v===false&&!confirm('Switch this Wi-Fi off at boot?\n\nThis page is then out of reach. '+
    'To get it back, hold the master\'s BOOT button for 3 seconds while it runs (ignition on).'))return'Wi-Fi kept on';
@@ -1164,7 +1166,7 @@ async function save(andReboot){
 
 /* ───────────── settings: every one in one place ───────────── */
 /*<settings>*/
-const REBOOT_KEYS=['chip_on','chip_kind','chip_rx','chip_tx','chip_baud','bitrate_kbps','wifi_channel','ap_ssid','ap_pass','portal_on','can_sp875','can_timing','bb_on','elm_on','elm_name','elm_link','elm_rx','elm_tx','elm_key','elm_state','elm_baud','can_xcvr','can_slnt','can_tx','can_rx'];
+const REBOOT_KEYS=['phone_link','marker_pin','chip_on','chip_kind','chip_rx','chip_tx','chip_baud','bitrate_kbps','wifi_channel','ap_ssid','ap_pass','portal_on','can_sp875','can_timing','bb_on','elm_on','elm_name','elm_link','elm_rx','elm_tx','elm_key','elm_state','elm_baud','can_xcvr','can_slnt','can_tx','can_rx'];
 const SET_MAIN=[
  ['Requests and learning',[
   ['diag_mode','What the master may ask','sel',[[0,'Auto: listen → OBD-II → SSM2'],[1,'SSM2 requests only'],[2,'OBD-II requests only'],[3,'Both, no preference'],[4,'Listen only - nothing is transmitted']],
@@ -1189,6 +1191,10 @@ const SET_MAIN=[
   ['metric_ttl_ms','Drop a value after','num',[200,10000],'ms without news']]],
  ['The node at home',[
   ['air_node','May read this page by radio','str',17,'the address of the Home Assistant node at your window, as its own page shows it (AA:BB:CC:DD:EE:FF) · it gets the readings and, with the car standing, the recorded drives over ESP-NOW; it can change nothing here and ask the car nothing · empty = nobody']]],
+ ['Phone link',[
+  ['phone_link','Send the recording to a phone in the car','bool',0,'the Shake Logger app: the black box as it is recorded, and the clock it is stamped with, over this Wi-Fi · needs PSRAM and the black box on · nothing is asked of the car for it · starts after Save & reboot'],
+  ['phone_key','Pairing key','str',32,'type it into the app · 8–32 letters and digits, made up when you save without one · only a phone that knows it is let in'],
+  ['marker_pin','Marker button on GPIO','num',[-1,48],'-1 = none · a button to ground: each press is a marker in the recording · a free GPIO: 1, 2, 7-18, 21, 38-42, 47, 48']]],
  ['Power',[
   ['sleep_enabled','Sleep when the car is off','bool',0,'wakes on the first CAN activity'],
   ['sleep_idle_s','Sleep after','num',[10,3600],'seconds of silence on the bus']]],
@@ -1302,6 +1308,17 @@ function renderAir(){
  const ago=s=>s<90?`${s} s ago`:s<5400?`${Math.round(s/60)} min ago`:`${Math.round(s/3600)} h ago`;
  el.innerHTML=airAsks(L)?`A node asks to read this master: <b class="mono">${esc(a.asking)}</b>, ${ago(a.ago)}. <button class="b s p" onclick="airAllow('${esc(a.asking)}')">Allow it</button>`:
   a.on?(a.ok?`Last heard ${ago(a.ago)} · ${a.asks} answers, ${a.pieces} messages since the start`:'Not heard from it since the start'):''}
+/* The phone in the car (PhoneLink.h): whether it listens, who is in, how far behind it is. */
+function renderPhone(){
+ const p=L&&L.phone,el=$('#phoneSay'),row=$('#setMain [data-k="phone_link"]');
+ if(!L||!row)return;
+ if(!row.closest('.card').contains(el))row.closest('.card').appendChild(el);
+ const kb=n=>n<10240?`${n} KB`:`${(n/1024).toFixed(0)} MB`;
+ el.textContent=!p?(ORIG.phone_link?'Saved: it starts at the next reboot':''):
+  p.why?`Not started: ${p.why}`:!p.on?'It starts at the next reboot':
+  (p.rec?`A phone is recording: ${kb(p.kb)} sent${p.behind>8?`, ${p.behind} KB behind`:''}`:p.in?'A phone is connected':'Listening: no phone is connected')+
+  (p.markers?` · ${p.markers} marker${p.markers>1?'s':''}`:'')+
+  (p.refused?` · turned away ${p.refused} time${p.refused>1?'s':''}: a wrong key`:'')}
 async function airAllow(mac){
  if(!confirm(`Let ${mac} read this master by radio?\n\nCompare it with the address your node shows on its own page.`))return;
  try{const fd=new FormData();fd.append('cfg',new Blob([JSON.stringify({air_node:mac})],{type:'application/json'}),'config.json');
@@ -2656,7 +2673,7 @@ async function pollOnce(){
  if(TAB==='home')renderHome();
  if(TAB==='sig'){renderLearn();updateSourceText()}
  if(TAB==='bus')renderBusTiles();
- if(TAB==='set'){updateSourceText();renderAir()}}
+ if(TAB==='set'){updateSourceText();renderAir();renderPhone()}}
 
 /* ───────────── Firmware OTA, Dropzone & HC-05 ───────────── */
 function fwFilePicked(){

@@ -31,6 +31,7 @@
 #include "MasterPacket.h"
 #include "MasterTelemetry.h"
 #include "Mem.h"
+#include "PhoneLink.h"
 
 #ifndef FIRMWARE_VERSION
 #define FIRMWARE_VERSION "dev"
@@ -39,8 +40,8 @@
 static constexpr const char *LABEL    = "logs";
 static constexpr char        MAGIC[8] = {'C', 'A', 'N', 'R', 'E', 'C', '1', '\0'};
 static constexpr uint16_t    VERSION  = 3;   /**< 3: a sync forgets the indices. 2: E6, E7, DLC 9-15. */
-static constexpr uint32_t    PAGE     = 256;
-static constexpr uint32_t    SECTOR   = 4096;
+static constexpr uint32_t    PAGE     = RAWREC_PAGE;
+static constexpr uint32_t    SECTOR   = RAWREC_SECTOR;
 static constexpr uint32_t    DATA_OFF = SECTOR;          /**< The header has sector 0.      */
 static constexpr uint32_t    STOP_OFF = 64;              /**< Header byte: 0x00 once stopped. */
 static constexpr uint32_t    ERASE_STEP = 64 * 1024;     /**< One block erase at a time.    */
@@ -851,7 +852,9 @@ static void recTask(void *) {
         if (s_bbPlace && s_hold != H_SAVING && millis() - s_bbPlaceMs >= 1000) bbPlace();
         const RawRecState st = s_state;
         if (s_bb) {
-            holdFreeze(false);
+            // A phone that takes the stream (PhoneLink.h) has the event itself, and
+            // more after it: the black box stops for it once the phone is done.
+            if (!phoneLinkRecording()) holdFreeze(false);
             movePages(64);
             if ((s_hold == H_HELD || s_hold == H_SAVING) && standing()) saveStep(false);
             else if (s_hold != H_HELD && s_hold != H_SAVING) s_stillSince = 0;
@@ -1280,6 +1283,30 @@ uint32_t rawRecBbSize() {
     portEXIT_CRITICAL(&s_mux);
     xSemaphoreGive(s_wmx);
     return s_dlHi > s_dlLo ? DATA_OFF + (uint32_t)(s_dlHi - s_dlLo) : 0;
+}
+
+void rawRecLive(RawRecLive &out) {
+    out = {};
+    portENTER_CRITICAL(&s_mux);
+    out.frames = s_frames;
+    out.lost = s_lost;
+    if (s_bb) {
+        out.on = true;
+        out.still = s_bbFrozen;
+        out.lo = bbLoLocked();
+        out.hi = s_mpos;
+    }
+    portEXIT_CRITICAL(&s_mux);
+}
+
+bool rawRecLiveRead(uint64_t pos, uint8_t *page) {
+    if (!s_bb) return false;
+    bool ok;
+    portENTER_CRITICAL(&s_mux);
+    ok = pos >= bbLoLocked() && pos + PAGE <= s_mpos;
+    if (ok) bbCopy(pos, page, PAGE);
+    portEXIT_CRITICAL(&s_mux);
+    return ok;
 }
 
 bool rawRecBbRead(uint32_t offset, uint8_t *buf, size_t n) {

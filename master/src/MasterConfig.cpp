@@ -9,6 +9,7 @@
 #include "MasterTelemetry.h"
 
 #include <LittleFS.h>
+#include <esp_system.h>
 #include <algorithm>
 
 MasterConfig Cfg;
@@ -236,6 +237,7 @@ void MasterConfig::loadDefaults() {
     ecuId[0] = ecuSysId[0] = ecuFlags[0] = ecuCalId[0] = vin[0] = '\0';
     ssmRemoved.clear();
     airNode[0] = '\0';
+    phoneLink = false; phoneKey[0] = '\0'; markerPin = -1;
     dtcPollS = 60;
     dtcAllEcus = false;
     oilEveryKm = 7500; oilAtKm = -1;
@@ -628,6 +630,9 @@ void MasterConfig::toJson(JsonDocument &doc) const {
     doc["ap_pass"]      = copied(apPass);
     doc["portal_on"]    = portalOn;
     doc["air_node"]     = copied(airNode);
+    doc["phone_link"]   = phoneLink;
+    doc["phone_key"]    = copied(phoneKey);
+    doc["marker_pin"]   = markerPin;
     doc["ssm_gap"]      = ssmGapMs;
     doc["ssm_batch"]    = ssmBatchMax;
     doc["ssm_switches"] = ssmSwitches;
@@ -952,6 +957,22 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
         if (ok || !*s) strlcpy(airNode, s, sizeof(airNode));
         else log_w("config: \"%s\" is no address (AA:BB:CC:DD:EE:FF) - the node at home stays as it was", s);
     }
+    // The phone in the car: its key is letters and digits, typed on a phone.
+    phoneLink = v["phone_link"] | phoneLink;
+    if (v["phone_key"].is<const char *>()) {
+        const char *s = v["phone_key"].as<const char *>();
+        const size_t n = strlen(s);
+        bool ok = !n || (n >= 8 && n < sizeof phoneKey);
+        for (const char *c = s; ok && *c; c++) ok = isalnum((unsigned char)*c);
+        if (ok) strlcpy(phoneKey, s, sizeof phoneKey);
+        else log_w("config: a pairing key is 8 to 32 letters and digits - it stays as it was");
+    }
+    if (phoneLink && !phoneKey[0]) {
+        // None yet: ten of the letters and digits nobody mistakes for another.
+        static const char AZ[] = "abcdefghjkmnpqrstuvwxyz23456789";
+        for (int i = 0; i < 10; i++) phoneKey[i] = AZ[esp_random() % (sizeof AZ - 1)];
+        phoneKey[10] = '\0';
+    }
     if (v["ecu_id"].is<const char *>())
         strlcpy(ecuId, v["ecu_id"].as<const char *>(), sizeof(ecuId));
     if (v["ecu_sys_id"].is<const char *>())
@@ -1088,6 +1109,18 @@ bool MasterConfig::fromJson(JsonVariantConst v, bool fromUser) {
         const int k = jint(v["chip_kind"], chipKind, -1, 99);
         if (k == 0 || k == 1) chipKind = (uint8_t)k;
         else log_w("config: chip_kind %d is not one - 0 an ELM327-type chip, 1 a K-line transceiver", k);
+    }
+    {
+        // The marker button's pin, after everything else has its own.
+        const int p = jint(v["marker_pin"], markerPin, -1, 48);
+        bool ok = p < 0 || elmPinFree(p);
+        for (int q : { (int)canTxPin, (int)canRxPin, (int)canSlntPin, (int)vbatPin, (int)elmRxPin, (int)elmTxPin,
+                       (int)elmKeyPin, (int)elmStatePin, chipOn ? (int)chipRxPin : -1, chipOn ? (int)chipTxPin : -1 })
+            if (p >= 0 && p == q) ok = false;
+        if (ok) markerPin = (int8_t)p;
+        else if (p != markerPin)
+            log_w("config: marker button on GPIO %d not taken - a free GPIO: 1, 2, 7-18, 21, 38-42, 47, 48", p);
+        else markerPin = -1;                                 // something else was given its pin
     }
     {
         const int b = jint(v["elm_baud"], (int)elmBaud, 1200, 1382400);

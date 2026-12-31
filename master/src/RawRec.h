@@ -85,6 +85,9 @@
 #include <driver/twai.h>
 #include "FrameBits.h"
 
+constexpr uint32_t RAWREC_PAGE   = 256;     /**< No record crosses one.              */
+constexpr uint32_t RAWREC_SECTOR = 4096;    /**< Each of the stream's starts with a sync. */
+
 enum RawRecState : uint8_t {
     RR_NONE = 0,      /**< No "logs" partition (the older partition table).   */
     RR_OFF,           /**< The partition is the drive logs'.                  */
@@ -190,5 +193,16 @@ void rawRecBeforeSleep();
  *         rawRecBbRead() returns until the next call; 0 = none. */
 uint32_t rawRecBbSize();
 bool rawRecBbRead(uint32_t offset, uint8_t *buf, size_t n);
+/** The black box's stream, for a phone that takes it as it is recorded (PhoneLink.h). */
+struct RawRecLive {
+    bool     on;           /**< There is a black box.                            */
+    bool     still;        /**< It is held or being saved: nothing is added.     */
+    uint64_t lo, hi;       /**< It holds this much of the stream, whole pages.   */
+    uint32_t frames, lost; /**< As in RawRecStatus.                              */
+};
+/** @brief In microseconds, unlike rawRecStatus(), which asks the file system too. */
+void rawRecLive(RawRecLive &out);
+/** @brief One page of it. @return false: not there (any more). */
+bool rawRecLiveRead(uint64_t pos, uint8_t *page);
 /** @brief The saved black box (/bb/blackbox.rec), for the portal. */
 const char *rawRecBbSavedPath();
