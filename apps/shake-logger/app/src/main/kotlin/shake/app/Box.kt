@@ -64,6 +64,8 @@ class Box(private val context: Context, private val config: () -> Config) {
     @Volatile private var line: Link.Talk? = null
     private var passive: ConnectivityManager.NetworkCallback? = null
     private var asked: ConnectivityManager.NetworkCallback? = null
+    /** Which of the threads is the one: one that was told to stop may still be asleep when the next begins. */
+    @Volatile private var turn = 0
     @Volatile private var askedFor = false
     private var lock: WifiManager.WifiLock? = null
     private val exchanges = ArrayList<Exchange>()
@@ -80,7 +82,8 @@ class Box(private val context: Context, private val config: () -> Config) {
         }
         passive = c
         try { cm.registerNetworkCallback(NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build(), c) } catch (_: Exception) { passive = null }
-        Thread({ loop() }, "box").start()
+        val mine = ++turn
+        Thread({ loop(mine) }, "box").start()
     }
     @Synchronized fun unwatch() {
         if (watchers == 0 || --watchers > 0) return
@@ -134,29 +137,35 @@ class Box(private val context: Context, private val config: () -> Config) {
     private fun sendStart(l: BoxListener) = Thread { send(Link.start(l.from(boot, firmware), l.session)) }.start()
     private fun send(b: ByteArray) { val l = line ?: return; try { l.send(b) } catch (_: IOException) { hangUp() } }
 
-    private fun loop() {
-        while (running) {
+    private fun loop(mine: Int) {
+        fun on() = running && turn == mine
+        fun say(x: State) { if (on()) state = x }
+        while (on()) {
             val n = net
             if (n == null) { SystemClock.sleep(300); continue }
             val b = config().box
-            if (b.key.isBlank()) { state = State.NO_KEY; SystemClock.sleep(1000); continue }
+            if (b.key.isBlank()) { say(State.NO_KEY); SystemClock.sleep(1000); continue }
             var let = false
+            var own: Socket? = null
             try {
                 val s = n.socketFactory.createSocket()
+                own = s
                 s.connect(InetSocketAddress(n.getByName(b.host), b.port), 3000)
                 s.tcpNoDelay = true
                 s.soTimeout = 5000
-                socket = s
+                if (on()) socket = s
                 val talk = Link.Talk(b.key, s.getInputStream(), s.getOutputStream())
                 talk.onHello = { h -> firmware = h.firmware; if (h.boot != boot) { boot = h.boot; synchronized(exchanges) { exchanges.clear() }; clock = null } }
-                talk.onLinked = { let = true; line = talk; state = State.LINKED; listener?.let { sendStart(it) }; Thread({ times(n, s) }, "box-time").start() }
+                talk.onLinked = { let = true; line = talk; say(State.LINKED); listener?.let { sendStart(it) }; Thread({ times(n, s) }, "box-time").start() }
                 talk.onPage = { place, page -> listener?.page(boot, place, page) }
                 talk.onStatus = { status = it }
-                if (talk.listen { running && socket === s } == Link.Talk.End.WRONG_KEY && running && socket === s) { state = State.WRONG_KEY; SystemClock.sleep(3000) }
-            } catch (e: ConnectException) { state = if (portal(n) != null) State.OLD else State.SEARCHING } catch (_: SocketTimeoutException) { if (!let) state = State.SEARCHING } catch (_: IOException) { if (!let) state = State.SEARCHING } catch (_: RuntimeException) { state = State.SEARCHING }
+                if (talk.listen { on() && socket === s } == Link.Talk.End.WRONG_KEY) { say(State.WRONG_KEY); SystemClock.sleep(3000) }
+            } catch (e: ConnectException) { say(if (portal(n) != null) State.OLD else State.SEARCHING) } catch (_: SocketTimeoutException) { if (!let) say(State.SEARCHING) } catch (_: IOException) { if (!let) say(State.SEARCHING) } catch (_: RuntimeException) { say(State.SEARCHING) }
+            if (!on()) { try { own?.close() } catch (_: IOException) {}; return }      // what there is now is the next one's
             hangUp()
             status = null
-            if (running) { if (let && net != null) state = State.SEARCHING; SystemClock.sleep(if (let) 500 else 2000) }
+            if (let && net != null) say(State.SEARCHING)
+            SystemClock.sleep(if (let) 500 else 2000)
         }
     }
 

@@ -47,7 +47,7 @@ import java.io.File
         } else {
             Check(Mood.READY, t("The car's number", "מספר השלדה"), t("Not in any part: every file was searched", "לא נמצא באף חלק: כל קובץ נסרק"), if (d.blanked.frames > 0) ltr("${d.blanked.frames}") + t(" frames that carried it were blanked in the copy; the phone's own file is untouched.", " הודעות שנשאו אותו הוסתרו בעותק; הקובץ שבטלפון לא השתנה.") else t("No frame carried it.", "אף הודעה לא נשאה אותו."))
             for ((k, p) in d.info.withIndex()) Card { Pair(ltr(p.file), megabytes(p.bytes), true); Soft(ltr(p.holds.joinToString(", "))); Other(t("Share this part", "שתף חלק זה")) { share(c, listOf(d.parts[k])) } }
-            Other(t("Save all to Downloads", "שמור הכול בהורדות"), Modifier.fillMaxWidth()) { scope.launch { val n = withContext(Dispatchers.IO) { download(c, d.parts) }; saved = T2("$n files saved to Downloads/Shake Logger", "$n קבצים נשמרו ב-Downloads/Shake Logger") } }
+            Other(t("Save all to Downloads", "שמור הכול בהורדות"), Modifier.fillMaxWidth()) { scope.launch { val n = withContext(Dispatchers.IO) { download(c, d.parts) }; saved = T2("Saved to Downloads/Shake Logger · $n", "נשמר ב-Downloads/Shake Logger · $n") } }
             saved?.let { Body(t(it)) }
             Soft(t("The PC tool tools/shake_report.py opens the parts and draws the results again.", "הכלי למחשב tools/shake_report.py פותח את החלקים ומצייר שוב את התוצאות."))
         }
